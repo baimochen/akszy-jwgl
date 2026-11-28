@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>阿克苏教务</string>
+    <key>CFBundleDisplayName</key><string>阿克苏教务</string>
+    <key>CFBundleIdentifier</key><string>com.akszy.jwgl</string>
+    <key>CFBundleVersion</key><string>1.0</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleExecutable</key><string>AkszyJW</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>阿克苏职业技术学院</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>把课表写入日历，方便上课提醒</string>
+    <key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+    <string>把课表写入日历，方便上课提醒</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
+</dict>
+</plist>

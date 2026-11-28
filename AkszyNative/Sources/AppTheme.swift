@@ -1,0 +1,39 @@
+import SwiftUI
+
+/// 全局字号缩放（设置面板可调）
+enum AppFont {
+    static var scale: CGFloat = 1.0
+    static func f(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size * scale, weight: weight)
+    }
+}
+
+enum Palette {
+    static let sub = Color.secondary
+    static let text = Color.primary
+
+    static func bg(index: Int, dark: Bool) -> Color {
+        let palette: [Color] = [
+            Color(red: 0.35, green: 0.55, blue: 0.95),   // 蓝
+            Color(red: 0.30, green: 0.72, blue: 0.50),   // 绿
+            Color(red: 0.92, green: 0.45, blue: 0.45),   // 红
+            Color(red: 0.95, green: 0.68, blue: 0.25),   // 橙
+            Color(red: 0.62, green: 0.50, blue: 0.92),   // 紫
+            Color(red: 0.25, green: 0.70, blue: 0.78),   // 青
+            Color(red: 0.85, green: 0.45, blue: 0.68),   // 粉
+            Color(red: 0.55, green: 0.62, blue: 0.30),   // 橄榄
+        ]
+        let c = palette[abs(index) % palette.count]
+        return dark ? c.opacity(0.32) : c.opacity(0.18)
+    }
+
+    /// FNV-1a：比"字符码相加"均匀得多，同类课一定同色、不同课基本不撞
+    static func fnv(_ s: String) -> UInt32 {
+        var h: UInt32 = 2166136261
+        for b in s.utf8 {
+            h ^= UInt32(b)
+            h = h &* 16777619
+        }
+        return h
+    }
+}

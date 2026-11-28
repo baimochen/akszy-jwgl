@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.tmp
+*_cookies*.json
+cookies.json
+.build/
+AkszyNative/阿克苏教务.app/
+AkszyNative/*.zip
+dist/

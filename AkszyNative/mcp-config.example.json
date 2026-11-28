@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "akszy-jwgl": {
+      "command": "/Applications/阿克苏教务.app/Contents/MacOS/AkszyJW",
+      "args": ["--mcp"]
+    }
+  }
+}
