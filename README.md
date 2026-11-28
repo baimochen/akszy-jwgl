@@ -60,7 +60,7 @@ akszy-jwgl/
 
 ### 方式 1：直接下载预编译产物（推荐）
 
-前往本仓库 **[Releases](../../releases)** 下载最新打包产物 `阿克苏教务-macOS-arm64.zip`，解压后将 `阿克苏教务.app` 拖入 `/Applications`（若首次打开提示未签名开发者，请在「系统设置 → 隐私与安全性」点击仍要打开，或执行 `xattr -cr /Applications/阿克苏教务.app`）。
+前往本仓库 **[Releases](../../releases)** 下载最新打包产物 `AkszyJW-macOS-arm64.zip`，解压后将 `阿克苏教务.app` 拖入 `/Applications`（若首次打开提示未签名开发者，请在「系统设置 → 隐私与安全性」点击仍要打开，或执行 `xattr -cr /Applications/阿克苏教务.app`）。
 
 ### 方式 2：本地从源码构建 macOS 客户端
 
