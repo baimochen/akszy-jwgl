@@ -1,9 +1,9 @@
 import Foundation
 import WebKit
 
-/// 复用 Python 版存下来的登录态（~/akszy_cookies.json），省得再登一次。
+/// 复用本地持久化的登录态（~/Library/Application Support/AkszyJW/cookies.json），注入 WKWebView。
 enum CookieBridge {
-    static let path = NSString(string: "~/akszy_cookies.json").expandingTildeInPath
+    static var path: String { CookieFile.path }
 
     struct Raw: Decodable {
         let name: String
@@ -13,6 +13,7 @@ enum CookieBridge {
     }
 
     static func load() -> [HTTPCookie] {
+        CookieFile.migrateLegacyHomeFilesIfNeeded()
         guard let data = FileManager.default.contents(atPath: path),
               let list = try? JSONDecoder().decode([Raw].self, from: data)
         else { return [] }

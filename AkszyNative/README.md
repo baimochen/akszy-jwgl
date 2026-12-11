@@ -10,7 +10,7 @@
 |---|---|---|
 | **入口与主题** | `App.swift`、`AppTheme.swift` | 区分 GUI / `--mcp` 启动入口；切换账号 `sessionEpoch` 整包刷新；全局字号缩放与配色 |
 | **认证与凭据** | `CASCore.swift`、`Auth.swift`、`LoginView.swift`、`WebLoginSheet.swift`、`Credentials.swift`、`Biometrics.swift` | CAS 协议流、无填充大数 RSA、Keychain 密码存取、Touch ID 解锁、网页登录接管 |
-| **网络与会话** | `Network.swift`、`Cookies.swift` | 统一 `Net` 请求封装、`~/akszy_cookies.json` 多账号存取、`SessionRenewer`（`TGC` 自动续期）、`WKWebsiteDataStore` Cookie 清理注入 |
+| **网络与会话** | `Network.swift`、`Cookies.swift` | 统一 `Net` 请求封装、`~/Library/Application Support/AkszyJW/`（`0700`/`0600`）多账号存取与旧文件自动迁移、`SessionRenewer`（`TGC` 自动续期）、`WKWebsiteDataStore` Cookie 清理注入 |
 | **主框架与侧栏** | `Store.swift`、`ContentView.swift`、`WebView.swift`、`HomeView.swift` | 原生拉取并重组 8 大业务一级分组 + 顶部「常用功能」直达区；响应式首屏工作台主页；`routeTable` 59 项专属路由 + `WKWebView` 兜底 |
 | **课表与导出** | `Timetable.swift`、`TimetableView.swift`、`ScheduleGrid.swift`、`LookupView.swift`、`WeeksView.swift`、`ExportMenu.swift`、`Export.swift`、`ICS.swift`、`Calendar.swift` | 个人课表、四合一查课表（教师/班级/教室/课程 + 防抖下拉提示）、教学周历、系统日历与 `.ics`/JSON/CSV 导出 |
 | **核心业务视图** | `RescheduleView.swift`、`ScoreBookView.swift`、`ClassroomBorrowView.swift`、`AttendanceView.swift`、`ProfileView.swift` | 个人调课（含可用教室多级联动与 35 格可用时间网格，只读预览）、成绩登分册与名单下钻、教室借用、考勤管理、个人信息与教师档案 |

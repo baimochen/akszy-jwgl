@@ -73,24 +73,6 @@ final class Auth: ObservableObject {
                 diag("调试验证码: \(debugCode)，自动提交")
                 await login()
             }
-            let flag = NSString(string: "~/akszy_test.flag").expandingTildeInPath
-            if FileManager.default.fileExists(atPath: flag) {
-                let ans = NSString(string: "~/akszy_captcha_answer.txt").expandingTildeInPath
-                diag("等待测试答案文件…")
-                for _ in 0..<120 {
-                    if let v = try? String(contentsOfFile: ans, encoding: .utf8) {
-                        let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !t.isEmpty {
-                            try? FileManager.default.removeItem(atPath: ans)
-                            code = t
-                            diag("测试答案: \(t)，自动提交")
-                            await login()
-                            break
-                        }
-                    }
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-            }
             diag("原生取验证码 OK (\(page.captcha.count) 字节, execution=\(page.execution))")
         } catch {
             message = "验证码加载失败：\(error.localizedDescription)"

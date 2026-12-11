@@ -10,7 +10,7 @@
 
 `AkszyNative` 内置了无头 MCP 服务端模式。同一个原生二进制在传入 `--mcp` 参数时，不会拉起 GUI 窗口，而是通过标准输入/输出（`stdin` / `stdout`，每条消息一行 JSON）向外部 AI 客户端（Antigravity、Claude Desktop、Cursor 等）提供教务只读数据能力：
 
-- **共享会话**：直接读取 `~/akszy_cookies.json`，与桌面端及 Python 工具链互通。
+- **共享会话**：直接读取 `~/Library/Application Support/AkszyJW/cookies.json`（仅所有者可读写 `0600`），与桌面端及 Python 工具链互通。
 - **自动续期**：若 `JSESSIONID` 空闲失效且 `TGC` 仍有效，`Net` 层会自动静默换取新票据并更新 Cookie。
 - **严格只读**：所有 MCP 工具与资源**仅限读取与查询**，不包含任何调课提交、教室借用提交、成绩写入或密码修改等写接口。
 - **标准输出洁净**：所有日志仅写入 `/tmp/akszy_native.log`，绝不向 `stdout` 输出非 JSON-RPC 内容。
@@ -43,7 +43,7 @@
 
 ### 2.3 前置条件
 
-1. 本机需先通过 `阿克苏教务.app` 或 `python/akszy_login.py` 登录一次，生成有效的 `~/akszy_cookies.json`。
+1. 本机需先通过 `阿克苏教务.app` 或 `python/akszy_login.py` 登录一次，在 `~/Library/Application Support/AkszyJW/cookies.json` 生成有效会话。
 2. 如会话长期未使用导致 `TGC` 也失效，工具会返回登录态过期错误，届时在桌面端重新登录即可立即恢复。
 
 ---

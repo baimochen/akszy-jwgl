@@ -11,8 +11,18 @@ export TMPDIR="$WORK/tmp"
 mkdir -p "$TMPDIR" "$WORK/mc"
 cp -R Sources "$WORK/"
 
-echo "→ 编译"
-swiftc -O -parse-as-library -module-cache-path "$WORK/mc" \
+SDK_ARGS=()
+if [ ! -e "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ] && [ ! -d "/Applications/Xcode.app" ]; then
+    for cand in /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk /Library/Developer/CommandLineTools/SDKs/MacOSX15*.sdk; do
+        if [ -d "$cand" ] && [ ! -L "$cand" ]; then
+            SDK_ARGS=(-sdk "$cand")
+            break
+        fi
+    done
+fi
+
+echo "→ 编译 ${SDK_ARGS[*]}"
+swiftc "${SDK_ARGS[@]}" -O -parse-as-library -module-cache-path "$WORK/mc" \
        "$WORK"/Sources/*.swift -o "$WORK/AkszyJW"
 
 rm -rf "$APP"

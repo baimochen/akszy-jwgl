@@ -8,8 +8,37 @@ struct KBCourse: Identifiable {
     let name: String
     let weeks: String
     let room: String
+    var classes: String = ""
     var extra: String = ""
     var weekSet: Set<Int> { TimetableParse.weeks(weeks) }
+
+    /// 去掉末尾 `:人数`（如 `网络26301班:42` -> `网络26301班`），适合紧凑展示与日历标题
+    var shortClasses: String {
+        guard !classes.isEmpty else { return "" }
+        return classes
+            .components(separatedBy: CharacterSet(charactersIn: ",，、"))
+            .map {
+                $0.trimmingCharacters(in: .whitespaces)
+                    .replacingOccurrences(of: "[:：]\\s*\\d+\\s*$", with: "", options: .regularExpression)
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: "、")
+    }
+
+    var calendarTitle: String {
+        shortClasses.isEmpty ? name : "\(name)（\(shortClasses)）"
+    }
+
+    func calendarNotes(weekNum: Int? = nil) -> String {
+        var lines: [String] = []
+        if !classes.isEmpty { lines.append("班级：\(classes)") }
+        if !weeks.isEmpty {
+            let wk = weekNum.map { "\(weeks)（第 \($0) 周）" } ?? weeks
+            lines.append("周次：\(wk)")
+        }
+        if !extra.isEmpty { lines.append("备注：\(extra)") }
+        return lines.joined(separator: "\n")
+    }
 }
 
 struct KBTable {
@@ -98,45 +127,78 @@ enum TimetableParse {
     }
 
     static func parseCell(_ cell: String, day: Int, period: Int) -> [KBCourse] {
-        // 一个格子里可能有好几个 div（一格多门课），每个 div 里还可能用长划线分隔
-        var blocks = nsregex("<div[^>]*class=\"kbcontent\"[^>]*>([\\s\\S]*?)</div>", cell)
-        if blocks.isEmpty {
-            blocks = nsregex("<div[^>]*class=\"kbcontent1\"[^>]*>([\\s\\S]*?)</div>", cell)
+        // 单元格内含可见的 kbcontent1 与 2~3 个隐藏的 kbcontent（其中 -4 最全，带班级/考核/人数/学时）
+        let fullBlocks = nsregex("<div[^>]*class=\"kbcontent\"[^>]*>([\\s\\S]*?)</div>", cell)
+        let candidates = fullBlocks.isEmpty
+            ? nsregex("<div[^>]*class=\"kbcontent1\"[^>]*>([\\s\\S]*?)</div>", cell)
+            : fullBlocks
+        // 优先取信息最完整的一个 block（字符最多、含班级/总学时等）
+        let sortedBlocks = candidates.sorted { strip($0[1]).count > strip($1[1]).count }
+        guard let winningBlock = sortedBlocks.first(where: { !strip($0[1]).isEmpty }) else {
+            return []
         }
+
         var out: [KBCourse] = []
         var seen = Set<String>()
+        let normalized = winningBlock[1].replacingOccurrences(of: "-{6,}", with: "\u{1}", options: .regularExpression)
 
-        for block in blocks {
-            let normalized = block[1].replacingOccurrences(of: "-{6,}", with: "\u{1}",
-                                                          options: .regularExpression)
-            for chunk in normalized.components(separatedBy: "\u{1}") {
-                let raw = chunk
-                    .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-                    .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                let text = HTMLTable.decodeEntities(raw)
-                let lines = text.components(separatedBy: "\n")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.isEmpty }
-                guard let name = lines.first, !name.isEmpty else { continue }
+        for chunk in normalized.components(separatedBy: "\u{1}") {
+            let raw = chunk
+                .replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            let text = HTMLTable.decodeEntities(raw)
+            let lines = text.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            guard let name = lines.first, !name.isEmpty else { continue }
 
-                var weeks = "", room = ""
-                var extraParts: [String] = []
-                if let wi = lines.firstIndex(where: { $0.contains("周") }) {
-                    weeks = lines[wi]
-                    if wi + 1 < lines.count { room = lines[wi + 1] }
-                    for (idx, ln) in lines.enumerated() where idx != 0 && idx != wi && idx != wi + 1 {
+            var weeks = "", room = ""
+            var classParts: [String] = []
+            var extraParts: [String] = []
+
+            let isClassLine: (String) -> Bool = { ln in
+                ln.contains("班") && !ln.hasPrefix("上课人数") && !ln.hasPrefix("总学时")
+            }
+            let isMetaLine: (String) -> Bool = { ln in
+                ln == "考试" || ln == "考查" || ln == "考试/考查"
+                    || ln.hasPrefix("上课人数") || ln.hasPrefix("总学时") || ln.hasPrefix("学时")
+            }
+
+            if let wi = lines.firstIndex(where: { $0.contains("周") }) {
+                weeks = lines[wi]
+                var roomIdx: Int? = nil
+                if wi + 1 < lines.count {
+                    let cand = lines[wi + 1]
+                    if !isClassLine(cand) && !isMetaLine(cand) {
+                        room = cand
+                        roomIdx = wi + 1
+                    }
+                }
+                for (idx, ln) in lines.enumerated() where idx != 0 && idx != wi && idx != roomIdx {
+                    if isClassLine(ln) {
+                        classParts.append(ln)
+                    } else {
                         extraParts.append(ln)
                     }
-                } else {
-                    extraParts = Array(lines.dropFirst())
                 }
-                let key = "\(day)|\(period)|\(name)|\(weeks)"
-                if seen.contains(key) { continue }
-                seen.insert(key)
-                out.append(KBCourse(day: day, period: period, name: name,
-                                    weeks: weeks, room: room,
-                                    extra: extraParts.joined(separator: " · ")))
+            } else {
+                for ln in lines.dropFirst() {
+                    if isClassLine(ln) {
+                        classParts.append(ln)
+                    } else {
+                        extraParts.append(ln)
+                    }
+                }
             }
+
+            let classes = classParts.joined(separator: "、")
+            let key = "\(day)|\(period)|\(name)|\(weeks)|\(classes)"
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            out.append(KBCourse(day: day, period: period, name: name,
+                                weeks: weeks, room: room,
+                                classes: classes,
+                                extra: extraParts.joined(separator: " · ")))
         }
         return out
     }

@@ -48,7 +48,16 @@ import akszy_kb as kb
 import akszy_login as core
 import akszy_portal as portal
 
-COOKIE_PATH = os.path.expanduser("~/akszy_cookies.json")
+COOKIE_DIR = os.path.expanduser("~/Library/Application Support/AkszyJW")
+COOKIE_PATH = os.path.join(COOKIE_DIR, "cookies.json")
+os.makedirs(COOKIE_DIR, mode=0o700, exist_ok=True)
+_legacy_cookie = os.path.expanduser("~/akszy_cookies.json")
+if os.path.exists(_legacy_cookie):
+    if not os.path.exists(COOKIE_PATH):
+        os.replace(_legacy_cookie, COOKIE_PATH)
+        os.chmod(COOKIE_PATH, 0o600)
+    else:
+        os.remove(_legacy_cookie)
 
 # ---------------------------------------------------------------- 配色/字体（液态玻璃）
 SIDE_FILL = (246, 247, 251)        # 侧栏玻璃底色

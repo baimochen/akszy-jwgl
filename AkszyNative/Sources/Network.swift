@@ -1,16 +1,72 @@
 import Foundation
 
-/// Cookie 存储：与 Python 版共用 ~/akszy_cookies.json，同时按账号缓存以支持多账号切换。
+/// Cookie 存储：存放在 macOS 标准的 ~/Library/Application Support/AkszyJW/（目录 0700 / 文件 0600，不污染用户主目录），
+/// 并自动清理/迁移早期版本遗留在 ~/akszy_cookies*.json 的文件，与 Python 工具共用登录态。
 enum CookieFile {
-    static let path = NSString(string: "~/akszy_cookies.json").expandingTildeInPath
+    static let supportDirectory: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSString(string: "~/Library/Application Support").expandingTildeInPath, isDirectory: true)
+        return base.appendingPathComponent("AkszyJW", isDirectory: true)
+    }()
+
+    static let accountsDirectory: URL = {
+        supportDirectory.appendingPathComponent("accounts", isDirectory: true)
+    }()
+
+    static var path: String {
+        supportDirectory.appendingPathComponent("cookies.json").path
+    }
 
     private static func accountPath(for username: String) -> String {
         let safe = username.replacingOccurrences(of: "[^a-zA-Z0-9_.-]", with: "_", options: .regularExpression)
-        return NSString(string: "~/akszy_cookies_\(safe).json").expandingTildeInPath
+        return accountsDirectory.appendingPathComponent("\(safe).json").path
     }
 
-    static func load(at filePath: String = path) -> [String: String] {
-        guard let data = FileManager.default.contents(atPath: filePath),
+    private static func ensureSecureDirectories() {
+        let fm = FileManager.default
+        for dir in [supportDirectory, accountsDirectory] {
+            if !fm.fileExists(atPath: dir.path) {
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: 0o700])
+            } else {
+                try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            }
+        }
+    }
+
+    /// 一次性将早期版本写入 $HOME 根目录的 ~/akszy_cookies*.json 迁移进 Application Support 并删除原文件
+    static func migrateLegacyHomeFilesIfNeeded() {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        ensureSecureDirectories()
+
+        let legacyActive = (home as NSString).appendingPathComponent("akszy_cookies.json")
+        if fm.fileExists(atPath: legacyActive) {
+            if !fm.fileExists(atPath: path) {
+                try? fm.copyItem(atPath: legacyActive, toPath: path)
+                try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+            }
+            try? fm.removeItem(atPath: legacyActive)
+        }
+
+        if let entries = try? fm.contentsOfDirectory(atPath: home) {
+            for name in entries where name.hasPrefix("akszy_cookies_") && name.hasSuffix(".json") {
+                let src = (home as NSString).appendingPathComponent(name)
+                let acct = String(name.dropFirst("akszy_cookies_".count).dropLast(".json".count))
+                let dst = accountPath(for: acct)
+                if !acct.isEmpty, !fm.fileExists(atPath: dst) {
+                    try? fm.copyItem(atPath: src, toPath: dst)
+                    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst)
+                }
+                try? fm.removeItem(atPath: src)
+            }
+        }
+    }
+
+    static func load(at filePath: String? = nil) -> [String: String] {
+        migrateLegacyHomeFilesIfNeeded()
+        let target = filePath ?? path
+        guard let data = FileManager.default.contents(atPath: target),
               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: String]]
         else { return [:] }
         var map: [String: String] = [:]
@@ -21,10 +77,13 @@ enum CookieFile {
     }
 
     static func loadAccount(_ username: String) -> [String: String] {
-        load(at: accountPath(for: username))
+        migrateLegacyHomeFilesIfNeeded()
+        return load(at: accountPath(for: username))
     }
 
     static func save(_ map: [String: String], username: String? = nil) {
+        migrateLegacyHomeFilesIfNeeded()
+        ensureSecureDirectories()
         let domains: [(String, String, String)] = [
             ("JSESSIONID", "jwgl.akszy.com", "/jsxsd"),
             ("SESSION", "sso.akszy.com", "/cas"),
@@ -36,9 +95,12 @@ enum CookieFile {
         }
         if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted]) {
             try? data.write(to: URL(fileURLWithPath: path))
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
             let acct = username ?? UserDefaults.standard.string(forKey: "active_username")
             if let acct, !acct.isEmpty {
-                try? data.write(to: URL(fileURLWithPath: accountPath(for: acct)))
+                let dst = accountPath(for: acct)
+                try? data.write(to: URL(fileURLWithPath: dst))
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst)
             }
         }
     }
@@ -138,7 +200,7 @@ actor SessionRenewer {
     }
 }
 
-/// 教务业务请求封装（共享 ~/akszy_cookies.json 会话，支持过期时 TGC 自动续期）。
+/// 教务业务请求封装（共享 Application Support 会话，支持过期时 TGC 自动续期）。
 enum Net {
     static let baseURL = URL(string: "https://jwgl.akszy.com/jsxsd/")!
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"

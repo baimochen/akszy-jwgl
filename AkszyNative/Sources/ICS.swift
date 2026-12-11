@@ -32,16 +32,16 @@ enum ICS {
                 fmt.dateFormat = "yyyyMMdd'T'HHmmss"
                 fmt.timeZone = cal.timeZone
 
-                let uid = "\(c.name.hashValue)-\(start.timeIntervalSince1970)@akszy"
+                let uid = "\(c.name.hashValue)-\(c.classes.hashValue)-\(start.timeIntervalSince1970)@akszy"
                 out += [
                     "BEGIN:VEVENT",
                     "UID:\(uid)",
                     "DTSTAMP:\(stamp)",
                     "DTSTART;TZID=Asia/Shanghai:\(fmt.string(from: start))",
                     "DTEND;TZID=Asia/Shanghai:\(fmt.string(from: end))",
-                    "SUMMARY:\(esc(c.name))",
+                    "SUMMARY:\(esc(c.calendarTitle))",
                     "LOCATION:\(esc(c.room))",
-                    "DESCRIPTION:\(esc("周次: \(c.weeks)"))",
+                    "DESCRIPTION:\(esc(c.calendarNotes(weekNum: w)))",
                     "END:VEVENT",
                 ]
             }

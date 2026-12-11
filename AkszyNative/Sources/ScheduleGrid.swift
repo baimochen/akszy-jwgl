@@ -39,8 +39,8 @@ struct ScheduleGrid: View {
         return fmt.string(from: d)
     }
 
-    static let rowHeight: CGFloat = 88
-    static let minCellWidth: CGFloat = 92
+    static let rowHeight: CGFloat = 104
+    static let minCellWidth: CGFloat = 96
 
     var body: some View {
         GeometryReader { geo in
@@ -73,6 +73,12 @@ struct ScheduleGrid: View {
                         }
                     }
                     ForEach(Array(periods.enumerated()), id: \.offset) { pIdx, p in
+                        let maxInRow = (1...7).map { d in
+                            courses.filter {
+                                $0.day == d && $0.period == pIdx && (week == 0 || $0.weekSet.contains(week))
+                            }.count
+                        }.max() ?? 1
+                        let rowH = maxInRow > 1 ? CGFloat(maxInRow) * 86 : Self.rowHeight
                         GridRow {
                             VStack(alignment: .trailing, spacing: 1) {
                                 Text(p.name).font(AppFont.f(12, .semibold))
@@ -84,7 +90,7 @@ struct ScheduleGrid: View {
                                 cell(day: d, period: pIdx)
                             }
                         }
-                        .frame(height: Self.rowHeight)
+                        .frame(height: rowH)
                     }
                 }
                 .frame(minWidth: max(geo.size.width, minGridWidth), alignment: .topLeading)
@@ -103,11 +109,17 @@ struct ScheduleGrid: View {
                 Button {
                     inspectedCourse = c
                 } label: {
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(c.name)
                             .font(AppFont.f(11, .semibold))
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
+                        if !c.shortClasses.isEmpty {
+                            Text(c.shortClasses)
+                                .font(AppFont.f(10, .medium))
+                                .foregroundStyle(.primary.opacity(0.85))
+                                .lineLimit(1)
+                        }
                         if !c.weeks.isEmpty {
                             Text(c.weeks).font(AppFont.f(9)).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -158,6 +170,10 @@ struct ScheduleGrid: View {
                 .font(AppFont.f(11))
                 .foregroundStyle(.secondary)
             Divider()
+            if !c.classes.isEmpty {
+                Label(c.classes, systemImage: "person.3")
+                    .font(AppFont.f(12, .medium))
+            }
             if !c.weeks.isEmpty {
                 Label(c.weeks, systemImage: "calendar")
                     .font(AppFont.f(12))

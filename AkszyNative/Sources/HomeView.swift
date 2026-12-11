@@ -297,7 +297,7 @@ struct HomeView: View {
         let pName = p?.0 ?? "第\(c.period + 1)大节"
         let pTime = p?.1 ?? ""
         let cleanRoom = c.room.replacingOccurrences(of: "\\[[^\\]]*\\]节?$", with: "", options: .regularExpression)
-        let meta = [cleanRoom, c.weeks, c.extra].filter { !$0.isEmpty }.joined(separator: " · ")
+        let meta = [c.classes, cleanRoom, c.weeks, c.extra].filter { !$0.isEmpty }.joined(separator: " · ")
 
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .trailing, spacing: 2) {

@@ -10,14 +10,14 @@
 
 用法:
 
-    # 用已保存的 cookie 抓课表并打印
-    python3 akszy_kb.py --load ~/akszy_cookies.json
+    # 用已保存的 cookie 抓课表并打印（默认读 ~/Library/Application Support/AkszyJW/cookies.json）
+    python3 akszy_kb.py --load ~/Library/Application\\ Support/AkszyJW/cookies.json
 
     # 导出 JSON + 日历（.ics 可直接双击导入日历 App）
-    python3 akszy_kb.py --load ~/akszy_cookies.json --json kb.json --ics kb.ics
+    python3 akszy_kb.py --load ~/Library/Application\\ Support/AkszyJW/cookies.json --json kb.json --ics kb.ics
 
     # 只看第 7 周
-    python3 akszy_kb.py --load ~/akszy_cookies.json --week 7
+    python3 akszy_kb.py --load ~/Library/Application\\ Support/AkszyJW/cookies.json --week 7
 
     # 没 cookie 就现登（会弹验证码图片让你输）
     python3 akszy_kb.py -u 20260001
@@ -292,7 +292,11 @@ def get_session(args) -> "core.requests.Session":
     res = core.login(args.username, password, code, session=s, execution=execution)
     if not res.ok:
         sys.exit("登录失败")
-    core.save_cookies(res.session, core.os.path.expanduser("~/akszy_cookies.json"))
+    cookie_dir = core.os.path.expanduser("~/Library/Application Support/AkszyJW")
+    core.os.makedirs(cookie_dir, mode=0o700, exist_ok=True)
+    cookie_file = core.os.path.join(cookie_dir, "cookies.json")
+    core.save_cookies(res.session, cookie_file)
+    core.os.chmod(cookie_file, 0o600)
     return res.session
 
 

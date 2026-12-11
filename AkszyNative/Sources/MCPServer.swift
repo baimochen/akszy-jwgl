@@ -1,7 +1,7 @@
 import Foundation
 
 /// 预留的原生 MCP (Model Context Protocol) JSON-RPC 2.0 stdio 服务端。
-/// 通过 `AkszyJW --mcp` 启动，与桌面 App 共用 ~/akszy_cookies.json，仅开放只读查询工具（绝不执行写/提交操作）。
+/// 通过 `AkszyJW --mcp` 启动，与桌面 App 共用 ~/Library/Application Support/AkszyJW/cookies.json，仅开放只读查询工具（绝不执行写/提交操作）。
 enum MCPServer {
     static let protocolVersion = "2024-11-05"
     static let serverName = "akszy-jwgl-mcp"
@@ -121,7 +121,7 @@ enum MCPServer {
         [
             [
                 "name": "get_session_status",
-                "description": "检查当前教务登录态（~/akszy_cookies.json）是否有效及当前账号",
+                "description": "检查当前教务登录态是否有效及当前账号",
                 "inputSchema": ["type": "object", "properties": [:]],
             ],
             [
@@ -236,6 +236,7 @@ enum MCPServer {
                         "period": parsed.periods[safe: c.period]?.0 ?? "",
                         "time": parsed.periods[safe: c.period]?.1 ?? "",
                         "name": c.name,
+                        "classes": c.classes,
                         "weeks": c.weeks,
                         "room": c.room,
                         "extra": c.extra,
@@ -295,8 +296,10 @@ enum MCPServer {
                             "day": c.day,
                             "period": t.periods[safe: c.period]?.0 ?? "",
                             "name": c.name,
+                            "classes": c.classes,
                             "weeks": c.weeks,
                             "room": c.room,
+                            "extra": c.extra,
                         ] as [String: Any]
                     },
                 ]

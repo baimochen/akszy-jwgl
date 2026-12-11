@@ -384,9 +384,9 @@ GET https://jwgl.akszy.com/jsxsd/jxzl/jxzl_query
 #### 用法
 
 ```bash
-python3 akszy_kb.py --load ~/akszy_cookies.json              # 打印整学期
-python3 akszy_kb.py --load ~/akszy_cookies.json --week 11    # 只看本周
-python3 akszy_kb.py --load ~/akszy_cookies.json --json kb.json --ics kb.ics
+python3 akszy_kb.py --load ~/Library/Application\ Support/AkszyJW/cookies.json              # 打印整学期
+python3 akszy_kb.py --load ~/Library/Application\ Support/AkszyJW/cookies.json --week 11    # 只看本周
+python3 akszy_kb.py --load ~/Library/Application\ Support/AkszyJW/cookies.json --json kb.json --ics kb.ics
 ```
 
 `.ics` 是**每次课一个事件**（不是 RRULE），96 个事件，双击就能导进日历 App。
@@ -892,7 +892,7 @@ python3 akszy_login.py -u 20260001
 | 任意菜单项 | 通用抓取 | ✅ 35 表格 + 23 表单原生可用，5 项转浏览器 |
 | 原生表单提交 | 成绩登分册 | ✅ 选学期→提交→12 列 4 行真实数据 |
 
-登录成功后 `~/akszy_cookies.json` 里存着明文 cookie（含 `TGC`）。这是等同于登录凭证的东西，
+登录成功后 `~/Library/Application Support/AkszyJW/cookies.json` 里存着会话 cookie（含 `TGC`，仅限当前用户 `0600` 读写）。这是等同于登录凭证的东西，
 不想留就删掉，下次重新登录即可。
 
 ---

@@ -3,7 +3,7 @@
 面向阿克苏职业技术学院统一身份认证（`sso.akszy.com/cas`）与正方教务系统（`jwgl.akszy.com/jsxsd/`）的 **macOS 原生 SwiftUI 客户端** 与 **Python 工具集**，内置只读 **MCP（Model Context Protocol）服务端**。
 
 - **59 / 63 项服务端教务菜单已专属原生化**（其余 4 项为服务端 404 / 空页面 / 第三方单点 iframe，自动平滑回落内嵌 `WKWebView`）。
-- 桌面端与命令行工具共用同一份本地会话文件 `~/akszy_cookies.json`，支持多账号隔离与 `TGC` 静默续期。
+- 桌面端与命令行工具共用同一个本地会话目录 `~/Library/Application Support/AkszyJW/`（`cookies.json` 及各账号缓存文件，权限 `0700`/`0600`，不散落在主目录），支持 `TGC` 静默续期。
 - 对所有涉及写入、审批、调课、改密、成绩录入等敏感接口默认开启 **安全只读锁定（仅预览参数，绝不擅自提交）**。
 
 ---
@@ -85,7 +85,7 @@ open "阿克苏教务.app"
 ```bash
 cd python
 python3 test_akszy.py                         # 离线自检（11 项）
-python3 akszy_kb.py --load ~/akszy_cookies.json
+python3 akszy_kb.py --load ~/Library/Application\ Support/AkszyJW/cookies.json
 ```
 
 ---
@@ -93,5 +93,5 @@ python3 akszy_kb.py --load ~/akszy_cookies.json
 ## 安全边界说明
 
 1. **写入操作安全保护**：个人调课申请、教室借用申请、成绩录入、随堂考试申请、修改密码等非查询类写操作均在原生层强制锁定为只读参数预览，**绝不静默发送真实写请求**；需要真正提交时需用户主动点击「网页模式」在浏览器内自行确认完成。
-2. **凭据与会话安全**：密码仅保存于 macOS Keychain（`com.akszy.jwgl`），读取前需 Touch ID / 开机密码验证；`~/akszy_cookies.json` 含明文会话凭证，切勿外传或提交至仓库。
+2. **凭据与会话安全**：密码仅保存于 macOS Keychain（`com.akszy.jwgl`），读取前需 Touch ID / 开机密码验证；`~/Library/Application Support/AkszyJW/cookies.json`（仅所有者可读写的 `0600` 文件）含会话凭证，切勿外传或提交至仓库。
 3. **MCP 只读隔离**：`--mcp` 服务模式仅暴露 9 个只读查询工具与 2 个只读资源，无任何写入接口。

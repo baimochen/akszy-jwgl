@@ -17,7 +17,7 @@
 | **Swift 原生 App + MCP**（主力） | `AkszyNative/` | 42 个 `.swift`（约 10,880 行），59/63 专属原生化 |
 | Python + Tkinter（对照/工具） | `python/` | 5 个 `.py`（含完整 CLI 与自检） |
 
-两套**共用同一个登录态文件** `~/akszy_cookies.json`，并支持按账号缓存 `~/akszy_cookies_<账号>.json` 与 `TGC` 静默续期。
+两套**共用同一个登录态目录** `~/Library/Application Support/AkszyJW/`（`cookies.json` 及 `accounts/<账号>.json`，目录 `0700` / 文件 `0600`），支持 `TGC` 静默续期并会自动迁移/清理早期遗留在 `$HOME` 下的 `~/akszy_cookies*.json`。
 
 ---
 
@@ -73,7 +73,7 @@ python3 python/test_akszy.py
 ## 3. 架构要点
 
 - **网络与会话 (`Network.swift` / `Cookies.swift` / `Auth.swift`)**：
-  - 业务请求统一走 `Net.get` / `Net.post` / `Net.postMultipart`，自动带上 `~/akszy_cookies.json`。
+  - 业务请求统一走 `Net.get` / `Net.post` / `Net.postMultipart`，自动带上 `~/Library/Application Support/AkszyJW/cookies.json`。
   - 检测到响应跳回 `sso.akszy.com/cas/login` 时，`SessionRenewer` 会尝试使用保存的 `TGC` Cookie 单飞静默换取新 `ST` 票据与 `JSESSIONID` 并重试原请求；彻底过期时抛出 `NetError.sessionExpired`。
   - 切换账号时通过 `Auth.sessionEpoch` 触发 `App.swift` 重建 `ContentView`，并先清空 `WKWebsiteDataStore` 旧域 Cookie 再注入新会话。
 - **菜单与侧栏 (`Store.swift` / `ContentView.swift`)**：

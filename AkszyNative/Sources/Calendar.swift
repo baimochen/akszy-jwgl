@@ -38,9 +38,9 @@ enum CalendarWriter {
 
                 let e = EKEvent(eventStore: store)
                 e.calendar = cal
-                e.title = c.name
+                e.title = c.calendarTitle
                 e.location = c.room
-                e.notes = "周次: \(c.weeks)（第 \(w) 周）"
+                e.notes = c.calendarNotes(weekNum: w)
                 e.startDate = start
                 e.endDate = end
                 do {
