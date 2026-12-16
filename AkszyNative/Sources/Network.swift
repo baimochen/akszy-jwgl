@@ -36,9 +36,10 @@ enum CookieFile {
 
     /// 一次性将早期版本写入 $HOME 根目录的 ~/akszy_cookies*.json 迁移进 Application Support 并删除原文件
     static func migrateLegacyHomeFilesIfNeeded() {
+        ensureSecureDirectories()
+        #if os(macOS)
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
-        ensureSecureDirectories()
 
         let legacyActive = (home as NSString).appendingPathComponent("akszy_cookies.json")
         if fm.fileExists(atPath: legacyActive) {
@@ -61,6 +62,7 @@ enum CookieFile {
                 try? fm.removeItem(atPath: src)
             }
         }
+        #endif
     }
 
     static func load(at filePath: String? = nil) -> [String: String] {

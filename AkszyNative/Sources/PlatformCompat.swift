@@ -61,7 +61,9 @@ enum PlatformActions {
         #if os(macOS)
         NSWorkspace.shared.activateFileViewerSelecting([url])
         #else
-        presentShareSheet(url)
+        Task { @MainActor in
+            presentShareSheet(url)
+        }
         #endif
     }
 

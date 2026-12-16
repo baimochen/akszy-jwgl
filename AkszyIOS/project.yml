@@ -2,12 +2,12 @@ name: AkszyJW
 options:
   bundleIdPrefix: com.akszy
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
 targets:
   AkszyJW-iOS:
     type: application
     platform: iOS
-    deploymentTarget: "16.0"
+    deploymentTarget: "17.0"
     sources:
       - path: ../AkszyNative/Sources
         excludes:

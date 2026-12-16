@@ -6,7 +6,7 @@ enum CalendarWriter {
     static func add(table: KBTable, week1: Date) async -> (Int, String) {
         let store = EKEventStore()
         let granted: Bool
-        if #available(macOS 14.0, *) {
+        if #available(macOS 14.0, iOS 17.0, *) {
             granted = (try? await store.requestWriteOnlyAccessToEvents()) ?? false
         } else {
             granted = await withCheckedContinuation { c in
