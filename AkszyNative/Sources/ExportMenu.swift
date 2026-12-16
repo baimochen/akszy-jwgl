@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 /// 导出菜单：导入系统日历 / .ics / JSON / CSV（我的课表和查课表共用）
 struct ExportMenu: View {
@@ -27,7 +26,7 @@ struct ExportMenu: View {
                 Label("导出", systemImage: "square.and.arrow.up")
             }
         }
-        .menuStyle(.button)
+        .adaptiveButtonMenu()
         .disabled(table.courses.isEmpty || week1 == nil || busy)
     }
 
@@ -44,7 +43,7 @@ struct ExportMenu: View {
         guard let w1 = week1 else { return }
         if let url = Export.save(ICS.make(table: table, week1: w1), suggested: "课表.ics") {
             onToast("已导出 \(url.lastPathComponent)")
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            PlatformActions.revealOrShareFile(url)
         }
     }
 

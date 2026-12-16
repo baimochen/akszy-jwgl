@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 /// 领域专属视图的共用安全与交互组件：
 /// 1) 响应式标题栏（DomainHeaderBar）
@@ -282,7 +281,7 @@ struct RemoteDrilldownSheet: View {
                 }
             }
         }
-        .frame(minWidth: 680, minHeight: 460)
+        .desktopSheetMinFrame(width: 680, height: 460)
         .task(id: target.path) { await load() }
         .sheet(item: $nestedTarget) { sub in
             RemoteDrilldownSheet(target: sub, onOpenWeb: onOpenWeb)
@@ -648,7 +647,7 @@ struct DomainQueryView: View {
             }
         }
         .padding(14)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+        .background(PlatformColor.cardBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
     }
 

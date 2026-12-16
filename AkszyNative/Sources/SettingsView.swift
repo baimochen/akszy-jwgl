@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 struct SettingsView: View {
     @Binding var fontScale: Double
@@ -114,6 +113,7 @@ struct SettingsView: View {
                         }
                     }
 
+                    #if os(macOS)
                     Divider()
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -121,8 +121,7 @@ struct SettingsView: View {
                             Text("MCP 接口（已预留 · 只读 stdio）").font(AppFont.f(12, .semibold))
                             Spacer()
                             Button(mcpCopied ? "已复制配置" : "复制 MCP 配置 JSON") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(mcpConfigJSON, forType: .string)
+                                PlatformPasteboard.copy(mcpConfigJSON)
                                 mcpCopied = true
                             }
                             .buttonStyle(.bordered)
@@ -138,6 +137,7 @@ struct SettingsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                     }
+                    #endif
                 }
             }
 
@@ -148,7 +148,7 @@ struct SettingsView: View {
             }
         }
         .padding(24)
-        .frame(width: 490, height: 520)
+        .desktopSheetFrame(width: 490, height: 520)
         .background(.regularMaterial)
     }
 

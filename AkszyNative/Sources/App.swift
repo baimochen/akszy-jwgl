@@ -1,5 +1,6 @@
 import SwiftUI
 
+#if os(macOS)
 @main
 enum AppLauncher {
     static func main() {
@@ -10,6 +11,12 @@ enum AppLauncher {
         }
     }
 }
+#else
+@main
+struct AkszyIOSApp: App {
+    var body: some Scene { AkszyApp().body }
+}
+#endif
 
 struct AkszyApp: App {
     private func applyFont() {
@@ -26,7 +33,7 @@ struct AkszyApp: App {
                 switch auth.phase {
                 case .booting:
                     ZStack { LoginBackdrop(); ProgressView() }
-                        .frame(minWidth: 860, minHeight: 620)
+                        .desktopMinFrame(width: 860, height: 620)
                 case .login:
                     LoginView().environmentObject(auth)
                 case .ready:
@@ -37,7 +44,9 @@ struct AkszyApp: App {
             }
             .task { await auth.bootstrapOnce() }
         }
+        #if os(macOS)
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
+        #endif
     }
 }

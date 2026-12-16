@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 /// 预留的原生 MCP (Model Context Protocol) JSON-RPC 2.0 stdio 服务端。
@@ -419,3 +420,4 @@ enum MCPServer {
         ["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]]
     }
 }
+#endif

@@ -1,5 +1,7 @@
 import Foundation
+#if os(macOS)
 import AppKit
+#endif
 
 /// 导出成 JSON / CSV（都包含每一周的完整信息）
 enum Export {
@@ -46,12 +48,23 @@ enum Export {
     }
 
     static func save(_ text: String, suggested: String) -> URL? {
+        #if os(macOS)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggested
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         try? text.write(to: url, atomically: true, encoding: .utf8)
         return url
+        #else
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(suggested)
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            Task { @MainActor in
+                PlatformActions.presentShareSheet(url)
+            }
+        } catch { }
+        return nil
+        #endif
     }
 }
 

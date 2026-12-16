@@ -24,8 +24,8 @@ struct LoginView: View {
                     Toggle(isOn: $auth.remember) {
                         Text("记住账号密码").font(AppFont.f(11))
                     }
-                    .toggleStyle(.checkbox)
-                    Text(Biometrics.available() ? "（下次用触控 ID 解锁）" : "（下次用开机密码解锁）")
+                    .adaptiveCheckboxToggle()
+                    Text(Biometrics.available() ? "（下次用生物识别解锁）" : "（下次用设备密码解锁）")
                         .font(AppFont.f(10))
                         .foregroundStyle(.tertiary)
                     Spacer()
@@ -48,12 +48,11 @@ struct LoginView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button("改用网页登录") { webLogin = true }
-                                .buttonStyle(.link).font(AppFont.f(10))
+                                .adaptiveLinkButton().font(AppFont.f(10))
                             Button("复制") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(auth.diagnostic, forType: .string)
+                                PlatformPasteboard.copy(auth.diagnostic)
                             }
-                            .buttonStyle(.link).font(AppFont.f(10))
+                            .adaptiveLinkButton().font(AppFont.f(10))
                         }
                         Text(auth.diagnostic)
                             .font(.system(size: 10, design: .monospaced))
@@ -84,23 +83,24 @@ struct LoginView: View {
 
                 HStack(spacing: 12) {
                     Button("用网页登录（验证码更清楚）") { webLogin = true }
-                        .buttonStyle(.link)
+                        .adaptiveLinkButton()
                         .font(AppFont.f(11))
                 }
                 .padding(.top, 8)
 
-                Text("密码存在本机钥匙串，填回前要过一次触控 ID；关掉「记住」就只存账号。")
+                Text("密码存在本机钥匙串，填回前要过一次生物识别；关掉「记住」就只存账号。")
                     .font(AppFont.f(10))
                     .foregroundStyle(.tertiary)
                     .padding(.top, 4)
             }
-            .padding(30)
-            .frame(width: 420, alignment: .leading)
+            .padding(26)
+            .frame(maxWidth: 420, alignment: .leading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
             .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.55), lineWidth: 1))
             .shadow(color: .black.opacity(0.18), radius: 30, y: 12)
+            .padding(.horizontal, 16)
         }
-        .frame(minWidth: 860, minHeight: 620)
+        .desktopMinFrame(width: 860, height: 620)
         .onAppear {
             focus = .user
             if auth.captcha == nil {
@@ -110,10 +110,11 @@ struct LoginView: View {
         .sheet(isPresented: $zoomCaptcha) {
             VStack(spacing: 14) {
                 if let img = auth.captcha {
-                    Image(nsImage: img)
+                    Image(platformImage: img)
                         .interpolation(.high)
                         .resizable()
-                        .frame(width: 472, height: 160)
+                        .aspectRatio(118.0 / 40.0, contentMode: .fit)
+                        .frame(maxWidth: 472)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
                 HStack {
@@ -159,7 +160,7 @@ struct LoginView: View {
                         Label("历史账号", systemImage: "clock.arrow.circlepath")
                             .font(AppFont.f(10))
                     }
-                    .menuStyle(.borderlessButton)
+                    .adaptiveBorderlessMenu()
                     .fixedSize()
                 }
                 Spacer()
@@ -169,7 +170,7 @@ struct LoginView: View {
                     .textFieldStyle(.plain)
                     .font(AppFont.f(14))
                     .padding(.horizontal, 10).padding(.vertical, 8)
-                    .background(Color(nsColor: .textBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 9))
+                    .background(PlatformColor.fieldBg.opacity(0.75), in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(.black.opacity(0.08)))
                     .focused($focus, equals: .user)
                     .onSubmit { focus = .pass }
@@ -186,7 +187,7 @@ struct LoginView: View {
             HStack(spacing: 6) {
                 Text("密码").font(AppFont.f(11)).foregroundStyle(.secondary)
                 Button(showPassword ? "隐藏" : "显示") { showPassword.toggle() }
-                    .buttonStyle(.link).font(AppFont.f(10))
+                    .adaptiveLinkButton().font(AppFont.f(10))
                 Spacer()
             }
             Group {
@@ -199,7 +200,7 @@ struct LoginView: View {
             .textFieldStyle(.plain)
             .font(AppFont.f(14))
             .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 9))
+            .background(PlatformColor.fieldBg.opacity(0.75), in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(.black.opacity(0.08)))
             .frame(maxWidth: .infinity, alignment: .leading)
             .onSubmit { focus = .code }
@@ -215,14 +216,14 @@ struct LoginView: View {
                     .textFieldStyle(.plain)
                     .font(AppFont.f(14))
                     .padding(.horizontal, 10).padding(.vertical, 8)
-                    .background(Color(nsColor: .textBackgroundColor).opacity(0.75), in: RoundedRectangle(cornerRadius: 9))
+                    .background(PlatformColor.fieldBg.opacity(0.75), in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(.black.opacity(0.08)))
                     .frame(width: 132)
                     .focused($focus, equals: .code)
                     .onSubmit { Task { await auth.login() } }
 
                 if let img = auth.captcha {
-                    Image(nsImage: img)
+                    Image(platformImage: img)
                         .interpolation(.high)
                         .resizable()
                         .frame(width: 118, height: 40)          // 原尺寸
@@ -230,20 +231,20 @@ struct LoginView: View {
                         .overlay(RoundedRectangle(cornerRadius: 9)
                             .stroke(.black.opacity(0.08)))
                         .onTapGesture { zoomCaptcha = true }
-                        .help("点一下看大图")
+                        .desktopHelp("点一下看大图")
                 } else {
                     RoundedRectangle(cornerRadius: 9)
-                        .fill(Color(nsColor: .textBackgroundColor).opacity(0.6))
+                        .fill(PlatformColor.fieldBg.opacity(0.6))
                         .frame(width: 118, height: 40)
                         .overlay(ProgressView().controlSize(.small))
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Button("换一张") { Task { await auth.refreshCaptcha() } }
-                        .buttonStyle(.link)
+                        .adaptiveLinkButton()
                         .font(AppFont.f(11))
                     Button("看大图") { zoomCaptcha = true }
-                        .buttonStyle(.link)
+                        .adaptiveLinkButton()
                         .font(AppFont.f(11))
                         .disabled(auth.captcha == nil)
                 }

@@ -22,6 +22,12 @@ akszy-jwgl/
 │   ├── README.md                ← 原生客户端模块地图与说明
 │   ├── MCP-接口文档.md           ← MCP 协议与只读工具文档
 │   └── mcp-config.example.json  ← MCP 客户端配置示例
+├── AkszyIOS/                    ← iOS 工程与打包配置目录（复用 AkszyNative/Sources）
+│   ├── project.yml              ← XcodeGen iOS 工程描述
+│   ├── Info.plist               ← iOS 权限与屏幕方向配置
+│   ├── Assets.xcassets/         ← iOS 校徽图标资源
+│   └── README.md                ← iOS 自签与云端构建说明
+├── .github/workflows/ios.yml    ← GitHub Actions 云端自动构建未签名 .ipa
 └── python/                      ← Python 对照实现与命令行工具
     ├── akszy_login.py           ← CAS 登录核心库 + CLI
     ├── akszy_kb.py              ← 个人课表抓取 / 解析 / .ics 与 JSON 导出

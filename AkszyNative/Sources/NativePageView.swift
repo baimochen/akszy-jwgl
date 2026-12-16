@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 /// 通用原生页面渲染器（表格 + 表单 + 页内链接下钻 + 历史返回栈）
 struct NativePageView: View {
@@ -302,7 +301,7 @@ private struct NativeFormCard: View {
                         .font(AppFont.f(10))
                         .foregroundStyle(.orange)
                     Button("网页模式") { onOpenWeb() }
-                        .buttonStyle(.link)
+                        .adaptiveLinkButton()
                         .font(AppFont.f(10))
                 }
             }
@@ -329,7 +328,7 @@ private struct NativeFormCard: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.6),
+        .background(PlatformColor.cardBg.opacity(0.6),
                     in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
         .onAppear { seedInitialValues() }
@@ -406,12 +405,16 @@ private struct NativeFormCard: View {
     }
 
     private func pickFile(for name: String) {
+        #if os(macOS)
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
             fileURLs[name] = url
         }
+        #else
+        // iOS 下写入类表单处于只读预览模式，如需上传真实附件可切网页模式
+        #endif
     }
 
     private func collectPayload() -> ([String: String], [(String, URL)]) {

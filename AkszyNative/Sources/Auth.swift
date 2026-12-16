@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import Foundation
 
 /// 原生登录：走 CAS 的 HTTP 接口（取 execution → 取验证码 → RSA 加密密码 → 提交 → 换 ST 票据）
@@ -11,7 +10,7 @@ final class Auth: ObservableObject {
     @Published var username = ""
     @Published var password = ""
     @Published var code = ""
-    @Published var captcha: NSImage?
+    @Published var captcha: PlatformImage?
     @Published var message = ""
     @Published var busy = false
     @Published var cookieCount = 0
@@ -62,12 +61,12 @@ final class Auth: ObservableObject {
         do {
             let page = try await client.loadLoginPage()
             execution = page.execution
-            captcha = NSImage(data: page.captcha)
+            captcha = PlatformImage(data: page.captcha)
             let idx = UserDefaults.standard.integer(forKey: "cap_seq") + 1
             UserDefaults.standard.set(idx, forKey: "cap_seq")
-            let f = "/tmp/captcha_\(idx).jpg"
-            try? page.captcha.write(to: URL(fileURLWithPath: f))
-            diag("取码 #\(idx) → \(f)")
+            let f = FileManager.default.temporaryDirectory.appendingPathComponent("captcha_\(idx).jpg")
+            try? page.captcha.write(to: f)
+            diag("取码 #\(idx) → \(f.path)")
             if !debugCode.isEmpty {
                 code = debugCode
                 diag("调试验证码: \(debugCode)，自动提交")

@@ -92,7 +92,7 @@ struct WeeksView: View {
             .foregroundStyle(isToday ? Color.white : (inCurrentWeek ? Palette.text : .secondary))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 5)
-            .background(isToday ? Color.accentColor : Color(nsColor: .controlBackgroundColor).opacity(0.6),
+            .background(isToday ? Color.accentColor : PlatformColor.cardBg.opacity(0.6),
                         in: RoundedRectangle(cornerRadius: 6))
     }
 

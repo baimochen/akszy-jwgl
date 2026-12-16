@@ -72,7 +72,7 @@ struct ProfileView: View {
                             if idx < items.count - 1 { Divider() }
                         }
                     }
-                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.65),
+                    .background(PlatformColor.cardBg.opacity(0.65),
                                 in: RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
                     .padding(.horizontal, 20)

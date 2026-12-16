@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import Foundation
 
 struct TimetableView: View {
@@ -91,7 +90,7 @@ struct TimetableView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(week == 0)
-                .help("上一周")
+                .desktopHelp("上一周")
 
                 Picker("", selection: $week) {
                     Text("本学期").tag(0)
@@ -107,7 +106,7 @@ struct TimetableView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(week >= maxWeek)
-                .help("下一周")
+                .desktopHelp("下一周")
 
                 if week1 != nil {
                     Button("本周") {

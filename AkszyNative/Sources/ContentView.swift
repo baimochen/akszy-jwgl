@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 enum SidebarShortcut: String, CaseIterable, Hashable {
     case home = "工作台主页"
@@ -270,7 +269,7 @@ struct ContentView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if let path = currentBrowserPath, let u = AppStore.absURL(path) {
                         Button {
-                            NSWorkspace.shared.open(u)
+                            PlatformActions.openURL(u)
                         } label: { Label("浏览器打开", systemImage: "safari") }
                     }
 

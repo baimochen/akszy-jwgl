@@ -148,7 +148,7 @@ struct ScheduleGrid: View {
         .background(
             (isToday
              ? Color.accentColor.opacity(scheme == .dark ? 0.09 : 0.05)
-             : Color(nsColor: .controlBackgroundColor).opacity(0.55)),
+             : PlatformColor.cardBg.opacity(0.55)),
             in: RoundedRectangle(cornerRadius: 8)
         )
         .overlay(
@@ -189,6 +189,6 @@ struct ScheduleGrid: View {
             }
         }
         .padding(14)
-        .frame(width: 260, alignment: .leading)
+        .frame(maxWidth: 320, alignment: .leading)
     }
 }

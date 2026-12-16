@@ -25,17 +25,32 @@ struct WebLoginSheet: View {
                 dismiss()
             }, onProgress: { loading = $0 })
         }
-        .frame(width: 560, height: 660)
+        .desktopSheetFrame(width: 560, height: 660)
     }
 }
 
+#if os(macOS)
 struct WebLoginWebView: NSViewRepresentable {
     let onFinish: ([String: String]) -> Void
     let onProgress: (Bool) -> Void
 
     func makeCoordinator() -> Coord { Coord(self) }
+    func makeNSView(context: Context) -> WKWebView { makeWebView(context: context) }
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+}
+#else
+struct WebLoginWebView: UIViewRepresentable {
+    let onFinish: ([String: String]) -> Void
+    let onProgress: (Bool) -> Void
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeCoordinator() -> Coord { Coord(self) }
+    func makeUIView(context: Context) -> WKWebView { makeWebView(context: context) }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+#endif
+
+extension WebLoginWebView {
+    func makeWebView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()      // 只用来取一次 cookie，不污染
         let web = WKWebView(frame: .zero, configuration: cfg)
@@ -45,8 +60,6 @@ struct WebLoginWebView: NSViewRepresentable {
         web.load(URLRequest(url: comps.url!))
         return web
     }
-
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
 
     final class Coord: NSObject, WKNavigationDelegate {
         let owner: WebLoginWebView

@@ -96,6 +96,15 @@ struct LookupView: View {
             }
             .padding(.horizontal, 20)
 
+            #if os(iOS)
+            if showSuggestions && !suggestions.isEmpty {
+                suggestionList
+                    .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.12)))
+                    .padding(.horizontal, 20)
+            }
+            #endif
+
             if loading {
                 Spacer(); ProgressView("正在查询…").frame(maxWidth: .infinity); Spacer()
             } else if let e = error {
@@ -196,9 +205,11 @@ struct LookupView: View {
                     showSuggestions = false
                     Task { await query() }
                 }
+                #if os(macOS)
                 .popover(isPresented: $showSuggestions, arrowEdge: .bottom) {
                     suggestionList
                 }
+                #endif
 
             Button("查询") {
                 showSuggestions = false

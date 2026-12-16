@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 struct NativeTableView: View {
     let title: String
@@ -179,7 +178,7 @@ struct NativeTableView: View {
         if let url = Export.save(csv, suggested: "\(title.isEmpty ? "数据表" : title).csv") {
             exportMsg = "已导出 \(url.lastPathComponent)"
             showExportMsg = true
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            PlatformActions.revealOrShareFile(url)
         }
     }
 }

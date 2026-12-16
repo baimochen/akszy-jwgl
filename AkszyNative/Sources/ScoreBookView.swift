@@ -123,7 +123,7 @@ struct ScoreBookView: View {
                                 .disabled(c.classID.isEmpty)
                             }
                             .padding(14)
-                            .background(Color(nsColor: .controlBackgroundColor).opacity(0.65),
+                            .background(PlatformColor.cardBg.opacity(0.65),
                                         in: RoundedRectangle(cornerRadius: 12))
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
                         }
@@ -245,7 +245,7 @@ private struct StudentRosterSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 680, height: 540)
+        .desktopSheetFrame(width: 680, height: 540)
         .task { await load() }
     }
 

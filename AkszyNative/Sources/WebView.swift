@@ -3,7 +3,7 @@ import WebKit
 
 func diag(_ msg: String) {
     let line = "\(Date().formatted(date: .omitted, time: .standard))  \(msg)\n"
-    let url = URL(fileURLWithPath: "/tmp/akszy_native.log")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("akszy_native.log")
     if let h = try? FileHandle(forWritingTo: url) {
         h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
     } else {
@@ -11,13 +11,28 @@ func diag(_ msg: String) {
     }
 }
 
+#if os(macOS)
 struct WebView: NSViewRepresentable {
     @ObservedObject var store: AppStore
     @Binding var goTo: String?
 
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+    func makeNSView(context: Context) -> WKWebView { makeWebView(context: context) }
+    func updateNSView(_ web: WKWebView, context: Context) { updateWebView(web) }
+}
+#else
+struct WebView: UIViewRepresentable {
+    @ObservedObject var store: AppStore
+    @Binding var goTo: String?
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+    func makeUIView(context: Context) -> WKWebView { makeWebView(context: context) }
+    func updateUIView(_ web: WKWebView, context: Context) { updateWebView(web) }
+}
+#endif
+
+extension WebView {
+    func makeWebView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()          // 登录状态持久化
         cfg.preferences.isElementFullscreenEnabled = true
@@ -26,7 +41,12 @@ struct WebView: NSViewRepresentable {
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.allowsBackForwardNavigationGestures = true
+        #if os(macOS)
         web.setValue(false, forKey: "drawsBackground")   // 让毛玻璃透出来
+        #else
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        #endif
         context.coordinator.web = web
         let start = URL(string: store.base)!
         let jar = CookieBridge.load()
@@ -38,7 +58,7 @@ struct WebView: NSViewRepresentable {
         return web
     }
 
-    func updateNSView(_ web: WKWebView, context: Context) {
+    func updateWebView(_ web: WKWebView) {
         guard let target = goTo, let url = AppStore.absURL(target) else { return }
         if web.url?.absoluteString != url.absoluteString {
             web.load(URLRequest(url: url))

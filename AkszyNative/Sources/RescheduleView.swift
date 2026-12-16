@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 
 // MARK: - 数据模型
 
@@ -222,7 +221,7 @@ struct RescheduleView: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .center)
             .padding(.vertical, 20)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            .background(PlatformColor.cardBg.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var rescheduleFilters: some View {
@@ -280,7 +279,7 @@ struct RescheduleView: View {
             .disabled(c.applyPath.isEmpty || loadingSheet)
         }
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+        .background(PlatformColor.cardBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
     }
 
@@ -323,7 +322,7 @@ struct RescheduleView: View {
             }
         }
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+        .background(PlatformColor.cardBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08)))
     }
 
@@ -627,16 +626,16 @@ private struct RescheduleApplySheet: View {
                             formRow("调课原因 *") {
                                 TextEditor(text: $tkyy)
                                     .font(AppFont.f(12))
-                                    .frame(width: 380, height: 66)
+                                    .frame(maxWidth: 380, minHeight: 66, maxHeight: 80)
                                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.14)))
                             }
 
                             formRow("冲突检查") {
                                 HStack(spacing: 12) {
-                                    Toggle("课表冲突", isOn: $checkSchedule).toggleStyle(.checkbox)
-                                    Toggle("随堂考冲突", isOn: $checkExam).toggleStyle(.checkbox)
-                                    Toggle("排考冲突", isOn: $checkArrange).toggleStyle(.checkbox)
-                                    Toggle("学生冲突", isOn: $checkStudent).toggleStyle(.checkbox)
+                                    Toggle("课表冲突", isOn: $checkSchedule).adaptiveCheckboxToggle()
+                                    Toggle("随堂考冲突", isOn: $checkExam).adaptiveCheckboxToggle()
+                                    Toggle("排考冲突", isOn: $checkArrange).adaptiveCheckboxToggle()
+                                    Toggle("学生冲突", isOn: $checkStudent).adaptiveCheckboxToggle()
                                 }
                                 .font(AppFont.f(11))
                             }
@@ -691,7 +690,7 @@ private struct RescheduleApplySheet: View {
             }
         }
         .padding(20)
-        .frame(width: 720, height: 640)
+        .desktopSheetFrame(width: 720, height: 640)
         .onAppear {
             kbjcmsid = ctx.defaultTimeMode
             zc = ctx.origWeeks
@@ -743,9 +742,11 @@ private struct RescheduleApplySheet: View {
     }
 
     private func pickFile() {
+        #if os(macOS)
         let p = NSOpenPanel()
         p.allowsMultipleSelection = false
         if p.runModal() == .OK { fileURL = p.url }
+        #endif
     }
 
     private func validateAndPreview() {
@@ -863,7 +864,7 @@ private struct AvailableRoomSheet: View {
             // 第二行筛选：座位数 / 空闲范围 / 关键字过滤 / 查询按钮
             HStack(spacing: 12) {
                 Toggle("考虑座位数", isOn: $considerSeats)
-                    .toggleStyle(.checkbox)
+                    .adaptiveCheckboxToggle()
                     .font(AppFont.f(11))
 
                 Picker("", selection: $onlyFree) {
@@ -911,7 +912,7 @@ private struct AvailableRoomSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 740, height: 540)
+        .desktopSheetFrame(width: 740, height: 540)
         .task { await loadInitial() }
     }
 
@@ -1049,10 +1050,10 @@ private struct AvailableTimeSheet: View {
             }
 
             HStack(spacing: 14) {
-                Toggle("班级无冲突", isOn: $checkClass).toggleStyle(.checkbox)
-                Toggle("教师无冲突", isOn: $checkTeacher).toggleStyle(.checkbox)
-                Toggle("教室无冲突", isOn: $checkRoom).toggleStyle(.checkbox)
-                Toggle("学生无冲突", isOn: $checkStudent).toggleStyle(.checkbox)
+                Toggle("班级无冲突", isOn: $checkClass).adaptiveCheckboxToggle()
+                Toggle("教师无冲突", isOn: $checkTeacher).adaptiveCheckboxToggle()
+                Toggle("教室无冲突", isOn: $checkRoom).adaptiveCheckboxToggle()
+                Toggle("学生无冲突", isOn: $checkStudent).adaptiveCheckboxToggle()
                 Spacer()
                 Button("重新检测") { Task { await load() } }
                     .buttonStyle(.bordered)
@@ -1135,7 +1136,7 @@ private struct AvailableTimeSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 720, height: 490)
+        .desktopSheetFrame(width: 720, height: 490)
         .task { await load() }
     }
 
@@ -1219,7 +1220,7 @@ private struct RescheduleDetailSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 680, height: 480)
+        .desktopSheetFrame(width: 680, height: 480)
         .task {
             if let html = try? await Net.get(path) {
                 table = HTMLTable.parse(html)
@@ -1255,14 +1256,14 @@ private struct ApprovalHistorySheet: View {
                             Text(ln).font(AppFont.f(12))
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color(nsColor: .controlBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                                .background(PlatformColor.cardBg.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
             }
         }
         .padding(18)
-        .frame(width: 580, height: 380)
+        .desktopSheetFrame(width: 580, height: 380)
         .task {
             if let html = try? await Net.get(path) {
                 let rows = HTMLTable.groupMatches("<tr[^>]*>([\\s\\S]*?)</tr>", html).map { HTMLTable.strip($0.count > 1 ? $0[1] : "") }

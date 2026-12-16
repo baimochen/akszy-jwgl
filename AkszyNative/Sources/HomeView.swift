@@ -221,7 +221,7 @@ struct HomeView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.7),
+            .background(PlatformColor.cardBg.opacity(0.7),
                         in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
         }
@@ -237,7 +237,7 @@ struct HomeView: View {
                 Button("查看完整课表 ›") {
                     onNavigatePath("/jskb/jskb_list.do")
                 }
-                .buttonStyle(.link)
+                .adaptiveLinkButton()
                 .font(AppFont.f(11))
             }
 
@@ -287,7 +287,7 @@ struct HomeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65),
+        .background(PlatformColor.cardBg.opacity(0.65),
                     in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08)))
     }
@@ -368,7 +368,7 @@ struct HomeView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65),
+        .background(PlatformColor.cardBg.opacity(0.65),
                     in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08)))
     }
@@ -398,7 +398,7 @@ struct HomeView: View {
                 Button("全部 ›") {
                     onNavigatePath("/ggly/ysgg_query")
                 }
-                .buttonStyle(.link)
+                .adaptiveLinkButton()
                 .font(AppFont.f(11))
             }
 
@@ -425,7 +425,7 @@ struct HomeView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65),
+        .background(PlatformColor.cardBg.opacity(0.65),
                     in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08)))
     }

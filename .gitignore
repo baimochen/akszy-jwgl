@@ -9,4 +9,7 @@ cookies.json
 .build/
 AkszyNative/阿克苏教务.app/
 AkszyNative/*.zip
+AkszyIOS/*.xcodeproj/
+AkszyIOS/build/
+*.ipa
 dist/
