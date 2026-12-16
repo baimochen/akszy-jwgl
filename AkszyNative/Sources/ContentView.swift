@@ -267,6 +267,7 @@ struct ContentView: View {
             .animation(.easeInOut(duration: 0.16), value: isNative)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    #if os(macOS)
                     if let path = currentBrowserPath, let u = AppStore.absURL(path) {
                         Button {
                             PlatformActions.openURL(u)
@@ -284,6 +285,28 @@ struct ContentView: View {
                     Button { auth.logout() } label: {
                         Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                     }
+                    #else
+                    Button { refresh(force: true) } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+
+                    Menu {
+                        if let path = currentBrowserPath, let u = AppStore.absURL(path) {
+                            Button {
+                                PlatformActions.openURL(u)
+                            } label: { Label("浏览器打开", systemImage: "safari") }
+                        }
+                        Button { showSettings = true } label: {
+                            Label("设置与账号切换", systemImage: "slider.horizontal.3")
+                        }
+                        Divider()
+                        Button(role: .destructive) { auth.logout() } label: {
+                            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                    } label: {
+                        Label("更多", systemImage: "ellipsis.circle")
+                    }
+                    #endif
                 }
             }
         }

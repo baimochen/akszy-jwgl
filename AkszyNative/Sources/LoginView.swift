@@ -9,100 +9,25 @@ struct LoginView: View {
     enum Field { case user, pass, code }
 
     var body: some View {
-        ZStack {
-            LoginBackdrop()
-            VStack(alignment: .leading, spacing: 0) {
-                header
-
-                accountRow
-
-                passwordRow
-
-                captchaRow
-
-                HStack(spacing: 8) {
-                    Toggle(isOn: $auth.remember) {
-                        Text("记住账号密码").font(AppFont.f(11))
+        GeometryReader { geo in
+            ZStack {
+                LoginBackdrop()
+                ScrollView(showsIndicators: false) {
+                    VStack {
+                        Spacer(minLength: 16)
+                        loginCard
+                        Spacer(minLength: 16)
                     }
-                    .adaptiveCheckboxToggle()
-                    Text(Biometrics.available() ? "（下次用生物识别解锁）" : "（下次用设备密码解锁）")
-                        .font(AppFont.f(10))
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                }
-                .padding(.top, 2)
-
-                if !auth.message.isEmpty {
-                    Text(auth.message)
-                        .font(AppFont.f(12))
-                        .foregroundStyle(auth.message.contains("成功") ? Color.green : Color.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 10)
-                }
-
-                // 服务器返回的原始信息（登录失败时才有）
-                if !auth.diagnostic.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("服务器返回").font(AppFont.f(10, .semibold))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("改用网页登录") { webLogin = true }
-                                .adaptiveLinkButton().font(AppFont.f(10))
-                            Button("复制") {
-                                PlatformPasteboard.copy(auth.diagnostic)
-                            }
-                            .adaptiveLinkButton().font(AppFont.f(10))
-                        }
-                        Text(auth.diagnostic)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .padding(8)
-                    .background(.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-                    .padding(.top, 8)
-                }
-
-                Button {
-                    Task { await auth.login() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if auth.busy { ProgressView().controlSize(.small) }
-                        Text(auth.busy ? "登录中…" : "登 录")
-                            .font(AppFont.f(14, .semibold))
-                    }
+                    .frame(minHeight: geo.size.height)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(auth.busy || auth.captcha == nil)
-                .padding(.top, 16)
-
-                HStack(spacing: 12) {
-                    Button("用网页登录（验证码更清楚）") { webLogin = true }
-                        .adaptiveLinkButton()
-                        .font(AppFont.f(11))
-                }
-                .padding(.top, 8)
-
-                Text("密码存在本机钥匙串，填回前要过一次生物识别；关掉「记住」就只存账号。")
-                    .font(AppFont.f(10))
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 4)
             }
-            .padding(26)
-            .frame(maxWidth: 420, alignment: .leading)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.55), lineWidth: 1))
-            .shadow(color: .black.opacity(0.18), radius: 30, y: 12)
-            .padding(.horizontal, 16)
         }
         .desktopMinFrame(width: 860, height: 620)
         .onAppear {
+            #if os(macOS)
             focus = .user
+            #endif
             if auth.captcha == nil {
                 Task { await auth.refreshCaptcha() }
             }
@@ -127,6 +52,97 @@ struct LoginView: View {
         .sheet(isPresented: $webLogin) {
             WebLoginSheet { cookies in auth.adopt(cookies) }
         }
+    }
+
+    private var loginCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+
+            accountRow
+
+            passwordRow
+
+            captchaRow
+
+            HStack(spacing: 8) {
+                Toggle(isOn: $auth.remember) {
+                    Text("记住账号密码").font(AppFont.f(11))
+                }
+                .adaptiveCheckboxToggle()
+                Text(Biometrics.available() ? "（下次用生物识别解锁）" : "（下次用设备密码解锁）")
+                    .font(AppFont.f(10))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+            }
+            .padding(.top, 2)
+
+            if !auth.message.isEmpty {
+                Text(auth.message)
+                    .font(AppFont.f(12))
+                    .foregroundStyle(auth.message.contains("成功") ? Color.green : Color.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 10)
+            }
+
+            // 服务器返回的原始信息（登录失败时才有）
+            if !auth.diagnostic.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("服务器返回").font(AppFont.f(10, .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("改用网页登录") { webLogin = true }
+                            .adaptiveLinkButton().font(AppFont.f(10))
+                        Button("复制") {
+                            PlatformPasteboard.copy(auth.diagnostic)
+                        }
+                        .adaptiveLinkButton().font(AppFont.f(10))
+                    }
+                    Text(auth.diagnostic)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(8)
+                .background(.black.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                .padding(.top, 8)
+            }
+
+            Button {
+                Task { await auth.login() }
+            } label: {
+                HStack(spacing: 8) {
+                    if auth.busy { ProgressView().controlSize(.small) }
+                    Text(auth.busy ? "登录中…" : "登 录")
+                        .font(AppFont.f(14, .semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(auth.busy || auth.captcha == nil)
+            .padding(.top, 16)
+
+            HStack(spacing: 12) {
+                Button("用网页登录（验证码更清楚）") { webLogin = true }
+                    .adaptiveLinkButton()
+                    .font(AppFont.f(11))
+            }
+            .padding(.top, 8)
+
+            Text("密码存在本机钥匙串，填回前要过一次生物识别；关掉「记住」就只存账号。")
+                .font(AppFont.f(10))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 4)
+        }
+        .padding(26)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.55), lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 30, y: 12)
+        .padding(.horizontal, 16)
     }
 
     // MARK: 头部
