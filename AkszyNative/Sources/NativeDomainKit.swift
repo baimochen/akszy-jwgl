@@ -27,6 +27,7 @@ struct DomainHeaderBar: View {
     var onRefresh: () -> Void
 
     var body: some View {
+        #if os(macOS)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 titleCluster
@@ -46,6 +47,22 @@ struct DomainHeaderBar: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 16)
+        #else
+        VStack(alignment: .leading, spacing: 8) {
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(AppFont.f(12))
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                actionCluster
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 
     private var titleCluster: some View {

@@ -2,12 +2,7 @@ import SwiftUI
 
 /// 4 合 1 查课表（教师 / 班级 / 教室 / 课程），支持输入提示下拉与导出
 struct LookupView: View {
-    enum Kind: String, CaseIterable {
-        case teacher = "教师"
-        case klass = "班级"
-        case classroom = "教室"
-        case course = "课程"
-    }
+    typealias Kind = LookupKind
 
     struct Suggestion: Identifiable, Hashable {
         let id: String

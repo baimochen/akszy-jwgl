@@ -1,6 +1,13 @@
 import SwiftUI
 import Foundation
 
+enum LookupKind: String, CaseIterable {
+    case teacher = "教师"
+    case klass = "班级"
+    case classroom = "教室"
+    case course = "课程"
+}
+
 struct KBCourse: Identifiable {
     let id = UUID()
     let day: Int          // 1...7

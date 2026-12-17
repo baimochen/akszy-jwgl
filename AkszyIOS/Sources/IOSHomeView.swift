@@ -1,0 +1,487 @@
+import SwiftUI
+
+/// iOS 工作台（Apple HIG 卡片布局 + iOS 26 液态玻璃快捷芯片）
+struct IOSHomeView: View {
+    @EnvironmentObject var auth: Auth
+    var onSelectTab: (IOSTab) -> Void
+    var onOpenLookup: (LookupKind) -> Void
+    var onOpenPath: (String) -> Void
+
+    @State private var userName = ""
+    @State private var termName = ""
+    @State private var currentWeek: Int?
+    @State private var weekRangeText = ""
+    @State private var courses: [KBCourse] = []
+    @State private var notices: [NoticeRow] = []
+    @State private var noticeTitle = "校园公告与通知"
+    @State private var rescheduleCount = 0
+    @State private var pendingReschedules = 0
+    @State private var loading = false
+    @State private var error: String?
+
+    private struct NoticeRow: Identifiable {
+        let id = UUID()
+        let title: String
+        let date: String
+        let path: String
+    }
+
+    private var todayWeekday: Int {
+        let w = Calendar.current.component(.weekday, from: Date())
+        return w == 1 ? 7 : w - 1
+    }
+
+    private var tomorrowWeekday: Int {
+        todayWeekday == 7 ? 1 : todayWeekday + 1
+    }
+
+    private var greeting: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let prefix = hour < 11 ? "上午好" : (hour < 14 ? "中午好" : (hour < 18 ? "下午好" : "晚上好"))
+        let name = userName.isEmpty ? (auth.activeUsername.isEmpty ? "老师" : auth.activeUsername) : userName
+        return "\(prefix)，\(name)"
+    }
+
+    private func coursesFor(weekday: Int, week: Int?) -> [KBCourse] {
+        courses
+            .filter { $0.day == weekday && (week == nil || $0.weekSet.contains(week!)) }
+            .sorted { $0.period < $1.period }
+    }
+
+    private var thisWeekCoursesCount: Int {
+        guard let w = currentWeek else { return courses.count }
+        return courses.filter { $0.weekSet.contains(w) }.count
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    heroHeader
+                    quickActionStrip
+                    metricsGrid
+                    todayScheduleCard
+                    tomorrowScheduleCard
+                    noticesCard
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("工作台")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await load() }
+                    } label: {
+                        if loading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(loading)
+                }
+            }
+            .refreshable {
+                await load()
+            }
+            .task(id: auth.sessionEpoch) {
+                await load()
+            }
+        }
+    }
+
+    // MARK: - 顶部问候与学期状态胶囊
+    private var heroHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(greeting)
+                        .font(.title2.weight(.bold))
+                    Text(termName.isEmpty ? "阿克苏职业技术学院 · 教务工作台" : termName)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let wk = currentWeek {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("第 \(wk) 周")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        if !weekRangeText.isEmpty {
+                            Text(weekRangeText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .liquidGlassPill(tint: .accentColor.opacity(0.14), interactive: false)
+                }
+            }
+
+            if let err = error {
+                Label(err, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    // MARK: - 液态玻璃快捷入口芯片栏
+    private var quickActionStrip: some View {
+        LiquidGlassContainer(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    quickChip("我的课表", icon: "calendar", tint: .blue) {
+                        onSelectTab(.timetable)
+                    }
+                    quickChip("查教师", icon: "person.text.rectangle", tint: .indigo) {
+                        onOpenLookup(.teacher)
+                    }
+                    quickChip("查班级", icon: "person.3.fill", tint: .teal) {
+                        onOpenLookup(.klass)
+                    }
+                    quickChip("查教室", icon: "building.2.fill", tint: .cyan) {
+                        onOpenLookup(.classroom)
+                    }
+                    quickChip("个人调课", icon: "arrow.triangle.2.circlepath", tint: .orange) {
+                        onOpenPath("/jsxsd/kbxx/jstksqcx_sd")
+                    }
+                    quickChip("教室借用", icon: "key.fill", tint: .green) {
+                        onOpenPath("/jsxsd/jsjy/jsjy_query")
+                    }
+                    quickChip("教学周历", icon: "calendar.badge.clock", tint: .purple) {
+                        onOpenPath("/jsxsd/jxzl/jxzl_query")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func quickChip(_ title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+        }
+        .buttonStyle(.plain)
+        .liquidGlassPill(tint: tint.opacity(0.14), interactive: true)
+    }
+
+    // MARK: - 四宫格核心数据概览
+    private var metricsGrid: some View {
+        let todayCount = coursesFor(weekday: todayWeekday, week: currentWeek).count
+        let tomorrowWeek: Int? = {
+            guard let cw = currentWeek else { return nil }
+            return todayWeekday == 7 ? cw + 1 : cw
+        }()
+        let tomorrowCount = coursesFor(weekday: tomorrowWeekday, week: tomorrowWeek).count
+
+        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            metricCard("今日课程", value: "\(todayCount) 节", icon: "sun.max.fill", tint: .orange) {
+                onSelectTab(.timetable)
+            }
+            metricCard("明日课程", value: "\(tomorrowCount) 节", icon: "sunrise.fill", tint: .teal) {
+                onSelectTab(.timetable)
+            }
+            metricCard("本周授课", value: "\(thisWeekCoursesCount) 节", icon: "calendar", tint: .blue) {
+                onSelectTab(.timetable)
+            }
+            metricCard(
+                "调课记录",
+                value: pendingReschedules > 0 ? "待审 \(pendingReschedules)" : "\(rescheduleCount) 条",
+                icon: "arrow.triangle.2.circlepath",
+                tint: .purple
+            ) {
+                onOpenPath("/jsxsd/kbxx/jstksqcx_sd")
+            }
+        }
+    }
+
+    private func metricCard(_ title: String, value: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: icon)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 28, height: 28)
+                        .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                Text(value)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 今日课程
+    private var todayScheduleCard: some View {
+        let items = coursesFor(weekday: todayWeekday, week: currentWeek)
+        return scheduleSectionCard(
+            title: "今日课程",
+            subtitle: weekdayLabel(todayWeekday),
+            emptyText: "今天暂无排课安排",
+            items: items
+        )
+    }
+
+    // MARK: - 明日课程预告
+    private var tomorrowScheduleCard: some View {
+        let targetWeek: Int? = {
+            guard let cw = currentWeek else { return nil }
+            return todayWeekday == 7 ? cw + 1 : cw
+        }()
+        let items = coursesFor(weekday: tomorrowWeekday, week: targetWeek)
+        return scheduleSectionCard(
+            title: "明日预告",
+            subtitle: weekdayLabel(tomorrowWeekday),
+            emptyText: "明天暂无排课安排",
+            items: items
+        )
+    }
+
+    private func scheduleSectionCard(title: String, subtitle: String, emptyText: String, items: [KBCourse]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title).font(.headline)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                Spacer()
+                Button("全部课表") {
+                    onSelectTab(.timetable)
+                }
+                .font(.caption.weight(.medium))
+            }
+
+            if items.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(emptyText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(items) { c in
+                        let slot = TimetableParse.defaultPeriods.indices.contains(c.period)
+                            ? TimetableParse.defaultPeriods[c.period]
+                            : ("第\(c.period + 1)段", "")
+                        HStack(alignment: .top, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(slot.0)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                if !slot.1.isEmpty {
+                                    Text(slot.1)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(width: 72, alignment: .leading)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(c.name)
+                                    .font(.subheadline.weight(.semibold))
+                                if !c.shortClasses.isEmpty {
+                                    Label(c.shortClasses, systemImage: "person.2")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                HStack(spacing: 10) {
+                                    if !c.room.isEmpty {
+                                        Label(c.room, systemImage: "mappin.and.ellipse")
+                                    }
+                                    if !c.weeks.isEmpty {
+                                        Label(c.weeks, systemImage: "clock")
+                                    }
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(10)
+                        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    // MARK: - 公告通知
+    private var noticesCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(noticeTitle).font(.headline)
+                Spacer()
+                Button("查看更多") {
+                    onOpenPath("/jsxsd/ggly/ysgg_query")
+                }
+                .font(.caption.weight(.medium))
+            }
+
+            if notices.isEmpty {
+                Text("暂无最新公告")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(notices.enumerated()), id: \.element.id) { idx, item in
+                        Button {
+                            onOpenPath(item.path)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "megaphone.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.accentColor)
+                                Text(item.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if !item.date.isEmpty {
+                                    Text(item.date)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx < notices.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func weekdayLabel(_ day: Int) -> String {
+        let map = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+        return (1...7).contains(day) ? map[day - 1] : ""
+    }
+
+    // MARK: - 并行拉取原生数据
+    private func load() async {
+        loading = true
+        error = nil
+        do {
+            async let kbReq = Net.get("/jsxsd/jskb/jskb_list.do")
+            async let zlReq = Net.get("/jsxsd/jxzl/jxzl_query")
+            async let profileReq = Net.get("/jsxsd/grsz/grsz_xggrxx.do")
+            async let ggReq = Net.get("/jsxsd/ggly/ysgg_query")
+            async let xxReq = Net.get("/jsxsd/ggly/xxtz_query")
+
+            let kbHTML = try await kbReq
+            courses = TimetableParse.parse(kbHTML).courses
+
+            if let zlHTML = try? await zlReq {
+                if let w1 = TimetableParse.week1(zlHTML) {
+                    let cal = Calendar.current
+                    let startDay = cal.startOfDay(for: w1)
+                    let today = cal.startOfDay(for: Date())
+                    let days = cal.dateComponents([.day], from: startDay, to: today).day ?? 0
+                    let wk = max(1, days / 7 + 1)
+                    currentWeek = wk
+                    if let mon = cal.date(byAdding: .day, value: (wk - 1) * 7, to: startDay),
+                       let sun = cal.date(byAdding: .day, value: 6, to: mon) {
+                        let f = DateFormatter()
+                        f.dateFormat = "M/d"
+                        weekRangeText = "\(f.string(from: mon)) - \(f.string(from: sun))"
+                    }
+                }
+                let flat = zlHTML.replacingOccurrences(of: "&nbsp;", with: " ")
+                if let m = HTMLTable.groupMatches("(\\d{4}-\\d{4})\\s*学年\\s*第\\s*(\\d)\\s*学期", flat).first,
+                   m.count >= 3 {
+                    termName = "\(m[1]) 学年第 \(m[2]) 学期"
+                }
+            }
+
+            if let profHTML = try? await profileReq,
+               let m = HTMLTable.groupMatches("<input[^>]*name=[\"']realName[\"'][^>]*value=[\"']([^\"']*)[\"']", profHTML).first,
+               m.count > 1, !m[1].isEmpty {
+                userName = HTMLTable.decodeEntities(m[1])
+            }
+
+            if let xxHTML = try? await xxReq, let xt = HTMLTable.parse(xxHTML), !xt.rows.isEmpty {
+                noticeTitle = "消息通知"
+                notices = mapNotices(xt, fallbackPath: "/jsxsd/ggly/xxtz_query")
+            } else if let ggHTML = try? await ggReq, let gt = HTMLTable.parse(ggHTML), !gt.rows.isEmpty {
+                noticeTitle = "已收公告"
+                notices = mapNotices(gt, fallbackPath: "/jsxsd/ggly/ysgg_query")
+            } else {
+                notices = []
+            }
+
+            if let tkHome = try? await Net.get("/jsxsd/kbxx/jstksqcx_sd") {
+                let sems = TimetableParse.semesters(tkHome, selectName: "xnxqid")
+                let modes = TimetableParse.semesters(tkHome, selectName: "kbjcmsid")
+                let sem = HTMLTable.groupMatches("<option[^>]*value=\"([^\"]+)\"[^>]*selected", tkHome).first?[safe: 1]
+                    ?? sems.first?.0 ?? ""
+                let modeID = modes.first?.0 ?? ""
+                if let listHTML = try? await Net.post("/jsxsd/kbxx/jstksqxx_sd", form: ["xnxqid": sem, "kbjcmsid": modeID]) {
+                    let tbs = HTMLTable.wholeMatches("<table[\\s\\S]*?</table>", listHTML)
+                    if let recTable = tbs.first(where: { $0.contains("id=\"lstkxx\"") || $0.contains("调前周次") }) {
+                        let rows = HTMLTable.groupMatches("<tr[^>]*>([\\s\\S]*?)</tr>", recTable)
+                            .filter { $0.count > 1 && $0[1].contains("<td") }
+                        rescheduleCount = rows.count
+                        pendingReschedules = rows.filter { !$0[1].contains("通过") }.count
+                    }
+                }
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loading = false
+    }
+
+    private func mapNotices(_ tb: HTMLTable, fallbackPath: String) -> [NoticeRow] {
+        tb.rows.prefix(5).enumerated().compactMap { idx, r in
+            let title = r.first(where: { $0.count > 4 }) ?? r.first ?? ""
+            guard !title.isEmpty else { return nil }
+            let date = r.last(where: { $0.contains("-") || $0.contains("202") }) ?? ""
+            let link = tb.cellLinks.indices.contains(idx)
+                ? (tb.cellLinks[idx].compactMap { $0 }.first ?? fallbackPath)
+                : fallbackPath
+            return NoticeRow(title: title, date: date, path: link)
+        }
+    }
+}

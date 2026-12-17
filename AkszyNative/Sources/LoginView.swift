@@ -287,20 +287,3 @@ struct LoginView: View {
         focus = auth.password.isEmpty ? .pass : .code
     }
 }
-
-struct LoginBackdrop: View {
-    var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.87, green: 0.91, blue: 0.97),
-                                    Color(red: 0.97, green: 0.94, blue: 0.94)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            Circle().fill(Color.blue.opacity(0.22)).frame(width: 520).blur(radius: 90)
-                .offset(x: -220, y: -160)
-            Circle().fill(Color.pink.opacity(0.18)).frame(width: 460).blur(radius: 90)
-                .offset(x: 240, y: 180)
-            Circle().fill(Color.teal.opacity(0.14)).frame(width: 380).blur(radius: 80)
-                .offset(x: 120, y: -220)
-        }
-        .ignoresSafeArea()
-    }
-}

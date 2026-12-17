@@ -268,6 +268,7 @@ private struct NativeFormCard: View {
             }
 
             ForEach(form.visibleFields) { f in
+                #if os(macOS)
                 HStack(alignment: .center, spacing: 10) {
                     Text(f.label.isEmpty ? f.name : f.label)
                         .font(AppFont.f(12))
@@ -277,10 +278,20 @@ private struct NativeFormCard: View {
 
                     controlView(for: f)
                 }
+                #else
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(f.label.isEmpty ? f.name : f.label)
+                        .font(AppFont.f(12, .medium))
+                        .foregroundStyle(.secondary)
+                    controlView(for: f)
+                }
+                #endif
             }
 
             HStack(spacing: 10) {
+                #if os(macOS)
                 Spacer().frame(width: 110)
+                #endif
                 if form.isReadOnlyQuery {
                     Button(form.submitLabel) {
                         submit()

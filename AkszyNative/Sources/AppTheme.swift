@@ -37,3 +37,40 @@ enum Palette {
         return h
     }
 }
+
+struct LoginBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack {
+            if scheme == .dark {
+                LinearGradient(
+                    colors: [Color(red: 0.08, green: 0.11, blue: 0.18),
+                             Color(red: 0.12, green: 0.09, blue: 0.15)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Circle().fill(Color.blue.opacity(0.28)).frame(width: 520).blur(radius: 90)
+                    .offset(x: -180, y: -160)
+                Circle().fill(Color.purple.opacity(0.24)).frame(width: 460).blur(radius: 90)
+                    .offset(x: 200, y: 180)
+                Circle().fill(Color.teal.opacity(0.20)).frame(width: 380).blur(radius: 80)
+                    .offset(x: 100, y: -220)
+            } else {
+                LinearGradient(
+                    colors: [Color(red: 0.87, green: 0.91, blue: 0.97),
+                             Color(red: 0.97, green: 0.94, blue: 0.94)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Circle().fill(Color.blue.opacity(0.22)).frame(width: 520).blur(radius: 90)
+                    .offset(x: -220, y: -160)
+                Circle().fill(Color.pink.opacity(0.18)).frame(width: 460).blur(radius: 90)
+                    .offset(x: 240, y: 180)
+                Circle().fill(Color.teal.opacity(0.14)).frame(width: 380).blur(radius: 80)
+                    .offset(x: 120, y: -220)
+            }
+        }
+        .ignoresSafeArea()
+    }
+}

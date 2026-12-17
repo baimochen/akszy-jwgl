@@ -120,6 +120,7 @@ private struct PasswordChangeView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         GroupBox("密码安全规则校验（本地）") {
                             VStack(alignment: .leading, spacing: 10) {
+                                #if os(macOS)
                                 HStack {
                                     Text("登录账号").font(AppFont.f(12)).foregroundStyle(.secondary).frame(width: 90, alignment: .trailing)
                                     Text(accountID.isEmpty ? auth.activeUsername : accountID)
@@ -144,7 +145,6 @@ private struct PasswordChangeView: View {
                                         .textFieldStyle(.roundedBorder)
                                         .frame(maxWidth: 280)
                                 }
-
                                 VStack(alignment: .leading, spacing: 5) {
                                     ruleRow("长度至少 8 位", ok: meetsLength)
                                     ruleRow("包含字母（A-Z / a-z）", ok: hasLetter)
@@ -167,6 +167,40 @@ private struct PasswordChangeView: View {
                                     }
                                     .buttonStyle(.bordered)
                                 }
+                                #else
+                                LabeledContent("登录账号") {
+                                    Text(accountID.isEmpty ? auth.activeUsername : accountID)
+                                        .font(AppFont.f(13, .semibold))
+                                        .textSelection(.enabled)
+                                }
+                                SecureField("旧密码（仅本地模拟校验）", text: $oldPassword)
+                                    .textFieldStyle(.roundedBorder)
+                                SecureField("新密码（至少 8 位含数字与字母）", text: $newPassword)
+                                    .textFieldStyle(.roundedBorder)
+                                SecureField("确认新密码", text: $confirmPassword)
+                                    .textFieldStyle(.roundedBorder)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ruleRow("长度至少 8 位", ok: meetsLength)
+                                    ruleRow("包含字母（A-Z / a-z）", ok: hasLetter)
+                                    ruleRow("包含数字（0-9）", ok: hasDigit)
+                                    ruleRow("两次新密码输入一致", ok: matchesConfirm)
+                                }
+                                .padding(.top, 4)
+                                VStack(spacing: 8) {
+                                    Button(showPreview ? "收起参数预览" : "本地校验并预览请求（不发送）") {
+                                        showPreview.toggle()
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .frame(maxWidth: .infinity)
+                                    .disabled(!allValid)
+
+                                    Button("在网页模式真实改密") {
+                                        onOpenWeb("/grsz/grsz_xgmm")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .frame(maxWidth: .infinity)
+                                }
+                                #endif
                             }
                             .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)

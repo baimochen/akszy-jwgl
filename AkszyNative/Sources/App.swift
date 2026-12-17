@@ -53,11 +53,21 @@ private struct AppRootView: View {
                 }
                 .desktopMinFrame(width: 860, height: 620)
             case .login:
+                #if os(macOS)
                 LoginView().environmentObject(auth)
+                #else
+                IOSLoginView().environmentObject(auth)
+                #endif
             case .ready:
+                #if os(macOS)
                 ContentView()
                     .environmentObject(auth)
                     .id(auth.sessionEpoch)
+                #else
+                IOSTabRootView()
+                    .environmentObject(auth)
+                    .id(auth.sessionEpoch)
+                #endif
             }
         }
         .task { await auth.bootstrapOnce() }

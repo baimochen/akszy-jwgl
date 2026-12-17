@@ -730,7 +730,9 @@ private struct RescheduleApplySheet: View {
         }
     }
 
+    @ViewBuilder
     private func formRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        #if os(macOS)
         HStack(alignment: .center, spacing: 10) {
             Text(label)
                 .font(AppFont.f(12))
@@ -739,6 +741,15 @@ private struct RescheduleApplySheet: View {
             content()
             Spacer()
         }
+        #else
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(AppFont.f(12, .medium))
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #endif
     }
 
     private func pickFile() {
