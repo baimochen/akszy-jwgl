@@ -30,9 +30,9 @@ fi
 echo "→ 使用 JAVA_HOME=$JAVA_HOME"
 echo "→ 使用 ANDROID_HOME=$ANDROID_HOME"
 
-$GRADLE_CMD testDebugUnitTest assembleDebug
+$GRADLE_CMD testDebugUnitTest assembleRelease
 
-APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+APK_SRC="app/build/outputs/apk/release/app-release.apk"
 APK_OUT="AkszyJW-Android-v1.4.0.apk"
 cp -f "$APK_SRC" "$APK_OUT"
 ls -lh "$APK_OUT"

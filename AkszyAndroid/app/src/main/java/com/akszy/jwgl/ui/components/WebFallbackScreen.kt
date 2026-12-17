@@ -140,25 +140,48 @@ fun WebCASLoginDialog(
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                                val u = loadedUrl ?: return
-                                if (u.startsWith("${CASClient.JWGL_BASE}/jsxsd") && !u.contains("sso.akszy.com")) {
-                                    val jwglRaw = cm.getCookie(CASClient.JWGL_BASE) ?: ""
-                                    val casRaw = cm.getCookie(CASClient.CAS_BASE) ?: ""
-                                    val map = linkedMapOf<String, String>()
-                                    listOf(casRaw, jwglRaw).forEach { raw ->
-                                        raw.split(";").forEach { item ->
-                                            val eq = item.indexOf('=')
-                                            if (eq > 0) {
-                                                map[item.substring(0, eq).trim()] = item.substring(eq + 1).trim()
-                                            }
-                                        }
-                                    }
-                                    if (map.containsKey("JSESSIONID")) {
-                                        onSuccess(map)
+                        var delivered = false
+
+                        fun tryHarvestCookies(loadedUrl: String?) {
+                            if (delivered) return
+                            val u = loadedUrl ?: return
+                            if (!u.contains("jwgl.akszy.com/jsxsd") || u.contains("sso.akszy.com")) return
+                            cm.flush()
+                            val cookieSources = listOfNotNull(
+                                cm.getCookie(u),
+                                cm.getCookie("${CASClient.JWGL_BASE}/jsxsd/"),
+                                cm.getCookie("${CASClient.JWGL_BASE}/jsxsd/framework/xsMain.jsp"),
+                                cm.getCookie("${CASClient.CAS_BASE}/"),
+                                cm.getCookie("${CASClient.CAS_BASE}/login")
+                            )
+                            val map = linkedMapOf<String, String>()
+                            cookieSources.forEach { raw ->
+                                raw.split(";").forEach { item ->
+                                    val eq = item.indexOf('=')
+                                    if (eq > 0) {
+                                        val k = item.substring(0, eq).trim()
+                                        val v = item.substring(eq + 1).trim()
+                                        if (k.isNotEmpty() && v.isNotEmpty()) map[k] = v
                                     }
                                 }
+                            }
+                            if (map.containsKey("JSESSIONID") || map.containsKey("TGC")) {
+                                delivered = true
+                                post { onSuccess(map) }
+                            }
+                        }
+
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                tryHarvestCookies(url)
+                            }
+
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                tryHarvestCookies(url)
+                            }
+
+                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                tryHarvestCookies(loadedUrl)
                             }
                         }
                         loadUrl("${CASClient.CAS_BASE}/login?service=https%3A%2F%2Fjwgl.akszy.com%2Fjsxsd%2F")

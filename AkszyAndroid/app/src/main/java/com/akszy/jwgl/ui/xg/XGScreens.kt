@@ -140,7 +140,7 @@ private fun XGHomeTab(xgState: XGUiState, onOpenModule: (String, String) -> Unit
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Surface(modifier = Modifier.size(46.dp), shape = CircleShape, color = Color(0xFF4F46E5).copy(alpha = 0.14f)) {
                     Box(contentAlignment = Alignment.Center) {
@@ -177,7 +177,7 @@ private fun XGHomeTab(xgState: XGUiState, onOpenModule: (String, String) -> Unit
         cells.chunked(3).forEach { row ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { (label, cnt, tint) ->
-                    ElevatedCard(
+                    OutlinedCard(
                         onClick = { onOpenModule(label, "#/processCenter/index") },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
@@ -203,7 +203,7 @@ private fun XGHomeTab(xgState: XGUiState, onOpenModule: (String, String) -> Unit
                 com.akszy.jwgl.data.XGAppItem("4", "请假统计", "#/sm-holiday/teacher/index", "常用")
             )
         }
-        ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("常用与推荐应用", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 merged.take(8).chunked(4).forEach { row ->
@@ -233,7 +233,7 @@ private fun XGHomeTab(xgState: XGUiState, onOpenModule: (String, String) -> Unit
         }
 
         // 学工通知与提醒（空消息时不显示角标）
-        ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("学工通知与提醒", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -300,7 +300,7 @@ private fun XGAffairsTab(xgState: XGUiState, onOpenModule: (String, String) -> U
                     "公寓管理" to "#/apartment"
                 )
                 items(fallbacks) { (n, r) ->
-                    ElevatedCard(onClick = { onOpenModule(n, r) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedCard(onClick = { onOpenModule(n, r) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(xgIcon(n), null, tint = Color(0xFF4F46E5))
                             Spacer(Modifier.width(10.dp))
@@ -315,7 +315,7 @@ private fun XGAffairsTab(xgState: XGUiState, onOpenModule: (String, String) -> U
                         Text(cat.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
                     }
                     items(cat.items, key = { it.id }) { app ->
-                        ElevatedCard(onClick = { onOpenModule(app.name, app.route) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedCard(onClick = { onOpenModule(app.name, app.route) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(xgIcon(app.name), null, tint = Color(0xFF4F46E5))
                                 Spacer(Modifier.width(10.dp))
@@ -350,7 +350,7 @@ private fun XGContactsTab(xgState: XGUiState) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (xgState.colleges.isNotEmpty()) {
                 item {
-                    ElevatedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("全校学院汇总", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                             Text("${xgState.colleges.sumOf { it.count }} 人", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
@@ -359,7 +359,7 @@ private fun XGContactsTab(xgState: XGUiState) {
                 }
             }
             items(filtered) { col ->
-                ElevatedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(col.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -451,7 +451,7 @@ fun XGModuleDetailScreen(
                 }
                 route.contains("stuInforStatis") -> {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("全校学生统计", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text("总人数：${xgState.studentStats.total} 人")
@@ -489,7 +489,7 @@ fun XGModuleDetailScreen(
 
 @Composable
 private fun RecordCard(item: XGRecordItem) {
-    ElevatedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+    OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(item.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))

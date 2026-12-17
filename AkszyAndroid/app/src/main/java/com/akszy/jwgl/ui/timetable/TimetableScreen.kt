@@ -212,7 +212,7 @@ fun TimetableScreen() {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (dayCourses.isEmpty()) {
-                        ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                             Row(
                                 modifier = Modifier.padding(20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -281,7 +281,7 @@ fun TimetableScreen() {
 @Composable
 private fun DayCourseCard(course: KBCourse, table: KBTable, onAddCalendar: () -> Unit) {
     val p = table.periods.getOrNull(course.period)
-    ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+    OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(

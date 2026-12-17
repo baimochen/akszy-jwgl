@@ -147,7 +147,7 @@ fun HomeScreen(
             }
 
             // 今日课程卡片
-            ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("今日课程", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -177,7 +177,7 @@ fun HomeScreen(
             val oaTodo = oa.flowCounts["1"] ?: 0
             val xgTodo = xg.audit.todoCount
             val xgUnread = xg.msgBadgeCount
-            ElevatedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("最近公告与消息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -263,7 +263,7 @@ private fun MetricBox(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    ElevatedCard(onClick = onClick, shape = RoundedCornerShape(16.dp), modifier = modifier) {
+    OutlinedCard(onClick = onClick, shape = RoundedCornerShape(16.dp), modifier = modifier) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

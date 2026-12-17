@@ -46,7 +46,6 @@ fun LoginScreen(
     onWebLoginSuccess: (Map<String, String>) -> Unit
 ) {
     var showPassword by remember { mutableStateOf(false) }
-    var enlargeCaptcha by remember { mutableStateOf(false) }
     var showSavedMenu by remember { mutableStateOf(false) }
     var showWebLogin by remember { mutableStateOf(false) }
 
@@ -95,7 +94,7 @@ fun LoginScreen(
 
             Spacer(Modifier.height(22.dp))
 
-            ElevatedCard(
+            OutlinedCard(
                 modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp),
                 shape = RoundedCornerShape(24.dp)
             ) {
@@ -149,14 +148,15 @@ fun LoginScreen(
                         )
 
                         Surface(
+                            onClick = onRefreshCaptcha,
                             shape = RoundedCornerShape(12.dp),
-                            tonalElevation = 2.dp,
+                            tonalElevation = 1.dp,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
-                                .height(54.dp)
-                                .width(118.dp)
-                                .clickable { onRefreshCaptcha() }
+                                .height(48.dp)
+                                .width(136.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                 val bmp = state.captchaBitmap
                                 if (bmp != null) {
                                     Image(
@@ -168,12 +168,6 @@ fun LoginScreen(
                                 } else {
                                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                                 }
-                            }
-                        }
-
-                        if (state.captchaBitmap != null) {
-                            IconButton(onClick = { enlargeCaptcha = true }) {
-                                Icon(Icons.Rounded.ZoomIn, contentDescription = "放大验证码")
                             }
                         }
                     }
@@ -287,29 +281,6 @@ fun LoginScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("使用内置网页登录")
                     }
-                }
-            }
-        }
-    }
-
-    if (enlargeCaptcha && state.captchaBitmap != null) {
-        Dialog(onDismissRequest = { enlargeCaptcha = false }) {
-            Card(shape = RoundedCornerShape(20.dp)) {
-                Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("点击图片换一张", style = MaterialTheme.typography.titleSmall)
-                    Spacer(Modifier.height(12.dp))
-                    Image(
-                        bitmap = state.captchaBitmap.asImageBitmap(),
-                        contentDescription = "放大验证码",
-                        contentScale = ContentScale.FillWidth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(92.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onRefreshCaptcha() }
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    TextButton(onClick = { enlargeCaptcha = false }) { Text("关闭") }
                 }
             }
         }

@@ -125,10 +125,13 @@ object HttpHelper {
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false
+            useCaches = false
             connectTimeout = timeoutMs
             readTimeout = timeoutMs
             setRequestProperty("User-Agent", BROWSER_UA)
             setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
+            setRequestProperty("Cache-Control", "no-cache")
+            setRequestProperty("Pragma", "no-cache")
             if (!cookieHeader.isNullOrEmpty()) setRequestProperty("Cookie", cookieHeader)
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
@@ -194,7 +197,7 @@ class CASClient(initialCookies: Map<String, String> = emptyMap()) {
         for ((k, list) in reply.headers) {
             if (!k.equals("Set-Cookie", true)) continue
             for (raw in list) {
-                for (part in raw.split(", ")) {
+                for (part in raw.split(Regex(", (?=[A-Za-z0-9_.-]+=)"))) {
                     val first = part.split(";").firstOrNull() ?: continue
                     val eq = first.indexOf('=')
                     if (eq <= 0) continue
@@ -268,7 +271,7 @@ class CASClient(initialCookies: Map<String, String> = emptyMap()) {
             val ticket = Regex("""ticket=(ST-[^&]+)""").find(loc)?.groupValues?.getOrNull(1)
             val landing = URL(resp.url, loc)
             val finalReply = follow(landing)
-            if (finalReply.status != 200) {
+            if (finalReply.status !in 200..399 && !cookies.containsKey("JSESSIONID")) {
                 throw IllegalStateException("票据换取教务会话失败 (HTTP ${finalReply.status})")
             }
             LoginSuccess(ticket, cookies.toMap())

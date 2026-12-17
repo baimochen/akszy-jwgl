@@ -141,8 +141,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateCaptchaCode(v: String) = _auth.update { it.copy(captchaCode = v) }
     fun updateRemember(v: Boolean) = _auth.update { it.copy(remember = v) }
 
-    fun refreshCaptcha() {
+    fun refreshCaptcha(clearMessage: Boolean = true) {
         viewModelScope.launch {
+            casClient = CASClient()
+            _auth.update {
+                it.copy(
+                    captchaBitmap = null,
+                    captchaCode = "",
+                    message = if (clearMessage) "" else it.message
+                )
+            }
             runCatching { casClient.loadLoginPage() }
                 .onSuccess { page ->
                     val bmp = BitmapFactory.decodeByteArray(page.captcha, 0, page.captcha.size)
@@ -193,7 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         message = err.message ?: "登录失败，请核对账号、密码或验证码"
                     )
                 }
-                refreshCaptcha()
+                refreshCaptcha(clearMessage = false)
             }
         }
     }

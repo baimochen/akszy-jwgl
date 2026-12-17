@@ -211,7 +211,7 @@ fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER) {
             }
 
             if (suggestions.isNotEmpty()) {
-                ElevatedCard(shape = RoundedCornerShape(14.dp)) {
+                OutlinedCard(shape = RoundedCornerShape(14.dp)) {
                     Column {
                         suggestions.take(6).forEachIndexed { i, sug ->
                             Row(
@@ -252,7 +252,7 @@ fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER) {
                     ) {
                         visible.forEach { c ->
                             val p = table.periods.getOrNull(c.period)
-                            ElevatedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
                                         "${weekNames.getOrElse(c.day) { "" }} · ${p?.first ?: "第${c.period + 1}节"} ${p?.second ?: ""}",

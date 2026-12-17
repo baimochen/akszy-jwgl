@@ -128,7 +128,7 @@ fun OAHubScreen(
             when (selectedTab) {
                 0 -> {
                     Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ElevatedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.padding(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -159,7 +159,7 @@ fun OAHubScreen(
                         ) {
                             items(OAWorkbenchCatalog.allItems) { entry ->
                                 val badge = entry.badgeKey?.let { oaState.flowCounts[it] } ?: 0
-                                ElevatedCard(
+                                OutlinedCard(
                                     onClick = { detailEntry = entry },
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
@@ -278,7 +278,7 @@ fun OAModuleDetailScreen(
                             row.firstValue(listOf("creater", "creatername", "creator", "sender")),
                             row.firstValue(listOf("createdate", "doclastmoddate", "begindate", "senddate"))
                         ).filter { it.isNotEmpty() }.joinToString(" · ")
-                        ElevatedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(title, fontWeight = FontWeight.SemiBold)
                                 if (sub.isNotEmpty()) {
@@ -327,13 +327,13 @@ private fun OAContactsTab(
         )
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ElevatedCard(onClick = onOpenMyDept, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+            OutlinedCard(onClick = onOpenMyDept, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
                 Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Badge, null, tint = MaterialTheme.colorScheme.primary)
                     Text("我的部门", fontWeight = FontWeight.Medium)
                 }
             }
-            ElevatedCard(onClick = onOpenOrgTree, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+            OutlinedCard(onClick = onOpenOrgTree, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
                 Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.AccountTree, null, tint = Color(0xFF00897B))
                     Text("组织结构", fontWeight = FontWeight.Medium)
@@ -446,7 +446,7 @@ private fun OAOrgTreeScreen(vm: MainViewModel, onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(nodes) { node ->
-                    ElevatedCard(
+                    OutlinedCard(
                         onClick = {
                             loading = true
                             selectedDeptName = node.name
@@ -485,7 +485,7 @@ private fun OAOrgTreeScreen(vm: MainViewModel, onBack: () -> Unit) {
 private fun OAMessagesTab(oaState: OAUiState, onOpenTodo: () -> Unit) {
     LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            ElevatedCard(onClick = onOpenTodo, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(onClick = onOpenTodo, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.PendingActions, null, tint = Color(0xFFF57C00))
                     Spacer(Modifier.width(10.dp))
@@ -495,7 +495,7 @@ private fun OAMessagesTab(oaState: OAUiState, onOpenTodo: () -> Unit) {
             }
         }
         items(oaState.msgGroups) { grp ->
-            ElevatedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.MailOutline, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(10.dp))
@@ -509,7 +509,7 @@ private fun OAMessagesTab(oaState: OAUiState, onOpenTodo: () -> Unit) {
 
 @Composable
 private fun PersonRow(p: OAContactPerson, onClick: () -> Unit) {
-    ElevatedCard(onClick = onClick, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+    OutlinedCard(onClick = onClick, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
