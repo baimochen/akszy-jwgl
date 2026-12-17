@@ -65,7 +65,7 @@ struct ContentView: View {
     @State private var mode: DetailMode = .home
     @State private var cache: [String: ParsedPage] = [:]
     @State private var notNative: Set<String> = []
-    @AppStorage(MenuSectionFold.storageKey) private var expandedRaw = ""
+    @AppStorage("macos_menu_expanded_v3") private var expandedRaw = ""
     @State private var showSettings = false
     @AppStorage("fontScale") private var fontScale: Double = 1.0
 
@@ -76,7 +76,8 @@ struct ContentView: View {
     private var isSearching: Bool { !trimmedQuery.isEmpty }
 
     private var expanded: Set<String> {
-        MenuSectionFold.decode(expandedRaw)
+        guard !expandedRaw.isEmpty, expandedRaw != "__NONE__" else { return [] }
+        return Set(expandedRaw.components(separatedBy: "\u{1F}").filter { !$0.isEmpty })
     }
 
     private func isExpanded(_ sectionName: String) -> Bool {
@@ -188,91 +189,46 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 header
                 List(selection: $selection) {
-                    if !filteredShortcuts.isEmpty {
-                        Section {
+                    Section {
+                        if !filteredShortcuts.isEmpty {
                             sectionToggleHeader(title: "常用功能", icon: "star.fill", tint: .orange, count: filteredShortcuts.count)
                             if isExpanded("常用功能") {
                                 ForEach(filteredShortcuts, id: \.self) { s in
-                                    Label {
-                                        Text(s.rawValue)
-                                            .font(AppFont.f(13.5, .medium))
-                                    } icon: {
-                                        Image(systemName: s.icon)
-                                            .font(AppFont.f(13.5, .medium))
-                                            .foregroundStyle(s.tint)
-                                    }
-                                    .padding(.leading, 8)
-                                    .padding(.vertical, 2)
-                                    .tag(SidebarSelection.shortcut(s))
+                                    sidebarSubRow(title: s.rawValue, icon: s.icon, tint: s.tint)
+                                        .tag(SidebarSelection.shortcut(s))
                                 }
                             }
                         }
-                    }
 
-                    let oaTotal = filteredOADestinations.count + filteredOAExtraItems.count
-                    if oaTotal > 0 {
-                        Section {
+                        let oaTotal = filteredOADestinations.count + filteredOAExtraItems.count
+                        if oaTotal > 0 {
                             sectionToggleHeader(title: "办公 OA", icon: "briefcase.fill", tint: .blue, count: oaTotal)
                             if isExpanded("办公 OA") {
                                 ForEach(filteredOADestinations) { dest in
-                                    Label {
-                                        Text(dest.rawValue)
-                                            .font(AppFont.f(13.5, .medium))
-                                    } icon: {
-                                        Image(systemName: dest.icon)
-                                            .font(AppFont.f(13.5, .medium))
-                                            .foregroundStyle(dest.tint)
-                                    }
-                                    .padding(.leading, 8)
-                                    .padding(.vertical, 2)
-                                    .tag(SidebarSelection.oa(dest))
+                                    sidebarSubRow(title: dest.rawValue, icon: dest.icon, tint: dest.tint)
+                                        .tag(SidebarSelection.oa(dest))
                                 }
                                 ForEach(filteredOAExtraItems) { item in
-                                    Label {
-                                        Text(item.title)
-                                            .font(AppFont.f(13, .medium))
-                                    } icon: {
-                                        Image(systemName: item.icon)
-                                            .font(AppFont.f(13, .medium))
-                                            .foregroundStyle(item.tint)
-                                    }
-                                    .padding(.leading, 8)
-                                    .padding(.vertical, 2)
-                                    .tag(SidebarSelection.oaWorkbench(item))
+                                    sidebarSubRow(title: item.title, icon: item.icon, tint: item.tint)
+                                        .tag(SidebarSelection.oaWorkbench(item))
                                 }
                             }
                         }
-                    }
 
-                    let xgTotal = filteredXGDestinations.count + filteredXGExtraApps.count
-                    if xgTotal > 0 {
-                        Section {
+                        let xgTotal = filteredXGDestinations.count + filteredXGExtraApps.count
+                        if xgTotal > 0 {
                             sectionToggleHeader(title: "移动学工", icon: "graduationcap.fill", tint: .indigo, count: xgTotal)
                             if isExpanded("移动学工") {
                                 ForEach(filteredXGDestinations) { dest in
-                                    Label {
-                                        Text(dest.rawValue)
-                                            .font(AppFont.f(13.5, .medium))
-                                    } icon: {
-                                        Image(systemName: dest.icon)
-                                            .font(AppFont.f(13.5, .medium))
-                                            .foregroundStyle(dest.tint)
-                                    }
-                                    .padding(.leading, 8)
-                                    .padding(.vertical, 2)
-                                    .tag(SidebarSelection.xg(dest))
+                                    sidebarSubRow(title: dest.rawValue, icon: dest.icon, tint: dest.tint)
+                                        .tag(SidebarSelection.xg(dest))
                                 }
                                 ForEach(filteredXGExtraApps, id: \.title) { app in
-                                    Label {
-                                        Text(app.title)
-                                            .font(AppFont.f(13, .medium))
-                                    } icon: {
-                                        Image(systemName: XGIconMapper.icon(for: app.title))
-                                            .font(AppFont.f(13, .medium))
-                                            .foregroundStyle(XGIconMapper.tint(for: app.title))
-                                    }
-                                    .padding(.leading, 8)
-                                    .padding(.vertical, 2)
+                                    sidebarSubRow(
+                                        title: app.title,
+                                        icon: XGIconMapper.icon(for: app.title),
+                                        tint: XGIconMapper.tint(for: app.title)
+                                    )
                                     .tag(SidebarSelection.xgApp(title: app.title, module: app.module))
                                 }
                             }
@@ -285,28 +241,19 @@ struct ContentView: View {
 
                             if isExpanded(group.name) {
                                 ForEach(group.items) { item in
-                                    Label {
-                                        Text(item.name)
-                                            .font(AppFont.f(12.5))
-                                            .lineLimit(1)
-                                    } icon: {
-                                        Image(systemName: icon(for: item))
-                                            .font(AppFont.f(12))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .padding(.leading, 12)
-                                    .tag(SidebarSelection.item(item.id))
+                                    sidebarSubRow(title: item.name, icon: icon(for: item), tint: .secondary)
+                                        .tag(SidebarSelection.item(item.id))
                                 }
                             }
                         }
                     } header: {
-                        Text("全部教务模块")
-                            .font(AppFont.f(11.5, .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 4)
+                        Text("教务模块")
+                            .font(AppFont.f(11, .medium))
+                            .foregroundStyle(.tertiary)
                     }
                 }
                 .listStyle(.sidebar)
+                .environment(\.defaultMinListRowHeight, 22)
                 .scrollContentBackground(.hidden)
                 footer
             }
@@ -458,38 +405,53 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 侧栏分组头（一级标题：统一支持折叠，状态持久化并与移动端对齐）
+    // MARK: 侧栏分组头（一级折叠菜单：13pt 粗体标题 + 紧凑行距；子项统一 11.5pt）
     private func sectionToggleHeader(title: String, icon: String, tint: Color, count: Int) -> some View {
         let open = isExpanded(title)
         return Button {
             toggleExpanded(title)
         } label: {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(AppFont.f(10, .bold))
+                    .font(AppFont.f(9.5, .bold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 11)
+                    .frame(width: 10)
                 Image(systemName: icon)
-                    .font(AppFont.f(13.5, .medium))
+                    .font(AppFont.f(12.5, .semibold))
                     .foregroundStyle(tint)
-                    .frame(width: 17)
+                    .frame(width: 16)
                 Text(title)
-                    .font(AppFont.f(13.5, .semibold))
+                    .font(AppFont.f(13, .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer()
                 Text("\(count)")
-                    .font(AppFont.f(10.5, .medium))
+                    .font(AppFont.f(10, .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 5)
                     .padding(.vertical, 1)
                     .background(Color.primary.opacity(0.06), in: Capsule())
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 8))
+    }
+
+    private func sidebarSubRow(title: String, icon: String, tint: Color) -> some View {
+        Label {
+            Text(title)
+                .font(AppFont.f(11.5))
+                .lineLimit(1)
+        } icon: {
+            Image(systemName: icon)
+                .font(AppFont.f(11))
+                .foregroundStyle(tint)
+        }
+        .padding(.leading, 14)
+        .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 8))
     }
 
     private func groupHeader(_ group: MenuGroup) -> some View {
