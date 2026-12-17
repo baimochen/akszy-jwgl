@@ -1,103 +1,142 @@
-# 阿克苏职业技术学院 教务助手 · 交接文档
+# 阿克苏职业技术学院 教务助手 · 交接与项目总档
 
-> 写给接手开发的 AI / 开发者。读完这份就能直接改代码。  
-> 最近更新：2026-11-29
+> 写给下一个新窗口 / 接手开发的 AI 与开发者。读完这份即可无缝衔接当前代码、架构、构建环境与已知坑位。  
+> 最近更新：2026-12-17（当前已发布：`v1.1.2` iOS `.ipa` / `v1.1.0` macOS `.zip`）
 
 ---
 
-## 0. 一句话
+## 0. 一句话定位
 
-给阿克苏职业技术学院（`sso.akszy.com` + `jwgl.akszy.com/jsxsd`，正方教务 + Apereo CAS）做的 **macOS 原生客户端** 与 **只读 MCP 服务**：  
-涵盖原生登录、响应式工作台主页、个人课表、四合一查课表、教学周历、个人调课（安全预览），以及覆盖 59/63 项服务端菜单的各业务专属原生套件（剩余 4 项无法原生化的接口用同会话内嵌 `WKWebView` 兜底）。
+给阿克苏职业技术学院（`sso.akszy.com` + `jwgl.akszy.com/jsxsd`，Apereo CAS + 正方教务）打造的 **跨 Apple 平台原生客户端（macOS + iOS 26 液态玻璃）** 与 **只读 MCP 服务**：
+涵盖原生 CAS RSA 登录、响应式/移动端工作台主页、个人课表（iOS 支持单手日课表时间轴 + 周课表网格）、四合一查课表（含班级/教师/教室/课程防抖联想）、个人调课（只读安全预览）、系统日历/`ics`/JSON/CSV 导出（含授课班级信息），以及覆盖 **59 / 63 项**服务端菜单的各业务专属原生套件（其余 4 项用同会话 `WKWebView` 兜底）。
 
-**两套实现并存**：
+**三套目录协同并存**：
 
-| 实现 | 位置 | 状态 |
+| 模块 | 位置 | 当前状态 |
 |---|---|---|
-| **Swift 原生 App + MCP**（主力） | `AkszyNative/` | 42 个 `.swift`（约 10,880 行），59/63 专属原生化 |
-| Python + Tkinter（对照/工具） | `python/` | 5 个 `.py`（含完整 CLI 与自检） |
+| **共享核心 + macOS 原生客户端 + MCP** | `AkszyNative/` | 44 个 `.swift`（共享 CAS/网络/解析/导出/领域套件 + macOS 桌面视图 + `--mcp`） |
+| **iOS 专属视图 + 打包工程** | `AkszyIOS/` | 8 个 iOS 专属 `.swift`（Apple HIG + iOS 26 Liquid Glass）+ `SchoolCrest.imageset` |
+| **Python 对照与离线测试** | `python/` | 5 个 `.py` + `AKSZY-接口文档.md`（11 项离线自检全过） |
 
-两套**共用同一个登录态目录** `~/Library/Application Support/AkszyJW/`（`cookies.json` 及 `accounts/<账号>.json`，目录 `0700` / 文件 `0600`），支持 `TGC` 静默续期并会自动迁移/清理早期遗留在 `$HOME` 下的 `~/akszy_cookies*.json`。
+桌面端与 Python 工具共用同一个本地会话目录 `~/Library/Application Support/AkszyJW/`（`cookies.json` 及 `accounts/<账号>.json`，权限 `0700` / `0600`），支持 `TGC` 静默续期并会自动清理/迁移早期遗留在 `$HOME` 下的 `~/akszy_cookies*.json`。iOS 端在应用沙盒 `Application Support/AkszyJW/` 中独立运行。
 
 ---
 
-## 1. 目录结构
+## 1. 仓库与产物最新状态
+
+- **GitHub 仓库**：`https://github.com/baimochen/akszy-jwgl`（分支：`main`）
+- **最新 iOS 安装包（`v1.1.2` / `1.1.2 (5)`）**：
+  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.1.2/AkszyJW-iOS-unsigned.ipa`
+  - 本地已保存副本：`AkszyIOS/AkszyJW-iOS-unsigned.ipa`
+- **最新 macOS 安装包（`v1.1.0`）**：
+  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.1.0/AkszyJW-macOS-arm64.zip`
+- ⚠️ **注意工作区根目录杂项**：本机工作区根目录下存在未追踪的个人文档（`Linux操作系统实训手册.md`、`mycossurvey/`、`孙浩然_*`、`离职交接文档.*`、`辞职报告.docx`），提交代码时**绝对不要**执行 `git add -A` 或 `git add .`，务必只用 `git add -u` 并显式指定新增项目路径。
+
+---
+
+## 2. 目录结构
 
 ```text
 akszy-jwgl/
-├── README.md                    ← 项目总览
-├── HANDOFF.md                   ← 本文件（架构与踩坑记录）
-├── .gitignore                   ← 忽略本地缓存、Cookie、日志与构建包体
-├── AkszyNative/                 ← Swift 原生 App + MCP（主力）
-│   ├── Sources/                 ← 42 个 .swift
+├── README.md                    ← 仓库首页总览
+├── HANDOFF.md                   ← 本文件（跨窗口完整交接档案）
+├── .gitignore                   ← 忽略构建产物、缓存、日志与本地会话文件
+├── .github/workflows/ios.yml    ← GitHub Actions 云端 iOS IPA 自动打包（Xcode 26.6 + iphoneos26.5）
+├── AkszyNative/                 ← 共享域逻辑 + macOS 原生客户端 + MCP
+│   ├── Sources/                 ← 44 个 .swift（含 ModuleRoute.swift 与 PlatformCompat.swift）
 │   ├── Info.plist
-│   ├── AppIcon.icns             ← 官网校徽应用图标
-│   ├── build.sh                 ← 一条命令出 .app
+│   ├── AppIcon.icns             ← 学院校徽图标
+│   ├── build.sh                 ← macOS 构建脚本（无 Xcode 时自动匹配 MacOSX26*.sdk / MacOSX15*.sdk）
 │   ├── README.md
-│   ├── MCP-接口文档.md           ← MCP 协议与工具说明
+│   ├── MCP-接口文档.md           ← MCP JSON-RPC 2.0 只读协议与工具文档
 │   └── mcp-config.example.json
-└── python/                      ← Python 实现 + 底层 HTTP 接口文档
+├── AkszyIOS/                    ← iOS 专属界面与工程（严格隔离，不与 macOS 源码混杂）
+│   ├── Sources/                 ← 8 个 iOS 专属 .swift（HIG + iOS 26 Liquid Glass）
+│   │   ├── IOSGlassKit.swift    ← Liquid Glass 封装、IOSAuroraBackdrop、IOSSchoolCrestIcon
+│   │   ├── IOSLoginView.swift   ← 极光流体单屏居中液态玻璃登录页（三层校徽 + 胶囊输入 + Face ID）
+│   │   ├── IOSTabRootView.swift ← 5 标签 TabView（工作台/课表/查课表/教务/我的，支持滚动收起）
+│   │   ├── IOSHomeView.swift    ← 移动端工作台卡片 + 快捷入口芯片 + 公告通知
+│   │   ├── IOSTimetableView.swift ← 单手日课表时间轴（IOSDayScheduleList）+ 周网格切换 + 导出
+│   │   ├── IOSLookupView.swift  ← 原生 .searchable + 联想候选列表 + 日/周视图查课表
+│   │   ├── IOSModulesHubView.swift ← .insetGrouped 8 大分组教务大厅 + 59 项路由 + 网页兜底
+│   │   └── IOSSettingsView.swift ← 账号热切、字号调节、安全护栏说明、WebCache 清理
+│   ├── Assets.xcassets/         ← AppIcon.appiconset + 512x512 裁切校徽 SchoolCrest.imageset
+│   ├── project.yml              ← XcodeGen 工程描述（iOS 17.0+；排除 macOS 专属 7 个文件）
+│   ├── Info.plist               ← 版本 1.1.2 (5)、日历与 Face ID 权限声明
+│   ├── README.md                ← iOS 端结构、云端打包与自签安装说明
+│   └── AkszyJW-iOS-unsigned.ipa ← 从云端回落的最新未签名 IPA
+└── python/                      ← Python 对照实现 + 接口文档 + 离线测试
     ├── akszy_login.py
     ├── akszy_kb.py
     ├── akszy_portal.py
     ├── akszy_gui.py
     ├── test_akszy.py
-    ├── AKSZY-接口文档.md
-    ├── requirements.txt
-    └── 启动.command
+    └── AKSZY-接口文档.md
 ```
 
 ---
 
-## 2. 构建与运行
+## 3. 构建、调试与云端打包环境
 
+### 本机环境特征（Apple Silicon Mac，仅 CommandLineTools）
+- 本机 **没有安装完整 Xcode.app**，仅装有 `CommandLineTools`（无 `iphoneos` SDK，也不应强行装庞大 Xcode 占用硬盘），因此：
+  - **macOS 构建**：运行 `./AkszyNative/build.sh`（`build.sh` 检测到缺少 `libSwiftUIMacros.dylib` 时会自动回退到 `MacOSX26*.sdk` / `MacOSX15*.sdk`）。
+  - **iOS 构建**：**必须通过 GitHub Actions 云端 `macos-latest` Runner**（实测云端已配备 **`Xcode 26.6` + `iphoneos26.5` SDK**，支持全部 iOS 26 Liquid Glass API）。
+- **网络代理提示**：在本机非交互 Shell 中执行 `git push` 或 `gh` 命令出现连接超时时，请加上本机代理前缀：
+  ```bash
+  http_proxy=http://127.0.0.1:7897 https_proxy=http://127.0.0.1:7897 <command>
+  ```
+- **XcodeGen 源码边界**：`AkszyIOS/project.yml` 引用了 `Sources`（即 `AkszyIOS/Sources/`）和 `../AkszyNative/Sources`，并明确排除以下 7 个仅限 macOS 的文件：
+  - `MCPServer.swift`、`LoginView.swift`、`ContentView.swift`、`SettingsView.swift`、`TimetableView.swift`、`LookupView.swift`、`HomeView.swift`
+  - **共用分发器**：`AkszyNative/Sources/ModuleRoute.swift` 是 macOS 侧栏与 iOS `IOSModulesHubView` 共用的 59 项专属路由、SF Symbol 映射及构建器；`App.swift` 通过 `#if os(macOS)` / `#else` 分别挂载 `LoginView`/`ContentView` 与 `IOSLoginView`/`IOSTabRootView`。
+
+### 常用命令速查
 ```bash
-cd AkszyNative
-./build.sh
-open "阿克苏教务.app"
-```
+# 1. 本地编译 macOS 桌面应用（如修改了 macOS 或共享代码时运行）
+./AkszyNative/build.sh
 
-- **不需要 Xcode**，只要 Command Line Tools（`xcode-select --install`）。
-- 部署目标：`macOS 13.0+`（arm64）。
-- ⚠️ **坑**：`swiftc` 在中文路径下会 `SIGTRAP` 崩溃。`build.sh` 已通过拷贝到 `mktemp -d` 临时目录编译解决，**别改成原地编译**。
-- **MCP 无头模式**：`AkszyNative/阿克苏教务.app/Contents/MacOS/AkszyJW --mcp`。
-
-Python 版离线自检：
-
-```bash
+# 2. 运行 Python 离线单元测试（11 项）
 python3 python/test_akszy.py
+
+# 3. 跟踪 GitHub Actions iOS 云端打包并下载最新 .ipa
+RUN_ID=$(gh run list -R baimochen/akszy-jwgl --workflow=ios.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run watch "$RUN_ID" -R baimochen/akszy-jwgl --exit-status
+rm -f AkszyIOS/AkszyJW-iOS-unsigned.ipa
+gh run download "$RUN_ID" -R baimochen/akszy-jwgl -n AkszyJW-iOS-unsigned -D AkszyIOS
 ```
 
 ---
 
-## 3. 架构要点
+## 4. 关键技术架构与已解决的坑
 
-- **网络与会话 (`Network.swift` / `Cookies.swift` / `Auth.swift`)**：
-  - 业务请求统一走 `Net.get` / `Net.post` / `Net.postMultipart`，自动带上 `~/Library/Application Support/AkszyJW/cookies.json`。
-  - 检测到响应跳回 `sso.akszy.com/cas/login` 时，`SessionRenewer` 会尝试使用保存的 `TGC` Cookie 单飞静默换取新 `ST` 票据与 `JSESSIONID` 并重试原请求；彻底过期时抛出 `NetError.sessionExpired`。
-  - 切换账号时通过 `Auth.sessionEpoch` 触发 `App.swift` 重建 `ContentView`，并先清空 `WKWebsiteDataStore` 旧域 Cookie 再注入新会话。
-- **菜单与侧栏 (`Store.swift` / `ContentView.swift`)**：
-  - 登录后首屏默认进入 `HomeView`（`mode = .home`），`AppStore.loadMenuNatively()` 直接用原生 HTTP 解析 `/jsxsd/` 的 `ul.sidebar-menu`（杜绝首屏闪网页）。
-  - `AppStore.reorganize(_:)` 将后台 17 个零碎分组重整为 8 大逻辑分组，通过 `ContentView.routeTable` 精确分配 59 项专属原生模块。
-- **领域原生套件与通用引擎 (`NativeDomainKit.swift` 等 7 个领域视图文件)**：
-  - `DomainQueryView`：处理原网页通过 JS 动态切换 `action` 到 `fcenter` 隐藏帧与下拉级联刷新（如学院→年级→专业→班级、学期→计算范围、以及隐藏 `*mc` 文本同步）。
-  - `RemoteDrilldownSheet`：仅执行 `GET` 拉取下钻详情与表单字段预览，任何写提交动作在原生层严格拦截，绝不静默发写请求。
+### A. 认证、会话与写保护安全锁
+1. **CAS + RSA**：验证码区分大小写且强绑定 `SESSION`；`getKey` 每次请求换新模数；密码 RSA 加密采用无 PKCS#1 v1.5 填充（`pow(m, 65537, n)` 小写无前导零 hex）。
+2. **Cookie 静默续期**：`Net.get` / `Net.post` / `Net.postMultipart` 检测到响应跳回 `sso.akszy.com/cas/login` 时，`SessionRenewer` 使用 `TGC` Cookie 单飞静默换取新 `ST` 与 `JSESSIONID` 并重放请求；账号切换时递增 `Auth.sessionEpoch` 整包刷新根视图并清理旧域 `WKWebsiteDataStore`。
+3. **写操作安全锁**：个人调课申请、教室借用申请、成绩修改/录入、随堂考试申请、修改密码等非查询类写提交均在原生层强制拦截或转为只读参数预览，**绝不静默向学校服务器发送真实写入**。
+
+### B. 课程解析与日历导出
+1. **授课班级提取 (`Timetable.swift` / `ICS.swift` / `Calendar.swift`)**：`KBCourse.classes` 保留完整班级字符串，`shortClasses` 去除末尾 `:人数`；系统日历事件与 `.ics` 导出均将班级写入日程标题（如 `课程名（网络26301班）`）并在备注中列出完整班级、周次与备注。
+
+### C. iOS UI / Liquid Glass 踩过的坑
+1. **Liquid Glass SDK 与版本兼容 (`IOSGlassKit.swift`)**：
+   - iOS 26 API 均包裹在 `if #available(iOS 26.0, *)` 中：`Glass.regular.tint(...).interactive()`、`.glassEffect(_:in:)`、`GlassEffectContainer`、`.glassEffectID(_:in:)`、`.buttonStyle(.glassProminent)`、`.buttonStyle(.glass)`、`.tabBarMinimizeBehavior(.onScrollDown)`。iOS 17–18 自动优雅降级至 `.regularMaterial` 和 `.bordered*`。
+2. **`ZStack` 背景导致 iPhone 横向溢出屏幕**：
+   - `LoginBackdrop` 最初在 `ZStack` 内放置固定 `520pt` 宽的光晕 `Circle`，会把外层 `ZStack` 和登录卡片撑出 `390pt` iPhone 屏幕。
+   - **已彻底修复**：iOS 启动与登录页改为 `.background { IOSAuroraBackdrop() }`（基于 `GeometryReader` 按屏幕宽高比例计算光晕 + `.clipped().ignoresSafeArea()`），保证布局宽度严格受控于安全视口。
+3. **登录页顶部校徽显示异常**：
+   - `Assets.xcassets/AppIcon.appiconset/AppIcon.png` 外围自带白色圆角底框与阴影，且早期登录页用了带 `.tint` 的 `graduationcap.fill`，与 `.glassEffect(.regular.tint(...))` 叠加后发糊偏色。
+   - **已彻底修复**：已提取裁切出纯圆形 `512×512` 的 [SchoolCrest.png](AkszyIOS/Assets.xcassets/SchoolCrest.imageset/SchoolCrest.png)，并通过 `IOSSchoolCrestIcon`（液态玻璃底座 + 校徽核心 + 顶层高光反射帽）实现立体通透展示。
+4. **共享表单视图的 iOS 宽度适配**：
+   - `NativeDomainKit.swift`、`NativePageView.swift`、`RescheduleView.swift`、`MessagesAndSecurityView.swift`、`PlatformCompat.swift` 已通过 `#if os(macOS)` / `#else` 兼容窄屏流式布局（将桌面固定最小宽高与双栏工具栏改为手机垂直堆叠和 `.navigationTitle`）。
+5. **Cloud Runner 队列偶发排队超时**：
+   - GitHub 公共 `macos-latest` 队列高峰期可能排队超过 15 分钟被取消（`steps: []` 零步骤失败），只需 `gh run rerun <run-id>` 即可顺利完成编译（通常运行耗时仅 ~1m30s - 2m15s）。
 
 ---
 
-## 4. 踩过的坑（改代码前必看）
+## 5. 给下一个窗口的待办 / 可选方向建议
 
-1. **验证码与 RSA**：区分大小写且强绑定 `SESSION`；`getKey` 每次调用换新模数；密码加密无 PKCS#1 v1.5 填充（`pow(m, 65537, n)` 小写无前导零 hex）。
-2. **查课表参数名**：教师 `xnxqid` + `skjs`/`skjsid`；班级 `xnxqh` + `skbj`/`skbjid`；教室 `xnxqh` + `skjs`/`skjsid`；课程 `xnxqh` + `kcmc`/`kcid`；工作量 `xnxq01id`。
-3. **`queryKysj_sd` 嵌套 `<tr>`**：可用时间表格首列内嵌子 `<table>`，直接匹配 `headers="(\d{5})"`。
-4. **`<option value="">`**：HTML 解析 `<option value="">--请选择--</option>` 时必须检查是否存在显式 `value=` 属性，不能把空串当无属性回退成 `--请选择--`。
-5. **SwiftUI 陷阱**：`bootstrap()` 内切 `phase = .login` 会取消 `.task`；`List(selection:)` 的 `.tag()` 类型必须一致；启动不得以 `.web` 作初始 `DetailMode`。
-6. **HTML 解析**：`&amp;` 先于 `&nbsp;` 解码；表单布局外壳 `<table>`（含 `<select>`/`<textarea>` 且无数据表 class）需跳过。
-
----
-
-## 5. 调试手段
-
-- **运行日志**：`/tmp/akszy_native.log`
-- **验证码原图**：`/tmp/captcha_N.jpg`
-- **MCP 协议文档**：见 [AkszyNative/MCP-接口文档.md](./AkszyNative/MCP-接口文档.md)
+如果接下来继续迭代，可以在新窗口按以下方向推进：
+1. **真机自签实测与界面微调**：将本仓库 `v1.1.2`（`AkszyIOS/AkszyJW-iOS-unsigned.ipa`）通过 AltStore / SideStore / Sideloadly 安装到真机，检查除登录页外其余 4 个 Tab（工作台、日/周我的课表、查课表、教务大厅 59 项子页面、我的）在真机刘海/灵动岛及 iOS 深浅色模式下的实际渲染与交互体验。
+2. **领域视图的 iOS 专项手感打磨**：共享的 7 个领域模块（`RescheduleView`、`GradesSuiteView`、`ExamSuiteView`、`TrainingPlanView`、`QualityAndResourcesView`、`GraduationView`、`ClassroomBorrowView`）目前虽已通过 `#if os(iOS)` 做窄屏堆叠兼容，但尚未像 8 个 `IOS*.swift` 视图一样全部重做为移动端专属手势/卡片交互，可根据真机常用度逐个优化。
+3. **教学周历 / 个人调课 iOS 专属体验**：为 iOS 版「个人调课」与「教学周历」添加更贴近手机单手操作的筛选卡片与预览流程（仍保持安全只读锁）。
+4. **同步发布 macOS 增量版（如有改动）**：`v1.1.0` 已包含完整 macOS 构建产物；未来若修改共享解析/领域模块影响到 macOS，记得重新运行 `./AkszyNative/build.sh` 并同步上传新版 `AkszyJW-macOS-arm64.zip`。
