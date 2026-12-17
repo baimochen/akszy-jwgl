@@ -15,24 +15,24 @@ struct IOSLoginView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                LoginBackdrop()
-
-                ScrollView {
-                    VStack(spacing: 22) {
-                        brandHeader
-                        historyAccountPill
-                        credentialsCard
-                        actionStack
-                        webFallbackSection
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 20)
-                    .padding(.bottom, 36)
+            ScrollView {
+                VStack(spacing: 20) {
+                    brandHeader
+                    historyAccountPill
+                    credentialsCard
+                    actionStack
+                    webFallbackSection
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .frame(maxWidth: 460)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 32)
             }
-            .navigationBarTitleDisplayMode(.inline)
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .background { LoginBackdrop() }
+            .toolbar(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Button {
@@ -125,6 +125,8 @@ struct IOSLoginView: View {
                         .foregroundStyle(.tint)
                     Text("使用已保存账号快速登录")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -201,23 +203,24 @@ struct IOSLoginView: View {
 
             // 验证码
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
                     Image(systemName: "checkmark.shield.fill")
                         .foregroundStyle(.secondary)
                         .frame(width: 22)
-                    TextField("验证码（区分大小写）", text: $auth.code)
+                    TextField("验证码", text: $auth.code)
                         .keyboardType(.asciiCapable)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.go)
                         .focused($focus, equals: .code)
                         .onSubmit { Task { await auth.login() } }
+                        .frame(minWidth: 0, maxWidth: .infinity)
 
                     if let img = auth.captcha {
                         Image(platformImage: img)
                             .interpolation(.high)
                             .resizable()
-                            .frame(width: 96, height: 34)
+                            .frame(width: 84, height: 32)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -230,7 +233,7 @@ struct IOSLoginView: View {
                             }
                     } else {
                         ProgressView()
-                            .frame(width: 96, height: 34)
+                            .frame(width: 84, height: 32)
                     }
 
                     Button {
@@ -238,7 +241,7 @@ struct IOSLoginView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.subheadline.weight(.medium))
-                            .padding(8)
+                            .padding(7)
                     }
                     .liquidGlassButton()
                     .accessibilityLabel("刷新验证码")
@@ -272,6 +275,7 @@ struct IOSLoginView: View {
                     Text("密码加密存入钥匙串，再次使用需通过面容 ID / 锁屏密码验证")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 16)
@@ -346,6 +350,8 @@ struct IOSLoginView: View {
             } label: {
                 Label("使用内置网页登录（验证码更清晰）", systemImage: "globe")
                     .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
             }

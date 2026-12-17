@@ -41,16 +41,16 @@ private struct AppRootView: View {
         Group {
             switch auth.phase {
             case .booting:
-                ZStack {
-                    LoginBackdrop()
-                    VStack(spacing: 12) {
-                        ProgressView()
-                            .controlSize(.large)
-                        Text("正在检查登录状态…")
-                            .font(AppFont.f(13))
-                            .foregroundStyle(.secondary)
-                    }
+                VStack(spacing: 12) {
+                    ProgressView()
+                        .controlSize(.large)
+                    Text("正在检查登录状态…")
+                        .font(AppFont.f(13))
+                        .foregroundStyle(.secondary)
                 }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { LoginBackdrop() }
                 .desktopMinFrame(width: 860, height: 620)
             case .login:
                 #if os(macOS)
