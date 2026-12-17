@@ -1,25 +1,28 @@
 # 阿克苏职业技术学院 · 教务助手（Akszy JWGL Native）
 
-面向阿克苏职业技术学院统一身份认证（`sso.akszy.com/cas`）与正方教务系统（`jwgl.akszy.com/jsxsd/`）的 **macOS + iOS 跨端原生 SwiftUI 客户端** 与 **Python 工具集**，macOS 端同时内置只读 **MCP（Model Context Protocol）服务端**。
+面向阿克苏职业技术学院统一身份认证（`sso.akszy.com/cas`）、正方教务系统（`jwgl.akszy.com/jsxsd/`）、泛微 **办公 OA（e-cology）** 与联奕 **移动学工** 的 **macOS + iOS + Android 三端原生客户端** 与 **Python 工具集**，macOS 端同时内置只读 **MCP（Model Context Protocol）服务端**。
 
-- **双端原生体验**：
-  - **macOS 桌面端（`AkszyNative/`）**：`macOS 13.0+`，侧栏 8 大业务分组 + 顶部高频入口直达 + 响应式工作台首页 + 内置 `--mcp` 服务端。
-  - **iOS 移动端（`AkszyIOS/`）**：`iOS 17.0+` 兼容并深度适配 **iOS 26 液态玻璃（Liquid Glass）** 与 Apple HIG（极光流体三层校徽登录页、底部自动收起 `TabView`、单手日课表时间轴、`.searchable` 实时查课表、`.insetGrouped` 教务大厅）。
-- **59 / 63 项服务端教务菜单已专属原生化**（其余 4 项为服务端 404 / 空页面 / 第三方单点 iframe，自动平滑回落内嵌 `WKWebView`）。
-- **本地会话隔离与续期**：桌面端与命令行工具共用 `~/Library/Application Support/AkszyJW/`（`cookies.json` 及分账号缓存，权限 `0700`/`0600`，不污染主目录），支持 `TGC` 静默换票续期。
+- **三端原生体验**：
+  - **macOS 桌面端（`AkszyNative/`）**：`macOS 13.0+`，全分组默认折叠紧凑侧栏 + 模糊搜索 + 响应式工作台首页（聚合教务/OA/学工消息）+ 内置 `--mcp` 服务端。
+  - **iOS 移动端（`AkszyIOS/`）**：`iOS 17.0+` 兼容并深度适配 **iOS 26 液态玻璃（Liquid Glass）** 与 Apple HIG（极光流体三层校徽登录页、底部自动收起 `TabView`、单手日课表时间轴、`.searchable` 模糊检索、`.insetGrouped` 教务/OA/学工大厅）。
+  - **Android 移动端（`AkszyAndroid/`）**：纯原生 **Kotlin + Jetpack Compose + Material 3**（`Android 8.0+ / API 26–35`），全套采用 Material Symbols Rounded 图标，支持 KeyStore AES-GCM 密码加密、日/周课表与 `.ics`/系统日历导出、4 合 1 查课表、全模块模糊搜索与 OA/学工单点接入。
+- **三校务平台统一打通**：通过同一 `TGC` 票据静默单点衔接 **正方教务**、**泛微 OA**（Portal AES + OA API）与 **联奕智慧学工**（MD5 CSRF 签名），无需重复登录。
+- **59 / 63 项服务端教务菜单已专属原生化**（其余自动平滑回落内嵌同会话浏览器）。
 - **只读写操作安全护栏**：任何涉及写入、审批、调课送审、改密、成绩录入等敏感接口均在原生层强制锁定为 **安全只读预览（绝不擅自提交真实写请求）**。
 
 ---
 
 ## 下载与快速安装
 
-| 平台 | 最新版本 | 直接下载地址 |
+| 平台 | 最新版本 | 直接下载地址 / 产物位置 |
 |---|---|---|
-| **iOS（未签名 `.ipa`）** | **`v1.1.2`** | [`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.1.2/AkszyJW-iOS-unsigned.ipa) |
-| **macOS（Apple Silicon）** | **`v1.1.0`** | [`AkszyJW-macOS-arm64.zip`](../../releases/download/v1.1.0/AkszyJW-macOS-arm64.zip) |
+| **iOS（未签名 `.ipa`）** | **`v1.4.0`** | [`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.4.0/AkszyJW-iOS-unsigned.ipa) |
+| **macOS（Apple Silicon）** | **`v1.4.0`** | [`AkszyJW-macOS-arm64.zip`](../../releases/download/v1.4.0/AkszyJW-macOS-arm64.zip) |
+| **Android（Kotlin Compose `.apk`）** | **`v1.4.0`** | 见 [AkszyAndroid/README.md](./AkszyAndroid/README.md) 本地一键编译与 `adb install`（输出 `AkszyAndroid/AkszyJW-Android-v1.4.0.apk`） |
 
 - **iOS 安装方式**：将 `AkszyJW-iOS-unsigned.ipa` 导入 **AltStore / SideStore / Sideloadly / 爱思助手** 自签安装，或通过 **TrollStore** 免签安装；详情见 [AkszyIOS/README.md](./AkszyIOS/README.md)。
 - **macOS 安装方式**：解压 `AkszyJW-macOS-arm64.zip` 并将 `阿克苏教务.app` 拖入 `/Applications`；若首次打开提示未签名开发者，可在「系统设置 → 隐私与安全性」点击仍要打开，或执行 `xattr -cr /Applications/阿克苏教务.app`。
+- **Android 安装方式**：手机开启 USB 调试并连接 Mac 后执行 `cd AkszyAndroid && ./build.sh` 自动编译并 `adb install -r` 到手机；详见 [AkszyAndroid/README.md](./AkszyAndroid/README.md)。
 
 ---
 
@@ -29,20 +32,24 @@
 akszy-jwgl/
 ├── README.md                    ← 项目总览（本文件）
 ├── HANDOFF.md                   ← 开发者 / AI 窗口交接与架构坑位总档
-├── AkszyNative/                 ← 共享核心层 + macOS 原生客户端 + MCP（44 个 .swift）
-│   ├── Sources/                 ← CAS、网络、课表解析/导出、59 项领域套件与 macOS UI
-│   ├── Info.plist               ← macOS Bundle 与日历权限声明
+├── AkszyNative/                 ← 共享核心层 + macOS 原生客户端 + MCP（SwiftUI）
+│   ├── Sources/                 ← CAS、网络、课表解析/导出、OA/学工集成、59 项教务套件与 macOS UI
+│   ├── Info.plist               ← macOS Bundle、ATS 与日历权限声明
 │   ├── AppIcon.icns             ← 学院校徽桌面图标
 │   ├── build.sh                 ← 一条命令构建 .app（无需 Xcode，仅需 Command Line Tools）
 │   ├── README.md                ← 原生客户端模块地图与说明
 │   ├── MCP-接口文档.md           ← MCP 协议与只读工具文档
 │   └── mcp-config.example.json  ← MCP 客户端配置示例
-├── AkszyIOS/                    ← iOS 专属界面（8 个 .swift）与 XcodeGen 打包配置
-│   ├── Sources/                 ← Apple HIG + iOS 26 Liquid Glass 原生界面层
+├── AkszyIOS/                    ← iOS 专属界面（SwiftUI + Liquid Glass）与 XcodeGen 打包配置
+│   ├── Sources/                 ← Apple HIG + iOS 26 Liquid Glass 原生界面层（含 OA/学工大厅）
 │   ├── Assets.xcassets/         ← iOS AppIcon 与独立裁切校徽图集 SchoolCrest.imageset
 │   ├── project.yml              ← XcodeGen iOS 工程配置（自动排除 macOS 专属视图与 MCP）
-│   ├── Info.plist               ← iOS 权限与版本配置（1.1.2）
+│   ├── Info.plist               ← iOS ATS、权限与版本配置
 │   └── README.md                ← iOS 结构、云端编译与安装说明
+├── AkszyAndroid/                ← Android 原生客户端（Kotlin + Jetpack Compose + Material 3）
+│   ├── app/                     ← 完整认证、教务、OA、学工、模糊搜索与只读安全护栏源码
+│   ├── build.sh                 ← 一键单测 + 编译 APK + adb 自动安装脚本
+│   └── README.md                ← Android 架构说明、构建与 ADB 安装指南
 ├── .github/workflows/ios.yml    ← GitHub Actions（Xcode 26.6 + iphoneos26.5）云端打包 .ipa
 └── python/                      ← Python 对照实现与命令行工具
     ├── akszy_login.py           ← CAS 登录核心库 + CLI

@@ -1,7 +1,7 @@
 # 阿克苏职业技术学院 教务助手 · 交接与项目总档
 
 > 写给下一个新窗口 / 接手开发的 AI 与开发者。读完这份即可无缝衔接当前代码、架构、构建环境与已知坑位。  
-> 最近更新：2026-12-17（当前已发布：`v1.1.2` iOS `.ipa` / `v1.1.0` macOS `.zip`）
+> 最近更新：2026-12-18（当前已发布：`v1.4.0` iOS `.ipa` / `v1.4.0` macOS `.zip`，已新增 `AkszyAndroid/` Kotlin Compose 工程）
 
 ---
 
@@ -14,8 +14,9 @@
 
 | 模块 | 位置 | 当前状态 |
 |---|---|---|
-| **共享核心 + macOS 原生客户端 + MCP** | `AkszyNative/` | 44 个 `.swift`（共享 CAS/网络/解析/导出/领域套件 + macOS 桌面视图 + `--mcp`） |
-| **iOS 专属视图 + 打包工程** | `AkszyIOS/` | 8 个 iOS 专属 `.swift`（Apple HIG + iOS 26 Liquid Glass）+ `SchoolCrest.imageset` |
+| **共享核心 + macOS 原生客户端 + MCP** | `AkszyNative/` | SwiftUI 原生桌面端 + CAS/OA/学工/教务共享核心 + `--mcp` |
+| **iOS 专属视图 + 打包工程** | `AkszyIOS/` | iOS 专属视图（Apple HIG + iOS 26 Liquid Glass）+ `SchoolCrest.imageset` |
+| **Android 原生客户端** | `AkszyAndroid/` | 纯原生 Kotlin + Jetpack Compose + Material 3（CAS/教务/OA/学工 + `./build.sh` 本地出 APK） |
 | **Python 对照与离线测试** | `python/` | 5 个 `.py` + `AKSZY-接口文档.md`（11 项离线自检全过） |
 
 桌面端与 Python 工具共用同一个本地会话目录 `~/Library/Application Support/AkszyJW/`（`cookies.json` 及 `accounts/<账号>.json`，权限 `0700` / `0600`），支持 `TGC` 静默续期并会自动清理/迁移早期遗留在 `$HOME` 下的 `~/akszy_cookies*.json`。iOS 端在应用沙盒 `Application Support/AkszyJW/` 中独立运行。

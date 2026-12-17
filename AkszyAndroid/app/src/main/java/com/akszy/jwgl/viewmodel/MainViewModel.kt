@@ -1,0 +1,817 @@
+package com.akszy.jwgl.viewmodel
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.akszy.jwgl.core.SessionStorage
+import com.akszy.jwgl.data.*
+import com.akszy.jwgl.network.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+
+enum class AuthPhase { BOOTING, LOGIN, READY }
+
+data class AuthUiState(
+    val phase: AuthPhase = AuthPhase.BOOTING,
+    val username: String = "",
+    val password: String = "",
+    val captchaCode: String = "",
+    val execution: String = "",
+    val captchaBitmap: Bitmap? = null,
+    val remember: Boolean = true,
+    val busy: Boolean = false,
+    val message: String = "",
+    val activeUsername: String = "",
+    val savedUsernames: List<String> = emptyList()
+)
+
+data class HomeUiState(
+    val loading: Boolean = false,
+    val realName: String = "",
+    val termName: String = "",
+    val week1: LocalDate? = null,
+    val currentWeek: Int? = null,
+    val table: KBTable = KBTable(),
+    val notices: List<NoticeDisplayItem> = emptyList(),
+    val noticeTitle: String = "教务公告",
+    val rescheduleCount: Int = 0,
+    val pendingReschedules: Int = 0,
+    val error: String? = null
+)
+
+data class OAUiState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val user: OAUserProfile = OAUserProfile(),
+    val flowCounts: Map<String, Int> = emptyMap(),
+    val msgCount: Int = 0,
+    val msgGroups: List<OAMessageGroup> = emptyList(),
+    val recentTodos: List<OATableRow> = emptyList(),
+    val recentNews: List<OATableRow> = emptyList(),
+    val error: String? = null
+)
+
+data class XGUiState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val user: XGUserProfile = XGUserProfile(),
+    val audit: XGAuditCounts = XGAuditCounts(),
+    val collects: List<XGAppItem> = emptyList(),
+    val recommends: List<XGAppItem> = emptyList(),
+    val appCategories: List<XGAppCategory> = emptyList(),
+    val colleges: List<XGCollegeContact> = emptyList(),
+    val studentStats: XGStudentStats = XGStudentStats(),
+    val msgBadgeCount: Int = 0,
+    val notices: List<XGRecordItem> = emptyList(),
+    val reminds: List<XGRecordItem> = emptyList(),
+    val error: String? = null
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private var casClient = CASClient()
+
+    private val _auth = MutableStateFlow(AuthUiState())
+    val auth: StateFlow<AuthUiState> = _auth.asStateFlow()
+
+    private val _menuGroups = MutableStateFlow<List<MenuGroup>>(emptyList())
+    val menuGroups: StateFlow<List<MenuGroup>> = _menuGroups.asStateFlow()
+
+    private val _home = MutableStateFlow(HomeUiState())
+    val home: StateFlow<HomeUiState> = _home.asStateFlow()
+
+    private val _oa = MutableStateFlow(OAUiState())
+    val oa: StateFlow<OAUiState> = _oa.asStateFlow()
+
+    private val _xg = MutableStateFlow(XGUiState())
+    val xg: StateFlow<XGUiState> = _xg.asStateFlow()
+
+    init {
+        SessionStorage.init(application)
+        boot()
+    }
+
+    private fun boot() {
+        viewModelScope.launch {
+            val savedUsers = SessionStorage.savedUsernames()
+            val active = SessionStorage.activeUsername.ifEmpty { savedUsers.firstOrNull() ?: "" }
+            val cached = SessionStorage.loadJwglCookies(active.takeIf { it.isNotEmpty() })
+            if (cached.isNotEmpty()) {
+                val client = CASClient(cached)
+                if (client.isLoggedIn()) {
+                    casClient = client
+                    activateUser(active)
+                    _auth.update {
+                        it.copy(
+                            phase = AuthPhase.READY,
+                            username = active,
+                            activeUsername = active,
+                            savedUsernames = savedUsers
+                        )
+                    }
+                    loadDashboard()
+                    loadMenuNatively()
+                    return@launch
+                }
+            }
+            _auth.update {
+                it.copy(
+                    phase = AuthPhase.LOGIN,
+                    username = active,
+                    savedUsernames = savedUsers
+                )
+            }
+            refreshCaptcha()
+        }
+    }
+
+    fun updateUsername(v: String) = _auth.update { it.copy(username = v) }
+    fun updatePassword(v: String) = _auth.update { it.copy(password = v) }
+    fun updateCaptchaCode(v: String) = _auth.update { it.copy(captchaCode = v) }
+    fun updateRemember(v: Boolean) = _auth.update { it.copy(remember = v) }
+
+    fun refreshCaptcha() {
+        viewModelScope.launch {
+            runCatching { casClient.loadLoginPage() }
+                .onSuccess { page ->
+                    val bmp = BitmapFactory.decodeByteArray(page.captcha, 0, page.captcha.size)
+                    _auth.update { it.copy(execution = page.execution, captchaBitmap = bmp) }
+                }
+                .onFailure { e ->
+                    _auth.update { it.copy(message = "验证码加载失败：${e.message}") }
+                }
+        }
+    }
+
+    fun login() {
+        val state = _auth.value
+        if (state.busy) return
+        val u = state.username.trim()
+        val p = state.password.trim('\r', '\n')
+        val c = state.captchaCode.trim()
+        if (u.isEmpty() || p.isEmpty() || c.isEmpty()) {
+            _auth.update { it.copy(message = "学号、密码、验证码都要填") }
+            return
+        }
+        viewModelScope.launch {
+            _auth.update { it.copy(busy = true, message = "正在登录…") }
+            runCatching {
+                casClient.submit(u, p, c, state.execution)
+            }.onSuccess { res ->
+                SessionStorage.saveJwglCookies(res.cookies, u)
+                SessionStorage.rememberUsername(u)
+                if (state.remember) SessionStorage.savePassword(p, u) else SessionStorage.deletePassword(u)
+                activateUser(u)
+                _auth.update {
+                    it.copy(
+                        phase = AuthPhase.READY,
+                        busy = false,
+                        message = "",
+                        captchaCode = "",
+                        activeUsername = u,
+                        savedUsernames = SessionStorage.savedUsernames()
+                    )
+                }
+                loadDashboard()
+                loadMenuNatively()
+            }.onFailure { err ->
+                _auth.update {
+                    it.copy(
+                        busy = false,
+                        captchaCode = "",
+                        message = err.message ?: "登录失败，请核对账号、密码或验证码"
+                    )
+                }
+                refreshCaptcha()
+            }
+        }
+    }
+
+    fun adoptWebCookies(cookies: Map<String, String>) {
+        val u = _auth.value.username.trim().ifEmpty { "网页登录" }
+        SessionStorage.saveJwglCookies(cookies, u)
+        SessionStorage.rememberUsername(u)
+        casClient = CASClient(cookies)
+        activateUser(u)
+        _auth.update {
+            it.copy(
+                phase = AuthPhase.READY,
+                message = "",
+                activeUsername = u,
+                savedUsernames = SessionStorage.savedUsernames()
+            )
+        }
+        loadDashboard()
+        loadMenuNatively()
+    }
+
+    fun fillSavedAccount(username: String) {
+        val pwd = SessionStorage.loadPassword(username) ?: ""
+        _auth.update {
+            it.copy(
+                username = username,
+                password = pwd,
+                message = if (pwd.isNotEmpty()) "已填充 $username 的账号密码，请输入验证码" else "已填入账号，请填写密码"
+            )
+        }
+    }
+
+    fun forgetSavedAccount(username: String) {
+        SessionStorage.forgetUsername(username)
+        _auth.update { it.copy(savedUsernames = SessionStorage.savedUsernames()) }
+    }
+
+    fun switchAccount(target: String, onNeedsLogin: () -> Unit = {}) {
+        viewModelScope.launch {
+            val cached = SessionStorage.loadJwglCookies(target)
+            if (cached.isNotEmpty()) {
+                val c = CASClient(cached)
+                if (c.isLoggedIn()) {
+                    casClient = c
+                    SessionStorage.saveJwglCookies(cached, target)
+                    activateUser(target)
+                    _auth.update { it.copy(username = target, activeUsername = target) }
+                    loadDashboard()
+                    loadMenuNatively()
+                    return@launch
+                }
+            }
+            logout(keepAccountCookies = true)
+            _auth.update { it.copy(username = target) }
+            onNeedsLogin()
+        }
+    }
+
+    fun logout(keepAccountCookies: Boolean = false) {
+        val active = _auth.value.activeUsername
+        SessionStorage.clearActiveSessionOnly()
+        if (!keepAccountCookies && active.isNotEmpty()) {
+            SessionStorage.clearAllAccountFiles(active)
+        }
+        casClient = CASClient()
+        activateUser("")
+        _menuGroups.value = emptyList()
+        _home.value = HomeUiState()
+        _auth.update {
+            it.copy(
+                phase = AuthPhase.LOGIN,
+                password = "",
+                captchaCode = "",
+                captchaBitmap = null,
+                execution = "",
+                message = "",
+                activeUsername = ""
+            )
+        }
+        refreshCaptcha()
+    }
+
+    private fun activateUser(username: String) {
+        SessionStorage.activeUsername = username
+        AcademicNet.reloadForActiveAccount()
+        OANet.reloadForActiveAccount()
+        XGNet.reloadForActiveAccount()
+        _oa.value = OAUiState()
+        _xg.value = XGUiState()
+    }
+
+    fun loadMenuNatively() {
+        viewModelScope.launch {
+            runCatching {
+                val html = AcademicNet.get("/jsxsd/")
+                AcademicMenuReorganizer.parseMenu(html)
+            }.onSuccess { groups ->
+                if (groups.isNotEmpty()) _menuGroups.value = groups
+            }
+        }
+    }
+
+    fun loadDashboard() {
+        viewModelScope.launch {
+            _home.update { it.copy(loading = true, error = null) }
+            launch { loadOAOverview(force = false) }
+            launch { loadXGOverview(force = false) }
+            runCatching {
+                coroutineScope {
+                    val kbJob = async { AcademicNet.get("/jsxsd/jskb/jskb_list.do") }
+                    val zlJob = async { runCatching { AcademicNet.get("/jsxsd/jxzl/jxzl_query") }.getOrNull() }
+                    val pfJob = async { runCatching { AcademicNet.get("/jsxsd/grsz/grsz_xggrxx.do") }.getOrNull() }
+                    val xxJob = async { runCatching { AcademicNet.get("/jsxsd/ggly/xxtz_query") }.getOrNull() }
+                    val ggJob = async { runCatching { AcademicNet.get("/jsxsd/ggly/ysgg_query") }.getOrNull() }
+
+                    val kbHtml = kbJob.await()
+                    val table = TimetableParser.parse(kbHtml)
+                    val zlHtml = zlJob.await()
+                    val w1 = zlHtml?.let { TimetableParser.week1(it) }
+                    val curWeek = w1?.let {
+                        val days = ChronoUnit.DAYS.between(it, LocalDate.now()).toInt()
+                        maxOf(1, days / 7 + 1)
+                    }
+                    var term = ""
+                    if (zlHtml != null) {
+                        val flat = zlHtml.replace("&nbsp;", " ")
+                        Regex("(\\d{4}-\\d{4})\\s*学年\\s*第\\s*(\\d)\\s*学期").find(flat)?.let { m ->
+                            term = "${m.groupValues[1]} 学年第 ${m.groupValues[2]} 学期"
+                        }
+                    }
+
+                    var realName = ""
+                    pfJob.await()?.let { pf ->
+                        Regex("<input[^>]*name=[\"']realName[\"'][^>]*value=[\"']([^\"']*)[\"']").find(pf)
+                            ?.groupValues?.getOrNull(1)
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { realName = HTMLHelper.decodeEntities(it) }
+                    }
+
+                    val xxHtml = xxJob.await()
+                    val ggHtml = ggJob.await()
+                    val (nTitle, notices) = run {
+                        val xt = xxHtml?.let { HTMLHelper.parseFirstTable(it) }
+                        if (xt != null && xt.rows.isNotEmpty()) {
+                            "消息通知" to mapNotices(xt, "/jsxsd/ggly/xxtz_query")
+                        } else {
+                            val gt = ggHtml?.let { HTMLHelper.parseFirstTable(it) }
+                            if (gt != null && gt.rows.isNotEmpty()) {
+                                "已收公告" to mapNotices(gt, "/jsxsd/ggly/ysgg_query")
+                            } else {
+                                "教务公告" to emptyList()
+                            }
+                        }
+                    }
+
+                    var tkTotal = 0
+                    var tkPending = 0
+                    runCatching { AcademicNet.get("/jsxsd/kbxx/jstksqcx_sd") }.getOrNull()?.let { tkHome ->
+                        val sems = TimetableParser.semesters(tkHome, "xnxqid")
+                        val modes = TimetableParser.semesters(tkHome, "kbjcmsid")
+                        val sem = Regex("<option[^>]*value=\"([^\"]+)\"[^>]*selected").find(tkHome)
+                            ?.groupValues?.getOrNull(1) ?: sems.firstOrNull()?.first ?: ""
+                        val modeId = modes.firstOrNull()?.first ?: ""
+                        val listHtml = AcademicNet.post("/jsxsd/kbxx/jstksqxx_sd", mapOf("xnxqid" to sem, "kbjcmsid" to modeId))
+                        Regex("<table[\\s\\S]*?</table>").findAll(listHtml)
+                            .map { it.value }
+                            .firstOrNull { it.contains("id=\"lstkxx\"") || it.contains("调前周次") }
+                            ?.let { recTable ->
+                                val rows = Regex("<tr[^>]*>([\\s\\S]*?)</tr>").findAll(recTable)
+                                    .map { it.groupValues[1] }
+                                    .filter { it.contains("<td") }
+                                    .toList()
+                                tkTotal = rows.size
+                                tkPending = rows.count { !it.contains("通过") }
+                            }
+                    }
+
+                    HomeUiState(
+                        loading = false,
+                        realName = realName,
+                        termName = term,
+                        week1 = w1,
+                        currentWeek = curWeek,
+                        table = table,
+                        notices = notices,
+                        noticeTitle = nTitle,
+                        rescheduleCount = tkTotal,
+                        pendingReschedules = tkPending
+                    )
+                }
+            }.onSuccess { next ->
+                _home.value = next
+            }.onFailure { e ->
+                _home.update { it.copy(loading = false, error = e.message) }
+            }
+        }
+    }
+
+    private fun mapNotices(tb: com.akszy.jwgl.data.ParsedHTMLTable, fallbackPath: String): List<NoticeDisplayItem> {
+        return tb.rows.take(4).mapIndexedNotNull { idx, r ->
+            val title = r.firstOrNull { it.length > 4 } ?: r.firstOrNull() ?: return@mapIndexedNotNull null
+            val date = r.lastOrNull { it.contains("-") || it.contains("202") } ?: ""
+            val link = tb.cellLinks.getOrNull(idx)?.firstOrNull { !it.isNullOrEmpty() } ?: fallbackPath
+            NoticeDisplayItem(title, date, link)
+        }
+    }
+
+    // MARK: - 泛微 OA
+
+    fun loadOAOverview(force: Boolean = false) {
+        if (_oa.value.loaded && !force) return
+        viewModelScope.launch {
+            _oa.update { it.copy(loading = true, error = null) }
+            try {
+                val sync = OANet.getOAJSON("/api/ecode/sync")
+                val u = sync.optJSONObject("_data")?.optJSONObject("_user")
+                val profile = if (u != null) {
+                    OAUserProfile(
+                        userId = u.optString("id").ifEmpty { u.optString("resourceId") },
+                        loginId = u.optString("loginId"),
+                        name = u.optString("lastName"),
+                        department = u.optString("departmentName"),
+                        subCompany = u.optString("subCompanyName"),
+                        secLevel = u.optString("secLevel")
+                    )
+                } else OAUserProfile()
+                _oa.update { it.copy(loaded = true, user = profile) }
+                refreshOACountsAndMessages()
+            } catch (e: Exception) {
+                _oa.update { it.copy(error = e.message) }
+            } finally {
+                _oa.update { it.copy(loading = false) }
+            }
+        }
+    }
+
+    suspend fun refreshOACountsAndMessages() = coroutineScope {
+        val flowJob = async {
+            val obj = runCatching { OANet.getPortalJSON("/api/portal/fanwei/getFolwConut") }.getOrNull()
+            val arr = obj?.optJSONArray("data") ?: return@async emptyMap<String, Int>()
+            val map = linkedMapOf<String, Int>()
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                val key = it.optString("systemURl")
+                if (key.isNotEmpty()) map[key] = it.optInt("messageCount")
+            }
+            map
+        }
+        val msgCntJob = async {
+            runCatching { OANet.getOAJSON("/api/msgcenter/homepage/getMsgCount").optInt("count") }.getOrDefault(0)
+        }
+        val msgGrpJob = async {
+            val obj = runCatching { OANet.getOAJSON("/api/msgcenter/homepage/getMsgTypeNumberList?groupid=&keyword=") }.getOrNull()
+            val arr = obj?.optJSONArray("item") ?: return@async emptyList<OAMessageGroup>()
+            (0 until arr.length()).mapNotNull { i ->
+                val it = arr.optJSONObject(i) ?: return@mapNotNull null
+                OAMessageGroup(
+                    id = it.optString("id").ifEmpty { "$i" },
+                    title = it.optString("typename").ifEmpty { it.optString("title").ifEmpty { "通知消息" } },
+                    count = it.optInt("count", it.optInt("num", 0))
+                )
+            }
+        }
+        val todosJob = async { runCatching { fetchOAWorkflows(OAWorkflowScope.DOING) }.getOrNull() }
+        val newsJob = async { runCatching { fetchOANews() }.getOrNull() }
+
+        val flows = flowJob.await()
+        val msgCnt = msgCntJob.await()
+        val msgGrps = msgGrpJob.await()
+        val todos = todosJob.await()?.take(5)
+        val news = newsJob.await()?.take(5)
+
+        _oa.update { cur ->
+            cur.copy(
+                flowCounts = flows,
+                msgCount = msgCnt,
+                msgGroups = msgGrps,
+                recentTodos = todos ?: cur.recentTodos,
+                recentNews = news ?: cur.recentNews
+            )
+        }
+    }
+
+    suspend fun fetchOAWorkflows(scope: OAWorkflowScope): List<OATableRow> {
+        val res = OANet.getOAJSON(
+            "/api/workflow/mobile/getListResult?moduleid=10&menuid=10&viewType=1&mobileTabId=-1&ismobile=1&viewScope=${scope.apiScope}"
+        )
+        val key = res.optString("datas").ifEmpty { res.optString("sessionkey") }
+        if (key.isEmpty()) return emptyList()
+        return fetchEcTable(key)
+    }
+
+    suspend fun fetchOANews(): List<OATableRow> {
+        val res = OANet.getOAJSON("/api/doc/news/list?id=1")
+        return jsonArrayToRows(res.optJSONArray("list"), "news")
+    }
+
+    suspend fun fetchOADocs(allDocs: Boolean): List<OATableRow> {
+        val viewCond = if (allDocs) "0" else "2"
+        val res = OANet.getOAJSON("/api/doc/searchlist/list?viewcondition=$viewCond&menuIds=2,760")
+        val key = res.optString("sessionkey").ifEmpty { res.optString("datas") }
+        if (key.isEmpty()) return emptyList()
+        return fetchEcTable(key)
+    }
+
+    suspend fun fetchOACowork(): List<OATableRow> {
+        val res = OANet.getOAJSON(
+            "/api/cowork/base/getCoworkList?type=all&labelid=allTab&orderType=important&layout=1&pagesize=30&pageNum=1"
+        )
+        return jsonArrayToRows(res.optJSONArray("datas") ?: res.optJSONArray("list"), "cowork")
+    }
+
+    suspend fun fetchOAEmails(): Pair<Int, List<OATableRow>> {
+        val unread = runCatching { OANet.getOAJSON("/api/portal/emailmenu/unreadCount").optInt("inboxUnreadCount") }.getOrDefault(0)
+        val res = OANet.getOAJSON("/api/email/list/allList?folderid=0&menu_folderid=0&current=1&pageSize=20")
+        val arr = res.optJSONObject("tableBean")?.optJSONArray("datas") ?: res.optJSONArray("datas")
+        return unread to jsonArrayToRows(arr, "mail")
+    }
+
+    suspend fun fetchOASchedule(): List<OATableRow> {
+        val res = OANet.postOAJSON("/api/workplan/calendar/MyCalendar")
+        return jsonArrayToRows(res.optJSONArray("mobileEvents") ?: res.optJSONArray("events"), "wp")
+    }
+
+    suspend fun fetchOAMeetings(): List<OATableRow> {
+        val res = OANet.postOAJSON("/api/meeting/calendar/getData")
+        return jsonArrayToRows(res.optJSONArray("mobileEvents") ?: res.optJSONArray("events"), "mt")
+    }
+
+    suspend fun fetchOAContacts(cmd: String, keyword: String = ""): List<OAContactPerson> {
+        val q = keyword.trim()
+        var path = "/api/public/browser/data/1?cmd=$cmd&virtualtype=1&status=8&isNoAccount=1&ismobile=1&min=1&max=300"
+        if (cmd == "branch") path += "&alllevel=1"
+        if (q.isNotEmpty()) {
+            val enc = java.net.URLEncoder.encode(q, "UTF-8")
+            path += "&lastname=$enc&keyword=$enc"
+        }
+        val res = OANet.getOAJSON(path)
+        val arr = extractResourceArray(res.opt("datas"))
+        return arr.map { parseOAPerson(it) }.filter { it.name.isNotEmpty() }
+    }
+
+    suspend fun fetchOAOrgRoot(): Triple<String, Int?, List<OAOrgNode>> {
+        val res = OANet.getOAJSON("/api/public/browser/data/1?cmd=v2resourcetree&virtualtype=1&status=8&isNoAccount=1&ismobile=1")
+        val datas = res.optJSONObject("datas") ?: JSONObject()
+        val rootName = datas.optString("lastname").ifEmpty { "阿克苏职业技术学院" }
+        val children = datas.optJSONArray("children") ?: JSONArray()
+        val nodes = (0 until children.length()).mapNotNull { idx ->
+            val o = children.optJSONObject(idx) ?: return@mapNotNull null
+            val id = o.optString("id")
+            val name = o.optString("lastname").ifEmpty { o.optString("name") }
+            if (id.isEmpty() || name.isEmpty()) null
+            else OAOrgNode(id, name, isDepartment = o.optString("type") == "dept")
+        }
+        return Triple(rootName, null, nodes)
+    }
+
+    suspend fun fetchOASubCompanyDepts(subComId: String): List<OAOrgNode> {
+        val res = OANet.getOAJSON(
+            "/api/public/browser/data/1?cmd=v2resourcetree&type=subcom&id=$subComId&virtualtype=1&status=8&isNoAccount=1&ismobile=1"
+        )
+        val arr = res.optJSONArray("datas") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val id = o.optString("id")
+            val name = o.optString("lastname").ifEmpty { o.optString("name") }
+            if (id.isEmpty() || name.isEmpty()) null
+            else OAOrgNode(id, name, isDepartment = o.optString("type") != "subcom")
+        }
+    }
+
+    suspend fun fetchOADeptMembers(deptId: String): List<OAContactPerson> {
+        val res = OANet.getOAJSON(
+            "/api/public/browser/data/1?cmd=v2resourcetree&type=dept&id=$deptId&virtualtype=1&status=8&isNoAccount=1&ismobile=1"
+        )
+        return extractResourceArray(res.opt("datas")).map { parseOAPerson(it) }
+    }
+
+    private suspend fun fetchEcTable(sessionKey: String): List<OATableRow> {
+        val res = OANet.postOAJSON("/api/ec/dev/table/datas", mapOf("dataKey" to sessionKey, "current" to "1", "pageSize" to "30"))
+        return jsonArrayToRows(res.optJSONArray("datas"), sessionKey)
+    }
+
+    private fun extractResourceArray(any: Any?): List<JSONObject> {
+        if (any is JSONArray) return (0 until any.length()).mapNotNull { any.optJSONObject(it) }
+        if (any is JSONObject) {
+            for (k in listOf("users", "resources", "children", "list", "datas")) {
+                val sub = any.optJSONArray(k)
+                if (sub != null) return (0 until sub.length()).mapNotNull { sub.optJSONObject(it) }
+            }
+        }
+        return emptyList()
+    }
+
+    private fun parseOAPerson(o: JSONObject): OAContactPerson {
+        fun clean(k: String) = HTMLHelper.strip(o.optString(k))
+        return OAContactPerson(
+            id = o.optString("id").ifEmpty { o.optString("userid") },
+            name = clean("lastname").ifEmpty { clean("name") },
+            workcode = o.optString("workcode"),
+            department = clean("departmentname").ifEmpty { clean("departmentidspan") },
+            subCompany = clean("subcompanyname").ifEmpty { clean("subcompanyid1span") },
+            jobTitle = clean("jobtitlename").ifEmpty { clean("jobtitlespan") },
+            mobile = o.optString("mobile"),
+            email = o.optString("email")
+        )
+    }
+
+    private fun jsonArrayToRows(arr: JSONArray?, prefix: String): List<OATableRow> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { idx ->
+            val raw = arr.optJSONObject(idx) ?: JSONObject()
+            val map = linkedMapOf<String, String>()
+            for (k in raw.keys()) {
+                val v = raw.opt(k)
+                val s = when (v) {
+                    is JSONObject -> v.optString("label")
+                    else -> raw.optString(k)
+                }
+                val clean = HTMLHelper.strip(s)
+                if (clean.isNotEmpty() && clean != "null") map[k] = clean
+            }
+            val id = map["requestid"] ?: map["id"] ?: map["docid"] ?: "$prefix-$idx"
+            OATableRow(id, map)
+        }
+    }
+
+    // MARK: - 移动学工（联奕）
+
+    fun loadXGOverview(force: Boolean = false) {
+        if (_xg.value.loaded && !force) return
+        viewModelScope.launch {
+            _xg.update { it.copy(loading = true, error = null) }
+            try {
+                val uData = XGNet.bootstrapFromCAS(forceRefresh = force)
+                val profile = XGUserProfile(
+                    userId = uData.optString("userId"),
+                    userName = uData.optString("userName"),
+                    departmentName = uData.optString("departmentName")
+                )
+                _xg.update { it.copy(loaded = true, user = profile) }
+                refreshXGDashboard()
+            } catch (e: Exception) {
+                _xg.update { it.copy(error = e.message) }
+            } finally {
+                _xg.update { it.copy(loading = false) }
+            }
+        }
+    }
+
+    suspend fun refreshXGDashboard() = coroutineScope {
+        val auditJob = async {
+            val obj = runCatching { XGNet.getAPI("/api/sm-bpm-expansion/process/Audit/auditTabinfo/get") }.getOrNull()
+            val d = obj?.optJSONObject("data") ?: return@async XGAuditCounts()
+            XGAuditCounts(
+                todoCount = d.optInt("todoCount"),
+                applyCount = d.optInt("applyCount"),
+                participatedCount = d.optInt("participatedCount"),
+                waitReadCount = d.optInt("waitReadCount"),
+                businessCount = d.optInt("businessCount"),
+                draftCount = d.optInt("draftCount")
+            )
+        }
+        val appsJob = async {
+            val colObj = runCatching { XGNet.getAPI("/api/zhxg-fwgl/CollectAppManagement/getCollectAppInfo?czd=mobile") }.getOrNull()
+            val colArr = colObj?.optJSONArray("data")
+            val collects = if (colArr != null) {
+                (0 until colArr.length()).mapNotNull { i ->
+                    val it = colArr.optJSONObject(i) ?: return@mapNotNull null
+                    val n = it.optString("YYMC").trim()
+                    if (n.isEmpty()) null else XGAppItem(it.optString("YYID").ifEmpty { n }, n, it.optString("YYLJ"), "收藏")
+                }
+            } else emptyList()
+
+            val recObj = runCatching { XGNet.getAPI("/api/zhxg-fwgl/appRecommomend/queryAppRecommend?roleCode=tea&czd=mobile") }.getOrNull()
+            val recArr = recObj?.optJSONArray("data")
+            val recommends = if (recArr != null) {
+                (0 until recArr.length()).mapNotNull { i ->
+                    val it = recArr.optJSONObject(i) ?: return@mapNotNull null
+                    val n = it.optString("YYMC").trim()
+                    if (n.isEmpty()) null else XGAppItem(it.optString("PKID").ifEmpty { n }, n, it.optString("YYLJ"), it.optString("FWFLMC"))
+                }
+            } else emptyList()
+
+            val allObj = runCatching { XGNet.postAPI("/api/zhxg-fwgl/appManagement/getAllAppInfo") }.getOrNull()
+            val listArr = allObj?.optJSONObject("data")?.optJSONArray("appList")
+            val cats = if (listArr != null) {
+                (0 until listArr.length()).mapNotNull { cIdx ->
+                    val cat = listArr.optJSONObject(cIdx) ?: return@mapNotNull null
+                    val catName = cat.optString("name").trim()
+                    val catId = cat.optString("pkid").ifEmpty { catName }
+                    val subArr = cat.optJSONArray("list") ?: JSONArray()
+                    val items = (0 until subArr.length()).mapNotNull { i ->
+                        val it = subArr.optJSONObject(i) ?: return@mapNotNull null
+                        val n = it.optString("name").trim()
+                        if (n.isEmpty()) null else XGAppItem(
+                            id = it.optString("pkid").ifEmpty { "$catId-$n" },
+                            name = n,
+                            route = it.optString("yylj"),
+                            category = catName,
+                            hot = it.optBoolean("hot", false)
+                        )
+                    }
+                    if (items.isEmpty()) null else XGAppCategory(catId, catName, items)
+                }
+            } else emptyList()
+            Triple(collects, recommends, cats)
+        }
+        val msgJob = async {
+            val tzObj = runCatching {
+                XGNet.getAPI("/api/zhxg-fwgl/zhxgTzggGgb/getTzggListByPageNum?pageNum=1&pageSize=15&userId=${XGNet.userId}")
+            }.getOrNull()
+            val tzArr = tzObj?.optJSONObject("data")?.optJSONArray("list")
+            val notices = mapXGRecords(tzArr, "tz")
+
+            val msgObj = runCatching { XGNet.postAPI("/api/zhxg-fwgl/xxzxpt/queryInnerMsgList") }.getOrNull()
+            val msgArr = msgObj?.optJSONArray("data")
+            val reminds = mapXGRecords(msgArr, "msg")
+
+            // 仅依据真实未读站内提醒计数（不误用 getCountOfYypz 配置总数）
+            val unreadCount = reminds.count { item ->
+                val flag = listOf("sfyd", "ydzt", "isRead", "readFlag", "sfyyd", "ydbz")
+                    .firstNotNullOfOrNull { item.rawFields[it]?.takeIf { v -> v.isNotEmpty() } } ?: ""
+                flag.isEmpty() || flag == "0" || flag.equals("false", true) || flag == "N" || flag == "未读"
+            }
+            Triple(notices, reminds, if (reminds.isEmpty()) 0 else unreadCount)
+        }
+        val statsJob = async {
+            val obj = runCatching { XGNet.getAPI("/api/sm-student/openapi/queryStudentCount") }.getOrNull()
+            val d = obj?.optJSONObject("data") ?: return@async XGStudentStats()
+            XGStudentStats(d.optInt("STUDENTCOUNT"), d.optInt("GIRLCOUNT"), d.optInt("BOYCOUNT"))
+        }
+        val collegeJob = async {
+            val obj = runCatching { XGNet.getAPI("/api/sm-student/openapi/mailListForTea") }.getOrNull()
+            val arr = obj?.optJSONArray("data") ?: return@async emptyList<XGCollegeContact>()
+            (0 until arr.length()).mapNotNull { i ->
+                val it = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = it.optString("bmmc").trim()
+                if (name.isEmpty()) null else {
+                    val bjArr = it.optJSONArray("bjList") ?: JSONArray()
+                    val classes = (0 until bjArr.length()).mapNotNull { j ->
+                        bjArr.optJSONObject(j)?.let { bj ->
+                            bj.optString("bjmc").ifEmpty { bj.optString("name") }.takeIf { s -> s.isNotEmpty() }
+                        }
+                    }
+                    XGCollegeContact(it.optString("bmid").ifEmpty { name }, name, it.optInt("bmnums"), classes)
+                }
+            }
+        }
+
+        val audit = auditJob.await()
+        val (collects, recommends, cats) = appsJob.await()
+        val (notices, reminds, unread) = msgJob.await()
+        val stats = statsJob.await()
+        val colleges = collegeJob.await()
+
+        _xg.update {
+            it.copy(
+                audit = audit,
+                collects = collects,
+                recommends = recommends,
+                appCategories = cats,
+                notices = notices,
+                reminds = reminds,
+                msgBadgeCount = unread,
+                studentStats = stats,
+                colleges = colleges
+            )
+        }
+    }
+
+    suspend fun fetchXGProcessList(waiting: Boolean): List<XGRecordItem> {
+        val path = if (waiting) {
+            "/api/sm-mobile/processCenter/queryBpmwaitingProcess?pageNum=1&pageSize=20&keyword=&lcids="
+        } else {
+            "/api/sm-mobile/processCenter/queryBpmApplyedProcess?pageNum=1&pageSize=20&keyword="
+        }
+        val obj = XGNet.getAPI(path)
+        return mapXGRecords(obj.optJSONObject("data")?.optJSONArray("list"), if (waiting) "wait" else "apply")
+    }
+
+    suspend fun fetchXGHolidayRecords(waitingOnly: Boolean): List<XGRecordItem> {
+        val path = if (waitingOnly) {
+            "/api/sm-holiday/openapi/queryBpmWaitingProcess?pageNum=1&pageSize=20&xmxh=&lclx=0&qjqx=-1&qjsclx=0"
+        } else {
+            "/api/sm-holiday/openapi/getUserHolidayInfoListTea?qjztm=0&isxj=8&pageSize=20&pageNum=1&xmxh=&qjqx=-1&qjsclx=0"
+        }
+        val obj = XGNet.getAPI(path)
+        val arr = obj.optJSONObject("data")?.optJSONArray("list") ?: obj.optJSONArray("data")
+        return mapXGRecords(arr, "holiday")
+    }
+
+    suspend fun fetchXGCollectTasks(): List<XGRecordItem> {
+        val obj = XGNet.postAPI("/api/sm-student/openapi/studentInfoCollect/getValidTask/${XGNet.userId}")
+        val arr = obj.optJSONArray("data") ?: obj.optJSONObject("data")?.optJSONArray("list")
+        return mapXGRecords(arr, "collect")
+    }
+
+    private fun mapXGRecords(arr: JSONArray?, prefix: String): List<XGRecordItem> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).map { idx ->
+            val raw = arr.optJSONObject(idx) ?: JSONObject()
+            val flat = linkedMapOf<String, String>()
+            for (k in raw.keys()) {
+                val v = raw.optString(k).trim()
+                if (v.isNotEmpty() && v != "null") flat[k] = v
+            }
+            val title = listOf("bt", "title", "lcmc", "rwmc", "xm", "name", "processName", "ggbt")
+                .firstNotNullOfOrNull { flat[it] } ?: "记录 #${idx + 1}"
+            val sub = listOf(
+                listOf("xh", "fqr", "fqrmc", "departmentName", "bmmc").firstNotNullOfOrNull { flat[it] },
+                listOf("qjlxmc", "qjztmc", "hjmc", "ztmc", "nodeName").firstNotNullOfOrNull { flat[it] },
+                listOf("cjsj", "fbsj", "kssj", "createTime", "sqsj").firstNotNullOfOrNull { flat[it] }
+            ).filterNotNull().filter { it.isNotEmpty() }.joinToString(" · ")
+            val badge = listOf("ztmc", "qjztmc", "statusName", "hjmc").firstNotNullOfOrNull { flat[it] } ?: ""
+            val id = listOf("pkid", "id", "lcid", "taskId").firstNotNullOfOrNull { flat[it] } ?: "$prefix-$idx"
+            XGRecordItem(id, title, sub, badge, flat)
+        }
+    }
+}
