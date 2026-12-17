@@ -30,7 +30,10 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate iOS Xcode project
-        run: xcodegen generate --spec AkszyIOS/project.yml --project AkszyIOS
+        run: |
+          xcodegen generate --spec AkszyIOS/project.yml --project AkszyIOS
+          plutil -p AkszyIOS/Info.plist
+          grep -q "NSAllowsArbitraryLoads" AkszyIOS/Info.plist
 
       - name: Build unsigned iOS app
         run: |
@@ -48,6 +51,7 @@ jobs:
         run: |
           APP_PATH="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/AkszyJW.app"
           test -d "$APP_PATH"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "NSAllowsArbitraryLoads"
           STAGE="$RUNNER_TEMP/ipa_stage"
           mkdir -p "$STAGE/Payload"
           cp -R "$APP_PATH" "$STAGE/Payload/"

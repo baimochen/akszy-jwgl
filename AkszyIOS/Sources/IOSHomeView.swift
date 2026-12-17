@@ -357,20 +357,26 @@ struct IOSHomeView: View {
         .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: - 公告与 OA 消息
+    // MARK: - 公告、OA 与学工消息
     private var noticesCard: some View {
         let todoCount = oaStore.flowCounts["1"] ?? 0
         let activeMsgGroups = oaStore.msgGroups.filter { $0.count > 0 }
+        let xgTodoCount = xgStore.audit.todoCount
+        let xgUnread = xgStore.msgBadgeCount
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("公告与 OA 消息").font(.headline)
+                Text("公告与消息").font(.headline)
                 Spacer()
-                Button("OA 消息") {
+                Button("OA") {
                     pushedOA = .messages
                 }
                 .font(.caption.weight(.medium))
-                Button("教务公告") {
+                Button("学工") {
+                    pushedXG = .home
+                }
+                .font(.caption.weight(.medium))
+                Button("教务") {
                     onOpenPath("/jsxsd/ggly/ysgg_query")
                 }
                 .font(.caption.weight(.medium))
@@ -398,6 +404,60 @@ struct IOSHomeView: View {
                     .padding(.vertical, 10)
                 }
                 .buttonStyle(.plain)
+
+                Divider()
+
+                Button {
+                    pushedXG = xgTodoCount > 0 ? .processCenter : .home
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: xgTodoCount > 0 ? "doc.badge.clock.fill" : "graduationcap.fill")
+                            .font(.caption)
+                            .foregroundStyle(xgTodoCount > 0 ? .orange : .indigo)
+                        Text(xgTodoCount > 0
+                             ? "学工待办事务（\(xgTodoCount) 项）"
+                             : (xgUnread > 0 ? "学工未读提醒（\(xgUnread) 条）" : "学工暂无待办与新消息"))
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+
+                ForEach(xgStore.notices.prefix(2)) { item in
+                    Divider()
+                    Button {
+                        pushedXG = .home
+                    } label: {
+                        iosNoticeRow(
+                            icon: "megaphone.fill",
+                            tint: .indigo,
+                            title: item.title,
+                            date: item.subtitle
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(xgStore.reminds.prefix(2)) { item in
+                    Divider()
+                    Button {
+                        pushedXG = .home
+                    } label: {
+                        iosNoticeRow(
+                            icon: "bell.badge.fill",
+                            tint: .cyan,
+                            title: item.title,
+                            date: item.subtitle
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 ForEach(oaStore.recentTodoItems.prefix(2)) { row in
                     Divider()
@@ -498,6 +558,7 @@ struct IOSHomeView: View {
         error = nil
         do {
             async let oaTask: Void = oaStore.loadOverview()
+            async let xgTask: Void = xgStore.loadOverview()
             async let kbReq = Net.get("/jsxsd/jskb/jskb_list.do")
             async let zlReq = Net.get("/jsxsd/jxzl/jxzl_query")
             async let profileReq = Net.get("/jsxsd/grsz/grsz_xggrxx.do")
@@ -505,7 +566,7 @@ struct IOSHomeView: View {
             async let xxReq = Net.get("/jsxsd/ggly/xxtz_query")
 
             let kbHTML = try await kbReq
-            _ = await oaTask
+            _ = await (oaTask, xgTask)
             courses = TimetableParse.parse(kbHTML).courses
 
             if let zlHTML = try? await zlReq {

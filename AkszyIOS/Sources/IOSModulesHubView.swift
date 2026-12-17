@@ -11,11 +11,14 @@ struct IOSModulesHubView: View {
         case dedicated(title: String, route: ModuleRoute, path: String)
         case web(title: String, path: String)
         case oa(OADestination)
+        case oaItem(OAWorkbenchItem)
         case xg(XGDestination)
+        case xgApp(title: String, module: XGNativeModule)
     }
 
     @State private var navPath: [Destination] = []
     @State private var searchText = ""
+    @AppStorage(MenuSectionFold.storageKey) private var expandedRaw = ""
     @State private var nativePageSheet: NativeSheetPayload?
     @State private var loadingGeneric = false
 
@@ -25,11 +28,85 @@ struct IOSModulesHubView: View {
         let page: ParsedPage
     }
 
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isSearching: Bool { !trimmedSearch.isEmpty }
+
+    private var expandedSections: Set<String> {
+        MenuSectionFold.decode(expandedRaw)
+    }
+
+    private func isExpanded(_ sectionName: String) -> Bool {
+        isSearching || expandedSections.contains(sectionName)
+    }
+
+    private func toggleSection(_ sectionName: String) {
+        var next = expandedSections
+        if next.contains(sectionName) {
+            next.remove(sectionName)
+        } else {
+            next.insert(sectionName)
+        }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            expandedRaw = MenuSectionFold.encode(next)
+        }
+    }
+
+    private var filteredOADestinations: [OADestination] {
+        guard isSearching else { return OADestination.allCases }
+        return OADestination.allCases.filter {
+            FuzzySearch.matches(trimmedSearch, in: [$0.rawValue, "办公 OA", "oa"])
+        }
+    }
+
+    private var filteredOAExtraItems: [OAWorkbenchItem] {
+        guard isSearching else { return [] }
+        let existing = Set(OADestination.allCases.map(\.rawValue))
+        return OAWorkbenchItem.allItems.filter {
+            !existing.contains($0.title) && FuzzySearch.matches(trimmedSearch, in: [$0.title, "办公 OA", "oa", "工作台"])
+        }
+    }
+
+    private var filteredXGDestinations: [XGDestination] {
+        guard isSearching else { return XGDestination.allCases }
+        return XGDestination.allCases.filter {
+            FuzzySearch.matches(trimmedSearch, in: [$0.rawValue, "移动学工", "学工", "xg"])
+        }
+    }
+
+    private var allXGSearchableApps: [(title: String, category: String, module: XGNativeModule)] {
+        var seen = Set(XGDestination.allCases.map(\.rawValue))
+        var out: [(String, String, XGNativeModule)] = []
+        let dynamic = xgStore.appCategories.flatMap { cat in
+            cat.items.map { ($0.name, cat.name, XGIconMapper.resolveModule(name: $0.name, route: $0.route)) }
+        }
+        let defaults: [(String, String, XGNativeModule)] = [
+            ("请假统计", "移动学工", .holidayStats),
+            ("学生信息采集", "移动学工", .studentCollect),
+            ("公寓管理", "移动学工", .apartment),
+            ("通知公告", "移动学工", .notices),
+        ]
+        for entry in dynamic + defaults {
+            if seen.insert(entry.0).inserted {
+                out.append(entry)
+            }
+        }
+        return out
+    }
+
+    private var filteredXGExtraApps: [(title: String, category: String, module: XGNativeModule)] {
+        guard isSearching else { return [] }
+        return allXGSearchableApps.filter {
+            FuzzySearch.matches(trimmedSearch, in: [$0.title, $0.category, "移动学工", "学工", "xg"])
+        }
+    }
+
     private var filteredGroups: [MenuGroup] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.groups }
+        guard isSearching else { return store.groups }
         return store.groups.compactMap { g in
-            let hits = g.items.filter { $0.name.lowercased().contains(q) || $0.path.lowercased().contains(q) }
+            let hits = g.items.filter { FuzzySearch.matches(trimmedSearch, in: [$0.name, g.name, $0.path]) }
             return hits.isEmpty ? nil : MenuGroup(name: g.name, items: hits)
         }
     }
@@ -37,7 +114,7 @@ struct IOSModulesHubView: View {
     var body: some View {
         NavigationStack(path: $navPath) {
             Group {
-                if store.groups.isEmpty {
+                if store.groups.isEmpty && !isSearching {
                     ContentUnavailableView {
                         Label("正在加载教务功能目录", systemImage: "square.grid.2x2")
                     } description: {
@@ -48,53 +125,87 @@ struct IOSModulesHubView: View {
                         }
                         .liquidGlassProminentButton()
                     }
+                } else if isSearching && filteredOADestinations.isEmpty && filteredOAExtraItems.isEmpty
+                            && filteredXGDestinations.isEmpty && filteredXGExtraApps.isEmpty && filteredGroups.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
                 } else {
                     List {
-                        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let oaCount = filteredOADestinations.count + filteredOAExtraItems.count
+                        if oaCount > 0 {
                             Section {
-                                ForEach(OADestination.allCases) { dest in
-                                    Button {
-                                        navPath.append(.oa(dest))
-                                    } label: {
-                                        oaRow(dest)
+                                if isExpanded("办公 OA") {
+                                    ForEach(filteredOADestinations) { dest in
+                                        Button {
+                                            navPath.append(.oa(dest))
+                                        } label: {
+                                            oaRow(dest)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
+                                    ForEach(filteredOAExtraItems) { item in
+                                        Button {
+                                            navPath.append(.oaItem(item))
+                                        } label: {
+                                            hubSpecialRow(title: item.title, icon: item.icon, tint: item.tint, badge: "OA")
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
                             } header: {
-                                Label("办公 OA（泛微）", systemImage: "briefcase.fill")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.blue)
-                            }
-
-                            Section {
-                                ForEach(XGDestination.allCases) { dest in
-                                    Button {
-                                        navPath.append(.xg(dest))
-                                    } label: {
-                                        hubSpecialRow(title: dest.rawValue, icon: dest.icon, tint: dest.tint, badge: "学工")
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            } header: {
-                                Label("移动学工（联奕）", systemImage: "graduationcap.fill")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.indigo)
+                                collapsibleHeader(title: "办公 OA", icon: "briefcase.fill", tint: .blue, count: oaCount)
                             }
                         }
-                        ForEach(filteredGroups) { group in
+
+                        let xgCount = filteredXGDestinations.count + filteredXGExtraApps.count
+                        if xgCount > 0 {
                             Section {
-                                ForEach(group.items) { item in
-                                    Button {
-                                        openItem(title: item.name, path: item.path)
-                                    } label: {
-                                        moduleRow(item: item, groupName: group.name)
+                                if isExpanded("移动学工") {
+                                    ForEach(filteredXGDestinations) { dest in
+                                        Button {
+                                            navPath.append(.xg(dest))
+                                        } label: {
+                                            hubSpecialRow(title: dest.rawValue, icon: dest.icon, tint: dest.tint, badge: "学工")
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
+                                    ForEach(filteredXGExtraApps, id: \.title) { app in
+                                        Button {
+                                            navPath.append(.xgApp(title: app.title, module: app.module))
+                                        } label: {
+                                            hubSpecialRow(
+                                                title: app.title,
+                                                icon: XGIconMapper.icon(for: app.title),
+                                                tint: XGIconMapper.tint(for: app.title),
+                                                badge: "学工"
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
                             } header: {
-                                Label(group.name, systemImage: ModuleRoute.groupIcon(for: group.name))
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(ModuleRoute.groupTint(for: group.name))
+                                collapsibleHeader(title: "移动学工", icon: "graduationcap.fill", tint: .indigo, count: xgCount)
+                            }
+                        }
+
+                        ForEach(filteredGroups) { group in
+                            Section {
+                                if isExpanded(group.name) {
+                                    ForEach(group.items) { item in
+                                        Button {
+                                            openItem(title: item.name, path: item.path)
+                                        } label: {
+                                            moduleRow(item: item, groupName: group.name)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            } header: {
+                                collapsibleHeader(
+                                    title: group.name,
+                                    icon: ModuleRoute.groupIcon(for: group.name),
+                                    tint: ModuleRoute.groupTint(for: group.name),
+                                    count: group.items.count
+                                )
                             }
                         }
                     }
@@ -102,7 +213,7 @@ struct IOSModulesHubView: View {
                 }
             }
             .navigationTitle("教务大厅")
-            .searchable(text: $searchText, prompt: "搜索 60+ 项教务功能…")
+            .searchable(text: $searchText, prompt: "模糊搜索全部功能（教务 / OA / 学工）…")
             .refreshable {
                 await store.loadMenuNatively()
             }
@@ -125,8 +236,12 @@ struct IOSModulesHubView: View {
                     IOSWebContainerView(store: store, title: title, path: path)
                 case .oa(let dest):
                     oaDestinationView(dest)
+                case .oaItem(let item):
+                    OAModuleDetailView(title: item.title, route: item.route, store: oaStore)
                 case .xg(let dest):
                     xgDestinationView(dest)
+                case .xgApp(let title, let module):
+                    XGModuleDetailView(title: title, module: module, store: xgStore)
                 }
             }
             .sheet(item: $nativePageSheet) { payload in
@@ -152,6 +267,35 @@ struct IOSModulesHubView: View {
                 openItem(title: title, path: path)
             }
         }
+    }
+
+    private func collapsibleHeader(title: String, icon: String, tint: Color, count: Int) -> some View {
+        let open = isExpanded(title)
+        return Button {
+            toggleSection(title)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(tint)
+                Spacer()
+                Text("\(count)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .textCase(nil)
     }
 
     private func moduleRow(item: MenuItem, groupName: String) -> some View {

@@ -263,18 +263,29 @@ final class XGStore: ObservableObject {
     }
 
     private func loadNoticesAndReminds() async {
-        if let cntObj = try? await XGNet.getAPI("/api/zhxg-fwgl/xxzxpt/getCountOfYypz") {
-            msgBadgeCount = int(cntObj["data"])
-        }
+        var nextNotices: [XGRecordItem] = []
+        var nextReminds: [XGRecordItem] = []
+
         if let tzObj = try? await XGNet.getAPI("/api/zhxg-fwgl/zhxgTzggGgb/getTzggListByPageNum?pageNum=1&pageSize=15&userId=\(XGNet.userId)"),
            let d = tzObj["data"] as? [String: Any],
            let list = d["list"] as? [[String: Any]] {
-            notices = mapRecords(list, fallbackPrefix: "tz")
+            nextNotices = mapRecords(list, fallbackPrefix: "tz")
         }
         if let msgObj = try? await XGNet.postAPI("/api/zhxg-fwgl/xxzxpt/queryInnerMsgList"),
            let list = msgObj["data"] as? [[String: Any]] {
-            reminds = mapRecords(list, fallbackPrefix: "msg")
+            nextReminds = mapRecords(list, fallbackPrefix: "msg")
         }
+
+        notices = nextNotices
+        reminds = nextReminds
+
+        // 仅依据真实站内提醒未读条目计算角标（不再把 getCountOfYypz 配置项数当作未读消息角标）
+        let unreadReminds = nextReminds.filter { item in
+            let flag = firstVal(item.rawFields, ["sfyd", "ydzt", "isRead", "readFlag", "sfyyd", "ydbz"])
+            if flag.isEmpty { return true }
+            return flag == "0" || flag.lowercased() == "false" || flag == "N" || flag == "未读"
+        }.count
+        msgBadgeCount = nextReminds.isEmpty ? 0 : unreadReminds
     }
 
     func loadStudentStats() async {

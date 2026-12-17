@@ -113,20 +113,15 @@ final class Auth: ObservableObject {
             diag("原生登录成功 ticket=\(ok.ticket ?? "-") cookie=\(ok.cookies.count) 条")
             phase = .ready
         } catch AkszyError.loginRejected {
-            let code401 = client.lastFailureStatus
-            if code401 == 401 {
-                message = "认证被拒（HTTP 401）：账号 \(username) 的密码不对，或失败次数过多被临时锁定"
-            } else if code401 == 403 {
-                message = "账号可能被禁用（HTTP 403）"
-            } else {
-                message = "登录失败（HTTP \(code401)）：账号 \(username) 的密码或验证码不对"
-            }
-            diagnostic = describeFailure()
-            diag("原生登录被拒（账号/密码/验证码错）")
+            let failure = parseLoginFailure()
+            message = failure
+            diagnostic = ""
+            diag("原生登录被拒：\(failure)")
             code = ""
             await refreshCaptcha()
         } catch {
             message = "登录出错：\(error.localizedDescription)"
+            diagnostic = ""
         }
     }
 
@@ -176,22 +171,80 @@ final class Auth: ObservableObject {
         XGNet.reloadForActiveAccount()
     }
 
-    /// 把服务器返回的东西整理成人能看的一行
-    private func describeFailure() -> String {
+    /// 从 CAS 登录失败响应中提取简洁、准确的中文错误提示（避免输出整页 HTML 文本）
+    private func parseLoginFailure() -> String {
         let html = client.lastFailureHTML
+        let status = client.lastFailureStatus
         var ex = "-"
-        if let re = try? NSRegularExpression(pattern: "name=\"execution\"\\s+value=\"([^\"]+)\""),
-           let m = re.firstMatch(in: html, range: NSRange(location: 0, length: (html as NSString).length)) {
-            ex = (html as NSString).substring(with: m.range(at: 1))
+        if let m = AkszyCASClient.firstMatch("name=\"execution\"\\s+value=\"([^\"]+)\"", in: html) {
+            ex = m
         }
-        let text = html
-            .replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        diag("失败详情: status=\(client.lastFailureStatus) execution=\(ex) len=\(html.count)")
-        return "HTTP \(client.lastFailureStatus) · 返回 execution=\(ex) · \(html.count) 字节\n\(String(text.prefix(180)))"
+
+        let extracted = extractCASErrorText(from: html)
+        diag("失败详情: status=\(status) execution=\(ex) len=\(html.count) extracted=\(extracted)")
+
+        let combined = extracted.isEmpty ? html : extracted
+        if extracted.contains("验证码")
+            || combined.contains("验证码错误")
+            || combined.contains("验证码不正确")
+            || combined.contains("验证码无效")
+            || combined.contains("验证码已过期") {
+            return "验证码错误或已过期，已自动刷新验证码，请重新输入"
+        }
+        if extracted.contains("锁定") || extracted.contains("冻结") || extracted.contains("频繁")
+            || combined.contains("已被锁定") || combined.contains("尝试次数过多") {
+            return "密码错误次数过多，账号已被临时锁定，请稍后再试"
+        }
+        if extracted.contains("密码") || extracted.contains("用户名") || extracted.contains("凭证")
+            || combined.contains("用户名或密码错误") || combined.contains("账号或密码错误")
+            || combined.contains("Bad credentials") {
+            return "账号或密码错误，请核对后重试"
+        }
+        if status == 401 {
+            return "账号或密码错误（或失败次数过多被临时锁定），请核对后重试"
+        }
+        if status == 403 {
+            return "账号已被禁用或当前无登录权限"
+        }
+        if !extracted.isEmpty {
+            return "登录失败：\(String(extracted.prefix(80)))"
+        }
+        return "登录失败：账号、密码或验证码有误（已自动刷新验证码，请核对后重试）"
+    }
+
+    private func extractCASErrorText(from raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{"),
+           let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in ["message", "msg", "error", "error_description"] {
+                if let s = obj[key] as? String {
+                    let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty { return clean }
+                }
+            }
+        }
+
+        let patterns = [
+            "<[^>]*id=[\"'](?:errormsg|error|errors|errorTip|loginError)[\"'][^>]*>([\\s\\S]*?)</",
+            "<li[^>]*class=[\"'][^\"']*tipLi[^\"']*[\"'][^>]*>([\\s\\S]*?)</li>",
+            "<div[^>]*class=[\"'][^\"']*(?:errors?|alert-danger|alert-error)[^\"']*[\"'][^>]*>([\\s\\S]*?)</div>",
+            "(?:errorMsg|errormsg)\\s*[:=]\\s*[\"']([^\"']+)[\"']",
+        ]
+        for pat in patterns {
+            if let hit = AkszyCASClient.firstMatch(pat, in: raw) {
+                let clean = hit
+                    .replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: .regularExpression)
+                    .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+                    .replacingOccurrences(of: "&nbsp;", with: " ")
+                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty && !clean.contains("${") {
+                    return clean
+                }
+            }
+        }
+        return ""
     }
 
     func logout(keepCachedAccountCookies: Bool = false) {

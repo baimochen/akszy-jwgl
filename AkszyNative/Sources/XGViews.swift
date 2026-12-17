@@ -198,7 +198,7 @@ struct XGHomeView: View {
             HStack {
                 Text("学工通知与提醒").font(AppFont.f(14, .bold))
                 Spacer()
-                if store.msgBadgeCount > 0 {
+                if store.msgBadgeCount > 0 && !(store.notices.isEmpty && store.reminds.isEmpty) {
                     Text("消息 \(store.msgBadgeCount)")
                         .font(AppFont.f(10.5, .semibold))
                         .foregroundStyle(.white)
@@ -255,10 +255,10 @@ struct XGAffairsView: View {
     @State private var searchText = ""
 
     private var filteredCategories: [XGAppCategory] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return store.appCategories }
         return store.appCategories.compactMap { cat in
-            let hits = cat.items.filter { $0.name.lowercased().contains(q) || cat.name.lowercased().contains(q) }
+            let hits = cat.items.filter { FuzzySearch.matches(q, in: [$0.name, cat.name]) }
             return hits.isEmpty ? nil : XGAppCategory(id: cat.id, name: cat.name, items: hits)
         }
     }

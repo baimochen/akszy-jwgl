@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject var auth: Auth
     @ObservedObject var oaStore: OAStore
+    @ObservedObject var xgStore: XGStore
     var onNavigatePath: (String) -> Void
     var onOpenLookup: (LookupView.Kind) -> Void
     var onOpenOA: (OADestination) -> Void = { _ in }
@@ -405,13 +406,20 @@ struct HomeView: View {
     private var recentNoticesCard: some View {
         let todoCount = oaStore.flowCounts["1"] ?? 0
         let activeMsgGroups = oaStore.msgGroups.filter { $0.count > 0 }
+        let xgTodoCount = xgStore.audit.todoCount
+        let xgUnread = xgStore.msgBadgeCount
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("最近公告与 OA 消息").font(AppFont.f(14, .bold))
+                Text("最近公告与消息").font(AppFont.f(14, .bold))
                 Spacer()
                 Button("OA 消息 ›") {
                     onOpenOA(.messages)
+                }
+                .adaptiveLinkButton()
+                .font(AppFont.f(11))
+                Button("学工 ›") {
+                    onOpenXG(.home)
                 }
                 .adaptiveLinkButton()
                 .font(AppFont.f(11))
@@ -448,6 +456,50 @@ struct HomeView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                // 移动学工待办与通知入口
+                Button {
+                    onOpenXG(xgTodoCount > 0 ? .processCenter : .home)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: xgTodoCount > 0 ? "doc.badge.clock.fill" : "graduationcap.fill")
+                            .font(AppFont.f(12))
+                            .foregroundStyle(xgTodoCount > 0 ? .orange : .indigo)
+                        Text(xgTodoCount > 0
+                             ? "学工待办事务（\(xgTodoCount) 项）"
+                             : (xgUnread > 0 ? "学工未读提醒（\(xgUnread) 条）" : "学工暂无待办与新消息"))
+                            .font(AppFont.f(11.5, .medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("移动学工")
+                            .font(AppFont.f(10, .semibold))
+                            .foregroundStyle(.indigo)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.indigo.opacity(0.12), in: Capsule())
+                    }
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                ForEach(xgStore.notices.prefix(2)) { item in
+                    Button {
+                        onOpenXG(.home)
+                    } label: {
+                        homeNoticeRow(badge: "学工公告", tint: .indigo, title: item.title, sub: item.subtitle)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(xgStore.reminds.prefix(2)) { item in
+                    Button {
+                        onOpenXG(.home)
+                    } label: {
+                        homeNoticeRow(badge: "学工提醒", tint: .cyan, title: item.title, sub: item.subtitle)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 ForEach(oaStore.recentTodoItems.prefix(2)) { row in
                     Button {
@@ -487,8 +539,9 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                 }
 
-                if notices.isEmpty && oaStore.recentTodoItems.isEmpty && oaStore.recentNewsItems.isEmpty && activeMsgGroups.isEmpty {
-                    Text("暂无最新教务公告或 OA 新闻")
+                if notices.isEmpty && oaStore.recentTodoItems.isEmpty && oaStore.recentNewsItems.isEmpty
+                    && activeMsgGroups.isEmpty && xgStore.notices.isEmpty && xgStore.reminds.isEmpty {
+                    Text("暂无最新教务公告、OA 新闻或学工消息")
                         .font(AppFont.f(11))
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
@@ -546,6 +599,7 @@ struct HomeView: View {
 
         do {
             async let oaTask: Void = oaStore.loadOverview()
+            async let xgTask: Void = xgStore.loadOverview()
             async let kbReq = Net.get("/jsxsd/jskb/jskb_list.do")
             async let wkReq = Net.get("/jsxsd/jxzl/jxzl_query")
             async let pfReq = Net.get("/jsxsd/grsz/grsz_xggrxx.do")
@@ -553,7 +607,7 @@ struct HomeView: View {
             async let xxReq = Net.get("/jsxsd/ggly/xxtz_query")
 
             let kbHTML = try await kbReq
-            _ = await oaTask
+            _ = await (oaTask, xgTask)
             table = TimetableParse.parse(kbHTML)
 
             if let whtml = try? await wkReq {

@@ -243,3 +243,93 @@ struct ModuleDomainDestination: View {
         }
     }
 }
+
+/// 跨端共用的功能模糊搜索（支持多词、跳字序列、拼音全拼与首字母匹配）
+enum FuzzySearch {
+    private static let lock = NSLock()
+    private static var pinyinCache: [String: (compact: String, initials: String)] = [:]
+
+    static func matches(_ query: String, in fields: [String]) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return true }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return true }
+
+        let joined = fields.joined(separator: " ")
+        return tokens.allSatisfy { token in
+            fields.contains { tokenMatches(token, in: $0) } || tokenMatches(token, in: joined)
+        }
+    }
+
+    private static func tokenMatches(_ token: String, in rawField: String) -> Bool {
+        let t = token.replacingOccurrences(of: " ", with: "")
+        guard !t.isEmpty else { return true }
+        let lower = rawField.lowercased()
+        if lower.contains(t) { return true }
+
+        let compact = lower.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+        if isSubsequence(t, of: compact) { return true }
+
+        // 纯 ASCII 字母/数字时尝试匹配拼音全拼与首字母
+        if t.allSatisfy(\.isASCII) {
+            let py = pinyin(for: rawField)
+            if py.compact.contains(t) || py.initials.contains(t) { return true }
+            if isSubsequence(t, of: py.initials) || isSubsequence(t, of: py.compact) { return true }
+        }
+        return false
+    }
+
+    private static func isSubsequence(_ needle: String, of haystack: String) -> Bool {
+        guard !needle.isEmpty, needle.count <= haystack.count else { return needle.isEmpty }
+        var i = needle.startIndex
+        for ch in haystack {
+            if ch == needle[i] {
+                i = needle.index(after: i)
+                if i == needle.endIndex { return true }
+            }
+        }
+        return false
+    }
+
+    private static func pinyin(for text: String) -> (compact: String, initials: String) {
+        lock.lock()
+        if let hit = pinyinCache[text] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        let spaced = text.unicodeScalars.map { s -> String in
+            s.value > 0x7F ? " \(String(s)) " : String(s)
+        }.joined()
+        let latin = (spaced.applyingTransform(.toLatin, reverse: false)?
+            .applyingTransform(.stripDiacritics, reverse: false) ?? spaced)
+            .lowercased()
+        let parts = latin.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let result = (
+            compact: parts.joined(),
+            initials: String(parts.compactMap(\.first))
+        )
+
+        lock.lock()
+        pinyinCache[text] = result
+        lock.unlock()
+        return result
+    }
+}
+
+/// 跨端同步的折叠分组持久化工具
+enum MenuSectionFold {
+    static let storageKey = "menu_expanded_sections_v2"
+    static let defaultExpanded: Set<String> = ["常用功能", "办公 OA", "移动学工"]
+
+    static func decode(_ raw: String) -> Set<String> {
+        guard !raw.isEmpty else { return defaultExpanded }
+        if raw == "__NONE__" { return [] }
+        return Set(raw.components(separatedBy: "\u{1F}").filter { !$0.isEmpty })
+    }
+
+    static func encode(_ set: Set<String>) -> String {
+        set.isEmpty ? "__NONE__" : set.sorted().joined(separator: "\u{1F}")
+    }
+}

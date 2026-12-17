@@ -34,7 +34,9 @@ enum SidebarShortcut: String, CaseIterable, Hashable {
 enum SidebarSelection: Hashable {
     case shortcut(SidebarShortcut)
     case oa(OADestination)
+    case oaWorkbench(OAWorkbenchItem)
     case xg(XGDestination)
+    case xgApp(title: String, module: XGNativeModule)
     case item(UUID)
 }
 
@@ -44,7 +46,9 @@ enum DetailMode {
     case loading          // 先转圈，探测完再决定原生还是网页（避免闪一下网页）
     case module(ModuleRoute, path: String)
     case oa(OADestination)
+    case oaWorkbench(OAWorkbenchItem)
     case xg(XGDestination)
+    case xgApp(title: String, module: XGNativeModule)
     case nativePage(ParsedPage)
     case expired
 }
@@ -61,9 +65,35 @@ struct ContentView: View {
     @State private var mode: DetailMode = .home
     @State private var cache: [String: ParsedPage] = [:]
     @State private var notNative: Set<String> = []
-    @State private var expanded: Set<String> = []             // 默认全收起（空集 = 一个都没展开）
+    @AppStorage(MenuSectionFold.storageKey) private var expandedRaw = ""
     @State private var showSettings = false
     @AppStorage("fontScale") private var fontScale: Double = 1.0
+
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isSearching: Bool { !trimmedQuery.isEmpty }
+
+    private var expanded: Set<String> {
+        MenuSectionFold.decode(expandedRaw)
+    }
+
+    private func isExpanded(_ sectionName: String) -> Bool {
+        isSearching || expanded.contains(sectionName)
+    }
+
+    private func toggleExpanded(_ sectionName: String) {
+        var next = expanded
+        if next.contains(sectionName) {
+            next.remove(sectionName)
+        } else {
+            next.insert(sectionName)
+        }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            expandedRaw = MenuSectionFold.encode(next)
+        }
+    }
 
     private var selectedItem: MenuItem? {
         guard case .item(let id) = selection else { return nil }
@@ -75,7 +105,9 @@ struct ContentView: View {
         switch selection {
         case .shortcut(let s): return s.rawValue
         case .oa(let d): return d.rawValue
+        case .oaWorkbench(let item): return item.title
         case .xg(let d): return d.rawValue
+        case .xgApp(let title, _): return title
         case .item: return selectedItem?.name ?? "工作台主页"
         case .none: return "工作台主页"
         }
@@ -91,12 +123,61 @@ struct ContentView: View {
         return false
     }
 
+    private var filteredShortcuts: [SidebarShortcut] {
+        guard isSearching else { return SidebarShortcut.allCases }
+        return SidebarShortcut.allCases.filter {
+            FuzzySearch.matches(trimmedQuery, in: [$0.rawValue, "常用功能"])
+        }
+    }
+
+    private var filteredOADestinations: [OADestination] {
+        guard isSearching else { return OADestination.allCases }
+        return OADestination.allCases.filter {
+            FuzzySearch.matches(trimmedQuery, in: [$0.rawValue, "办公 OA", "oa"])
+        }
+    }
+
+    private var filteredOAExtraItems: [OAWorkbenchItem] {
+        guard isSearching else { return [] }
+        let existing = Set(OADestination.allCases.map(\.rawValue))
+        return OAWorkbenchItem.allItems.filter {
+            !existing.contains($0.title) && FuzzySearch.matches(trimmedQuery, in: [$0.title, "办公 OA", "oa", "工作台"])
+        }
+    }
+
+    private var filteredXGDestinations: [XGDestination] {
+        guard isSearching else { return XGDestination.allCases }
+        return XGDestination.allCases.filter {
+            FuzzySearch.matches(trimmedQuery, in: [$0.rawValue, "移动学工", "学工", "xg"])
+        }
+    }
+
+    private var filteredXGExtraApps: [(title: String, module: XGNativeModule)] {
+        guard isSearching else { return [] }
+        var seen = Set(XGDestination.allCases.map(\.rawValue))
+        var pool: [(String, String, XGNativeModule)] = xgStore.appCategories.flatMap { cat in
+            cat.items.map { ($0.name, cat.name, XGIconMapper.resolveModule(name: $0.name, route: $0.route)) }
+        }
+        pool.append(contentsOf: [
+            ("请假统计", "移动学工", .holidayStats),
+            ("学生信息采集", "移动学工", .studentCollect),
+            ("公寓管理", "移动学工", .apartment),
+            ("通知公告", "移动学工", .notices),
+        ])
+        var unique: [(String, String, XGNativeModule)] = []
+        for entry in pool where seen.insert(entry.0).inserted {
+            unique.append(entry)
+        }
+        return unique
+            .filter { FuzzySearch.matches(trimmedQuery, in: [$0.0, $0.1, "移动学工", "学工", "xg"]) }
+            .map { ($0.0, $0.2) }
+    }
+
     private var filtered: [MenuGroup] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return store.groups }
+        guard isSearching else { return store.groups }
         return store.groups.compactMap { g in
             let items = g.items.filter {
-                $0.name.lowercased().contains(q) || g.name.lowercased().contains(q)
+                FuzzySearch.matches(trimmedQuery, in: [$0.name, g.name, $0.path])
             }
             return items.isEmpty ? nil : MenuGroup(name: g.name, items: items)
         }
@@ -107,62 +188,94 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 header
                 List(selection: $selection) {
-                    if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if !filteredShortcuts.isEmpty {
                         Section {
-                            ForEach(SidebarShortcut.allCases, id: \.self) { s in
-                                Label {
-                                    Text(s.rawValue)
-                                        .font(AppFont.f(13.5, .medium))
-                                } icon: {
-                                    Image(systemName: s.icon)
-                                        .font(AppFont.f(13.5, .medium))
-                                        .foregroundStyle(s.tint)
+                            sectionToggleHeader(title: "常用功能", icon: "star.fill", tint: .orange, count: filteredShortcuts.count)
+                            if isExpanded("常用功能") {
+                                ForEach(filteredShortcuts, id: \.self) { s in
+                                    Label {
+                                        Text(s.rawValue)
+                                            .font(AppFont.f(13.5, .medium))
+                                    } icon: {
+                                        Image(systemName: s.icon)
+                                            .font(AppFont.f(13.5, .medium))
+                                            .foregroundStyle(s.tint)
+                                    }
+                                    .padding(.leading, 8)
+                                    .padding(.vertical, 2)
+                                    .tag(SidebarSelection.shortcut(s))
                                 }
-                                .padding(.vertical, 2)
-                                .tag(SidebarSelection.shortcut(s))
                             }
-                        } header: {
-                            Text("常用功能")
-                                .font(AppFont.f(11.5, .semibold))
-                                .foregroundStyle(.secondary)
                         }
+                    }
 
+                    let oaTotal = filteredOADestinations.count + filteredOAExtraItems.count
+                    if oaTotal > 0 {
                         Section {
-                            ForEach([OADestination.workbench, .todo, .contacts, .messages]) { dest in
-                                Label {
-                                    Text(dest.rawValue)
-                                        .font(AppFont.f(13.5, .medium))
-                                } icon: {
-                                    Image(systemName: dest.icon)
-                                        .font(AppFont.f(13.5, .medium))
-                                        .foregroundStyle(dest.tint)
+                            sectionToggleHeader(title: "办公 OA", icon: "briefcase.fill", tint: .blue, count: oaTotal)
+                            if isExpanded("办公 OA") {
+                                ForEach(filteredOADestinations) { dest in
+                                    Label {
+                                        Text(dest.rawValue)
+                                            .font(AppFont.f(13.5, .medium))
+                                    } icon: {
+                                        Image(systemName: dest.icon)
+                                            .font(AppFont.f(13.5, .medium))
+                                            .foregroundStyle(dest.tint)
+                                    }
+                                    .padding(.leading, 8)
+                                    .padding(.vertical, 2)
+                                    .tag(SidebarSelection.oa(dest))
                                 }
-                                .padding(.vertical, 2)
-                                .tag(SidebarSelection.oa(dest))
+                                ForEach(filteredOAExtraItems) { item in
+                                    Label {
+                                        Text(item.title)
+                                            .font(AppFont.f(13, .medium))
+                                    } icon: {
+                                        Image(systemName: item.icon)
+                                            .font(AppFont.f(13, .medium))
+                                            .foregroundStyle(item.tint)
+                                    }
+                                    .padding(.leading, 8)
+                                    .padding(.vertical, 2)
+                                    .tag(SidebarSelection.oaWorkbench(item))
+                                }
                             }
-                        } header: {
-                            Text("办公 OA")
-                                .font(AppFont.f(11.5, .semibold))
-                                .foregroundStyle(.secondary)
                         }
+                    }
 
+                    let xgTotal = filteredXGDestinations.count + filteredXGExtraApps.count
+                    if xgTotal > 0 {
                         Section {
-                            ForEach([XGDestination.home, .affairs, .processCenter, .holiday, .studentStats, .contacts]) { dest in
-                                Label {
-                                    Text(dest.rawValue)
-                                        .font(AppFont.f(13.5, .medium))
-                                } icon: {
-                                    Image(systemName: dest.icon)
-                                        .font(AppFont.f(13.5, .medium))
-                                        .foregroundStyle(dest.tint)
+                            sectionToggleHeader(title: "移动学工", icon: "graduationcap.fill", tint: .indigo, count: xgTotal)
+                            if isExpanded("移动学工") {
+                                ForEach(filteredXGDestinations) { dest in
+                                    Label {
+                                        Text(dest.rawValue)
+                                            .font(AppFont.f(13.5, .medium))
+                                    } icon: {
+                                        Image(systemName: dest.icon)
+                                            .font(AppFont.f(13.5, .medium))
+                                            .foregroundStyle(dest.tint)
+                                    }
+                                    .padding(.leading, 8)
+                                    .padding(.vertical, 2)
+                                    .tag(SidebarSelection.xg(dest))
                                 }
-                                .padding(.vertical, 2)
-                                .tag(SidebarSelection.xg(dest))
+                                ForEach(filteredXGExtraApps, id: \.title) { app in
+                                    Label {
+                                        Text(app.title)
+                                            .font(AppFont.f(13, .medium))
+                                    } icon: {
+                                        Image(systemName: XGIconMapper.icon(for: app.title))
+                                            .font(AppFont.f(13, .medium))
+                                            .foregroundStyle(XGIconMapper.tint(for: app.title))
+                                    }
+                                    .padding(.leading, 8)
+                                    .padding(.vertical, 2)
+                                    .tag(SidebarSelection.xgApp(title: app.title, module: app.module))
+                                }
                             }
-                        } header: {
-                            Text("移动学工")
-                                .font(AppFont.f(11.5, .semibold))
-                                .foregroundStyle(.secondary)
                         }
                     }
 
@@ -170,7 +283,7 @@ struct ContentView: View {
                         ForEach(filtered) { group in
                             groupHeader(group)
 
-                            if expanded.contains(group.name) || !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                            if isExpanded(group.name) {
                                 ForEach(group.items) { item in
                                     Label {
                                         Text(item.name)
@@ -195,7 +308,6 @@ struct ContentView: View {
                 }
                 .listStyle(.sidebar)
                 .scrollContentBackground(.hidden)
-                .animation(.easeInOut(duration: 0.18), value: expanded)
                 footer
             }
             .background(.ultraThinMaterial)
@@ -210,6 +322,7 @@ struct ContentView: View {
                 case .home:
                     HomeView(
                         oaStore: oaStore,
+                        xgStore: xgStore,
                         onNavigatePath: { path in navigateByPath(path) },
                         onOpenLookup: { kind in
                             if kind == .teacher {
@@ -234,8 +347,12 @@ struct ContentView: View {
                     }
                 case .oa(let dest):
                     OAMacDetailContainer(destination: dest, store: oaStore)
+                case .oaWorkbench(let item):
+                    OAModuleDetailView(title: item.title, route: item.route, store: oaStore)
                 case .xg(let dest):
                     XGMacDetailContainer(destination: dest, store: xgStore)
+                case .xgApp(let title, let mod):
+                    XGModuleDetailView(title: title, module: mod, store: xgStore)
                 case .nativePage(let page):
                     NativePageView(
                         initialTitle: selectedItem?.name ?? "",
@@ -305,7 +422,7 @@ struct ContentView: View {
                 }
             }
         }
-        .searchable(text: $query, placement: .sidebar, prompt: "搜索全部功能")
+        .searchable(text: $query, placement: .sidebar, prompt: "模糊搜索全部功能（教务 / OA / 学工）")
         .sheet(isPresented: $showSettings) { SettingsView(fontScale: $fontScale) }
         .onChange(of: fontScale) { _, v in AppFont.scale = v }
         .onAppear { AppFont.scale = fontScale }
@@ -341,27 +458,27 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 侧栏分组头（一级标题：明显字号与清晰层级）
-    private func groupHeader(_ group: MenuGroup) -> some View {
-        let open = expanded.contains(group.name) || !query.trimmingCharacters(in: .whitespaces).isEmpty
+    // MARK: 侧栏分组头（一级标题：统一支持折叠，状态持久化并与移动端对齐）
+    private func sectionToggleHeader(title: String, icon: String, tint: Color, count: Int) -> some View {
+        let open = isExpanded(title)
         return Button {
-            if expanded.contains(group.name) { expanded.remove(group.name) } else { expanded.insert(group.name) }
+            toggleExpanded(title)
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: open ? "chevron.down" : "chevron.right")
                     .font(AppFont.f(10, .bold))
                     .foregroundStyle(.secondary)
                     .frame(width: 11)
-                Image(systemName: groupIcon(for: group.name))
+                Image(systemName: icon)
                     .font(AppFont.f(13.5, .medium))
-                    .foregroundStyle(groupTint(for: group.name))
+                    .foregroundStyle(tint)
                     .frame(width: 17)
-                Text(group.name)
+                Text(title)
                     .font(AppFont.f(13.5, .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer()
-                Text("\(group.items.count)")
+                Text("\(count)")
                     .font(AppFont.f(10.5, .medium))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
@@ -373,6 +490,15 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .listRowSeparator(.hidden)
+    }
+
+    private func groupHeader(_ group: MenuGroup) -> some View {
+        sectionToggleHeader(
+            title: group.name,
+            icon: groupIcon(for: group.name),
+            tint: groupTint(for: group.name),
+            count: group.items.count
+        )
     }
 
     private var header: some View {
@@ -413,7 +539,9 @@ struct ContentView: View {
 
         for g in store.groups {
             if let hit = g.items.first(where: { $0.path == stripped || $0.path.contains(stripped) || stripped.contains($0.path) }) {
-                expanded.insert(g.name)
+                var next = expanded
+                next.insert(g.name)
+                expandedRaw = MenuSectionFold.encode(next)
                 selection = .item(hit.id)
                 return
             }
@@ -433,8 +561,16 @@ struct ContentView: View {
             mode = .oa(dest)
             return
         }
+        if case .oaWorkbench(let item) = selection {
+            mode = .oaWorkbench(item)
+            return
+        }
         if case .xg(let dest) = selection {
             mode = .xg(dest)
+            return
+        }
+        if case .xgApp(let title, let mod) = selection {
+            mode = .xgApp(title: title, module: mod)
             return
         }
         if case .shortcut(let s) = selection {
