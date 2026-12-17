@@ -34,6 +34,7 @@ enum SidebarShortcut: String, CaseIterable, Hashable {
 enum SidebarSelection: Hashable {
     case shortcut(SidebarShortcut)
     case oa(OADestination)
+    case xg(XGDestination)
     case item(UUID)
 }
 
@@ -43,6 +44,7 @@ enum DetailMode {
     case loading          // 先转圈，探测完再决定原生还是网页（避免闪一下网页）
     case module(ModuleRoute, path: String)
     case oa(OADestination)
+    case xg(XGDestination)
     case nativePage(ParsedPage)
     case expired
 }
@@ -51,6 +53,7 @@ struct ContentView: View {
     @EnvironmentObject var auth: Auth
     @StateObject private var store = AppStore()
     @StateObject private var oaStore = OAStore()
+    @StateObject private var xgStore = XGStore()
 
     @State private var selection: SidebarSelection? = .shortcut(.home)
     @State private var query = ""
@@ -72,6 +75,7 @@ struct ContentView: View {
         switch selection {
         case .shortcut(let s): return s.rawValue
         case .oa(let d): return d.rawValue
+        case .xg(let d): return d.rawValue
         case .item: return selectedItem?.name ?? "工作台主页"
         case .none: return "工作台主页"
         }
@@ -141,6 +145,25 @@ struct ContentView: View {
                                 .font(AppFont.f(11.5, .semibold))
                                 .foregroundStyle(.secondary)
                         }
+
+                        Section {
+                            ForEach([XGDestination.home, .affairs, .processCenter, .holiday, .studentStats, .contacts]) { dest in
+                                Label {
+                                    Text(dest.rawValue)
+                                        .font(AppFont.f(13.5, .medium))
+                                } icon: {
+                                    Image(systemName: dest.icon)
+                                        .font(AppFont.f(13.5, .medium))
+                                        .foregroundStyle(dest.tint)
+                                }
+                                .padding(.vertical, 2)
+                                .tag(SidebarSelection.xg(dest))
+                            }
+                        } header: {
+                            Text("移动学工")
+                                .font(AppFont.f(11.5, .semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Section {
@@ -197,6 +220,9 @@ struct ContentView: View {
                         },
                         onOpenOA: { dest in
                             selection = .oa(dest)
+                        },
+                        onOpenXG: { dest in
+                            selection = .xg(dest)
                         }
                     )
                 case .loading:
@@ -208,6 +234,8 @@ struct ContentView: View {
                     }
                 case .oa(let dest):
                     OAMacDetailContainer(destination: dest, store: oaStore)
+                case .xg(let dest):
+                    XGMacDetailContainer(destination: dest, store: xgStore)
                 case .nativePage(let page):
                     NativePageView(
                         initialTitle: selectedItem?.name ?? "",
@@ -287,6 +315,7 @@ struct ContentView: View {
             notNative.removeAll()
             store.loadedMenu = false
             oaStore.reset()
+            xgStore.reset()
             selection = .shortcut(.home)
             mode = .home
             goTo = "/jsxsd/"
@@ -402,6 +431,10 @@ struct ContentView: View {
     private func refresh(force: Bool) {
         if case .oa(let dest) = selection {
             mode = .oa(dest)
+            return
+        }
+        if case .xg(let dest) = selection {
+            mode = .xg(dest)
             return
         }
         if case .shortcut(let s) = selection {

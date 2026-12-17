@@ -13,6 +13,7 @@ struct IOSTabRootView: View {
     @EnvironmentObject var auth: Auth
     @StateObject private var store = AppStore()
     @StateObject private var oaStore = OAStore()
+    @StateObject private var xgStore = XGStore()
 
     @State private var tab: IOSTab = .home
     @State private var requestedLookupKind: LookupKind = .teacher
@@ -22,6 +23,7 @@ struct IOSTabRootView: View {
         TabView(selection: $tab) {
             IOSHomeView(
                 oaStore: oaStore,
+                xgStore: xgStore,
                 onSelectTab: { target in tab = target },
                 onOpenLookup: { kind in
                     requestedLookupKind = kind
@@ -53,7 +55,7 @@ struct IOSTabRootView: View {
                 }
                 .tag(IOSTab.lookup)
 
-            IOSModulesHubView(store: store, oaStore: oaStore, deepLinkPath: $requestedModulePath)
+            IOSModulesHubView(store: store, oaStore: oaStore, xgStore: xgStore, deepLinkPath: $requestedModulePath)
                 .tabItem {
                     Label("教务", systemImage: "square.grid.2x2.fill")
                 }
@@ -74,6 +76,7 @@ struct IOSTabRootView: View {
         .onChange(of: auth.activeUsername) { _, _ in
             store.loadedMenu = false
             oaStore.reset()
+            xgStore.reset()
             Task { await store.loadMenuNatively() }
         }
     }

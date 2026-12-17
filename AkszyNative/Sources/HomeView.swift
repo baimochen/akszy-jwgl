@@ -7,6 +7,7 @@ struct HomeView: View {
     var onNavigatePath: (String) -> Void
     var onOpenLookup: (LookupView.Kind) -> Void
     var onOpenOA: (OADestination) -> Void = { _ in }
+    var onOpenXG: (XGDestination) -> Void = { _ in }
 
     @State private var realName = ""
     @State private var table = KBTable()
@@ -371,6 +372,9 @@ struct HomeView: View {
                 }
                 quickBtn("单位通讯录", icon: "person.2.fill", tint: .teal) {
                     onOpenOA(.contacts)
+                }
+                quickBtn("移动学工", icon: "graduationcap.fill", tint: .indigo) {
+                    onOpenXG(.home)
                 }
             }
         }

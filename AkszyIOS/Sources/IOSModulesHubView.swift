@@ -4,12 +4,14 @@ import SwiftUI
 struct IOSModulesHubView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var oaStore: OAStore
+    @ObservedObject var xgStore: XGStore
     @Binding var deepLinkPath: String?
 
     enum Destination: Hashable {
         case dedicated(title: String, route: ModuleRoute, path: String)
         case web(title: String, path: String)
         case oa(OADestination)
+        case xg(XGDestination)
     }
 
     @State private var navPath: [Destination] = []
@@ -63,6 +65,21 @@ struct IOSModulesHubView: View {
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(.blue)
                             }
+
+                            Section {
+                                ForEach(XGDestination.allCases) { dest in
+                                    Button {
+                                        navPath.append(.xg(dest))
+                                    } label: {
+                                        hubSpecialRow(title: dest.rawValue, icon: dest.icon, tint: dest.tint, badge: "学工")
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            } header: {
+                                Label("移动学工（联奕）", systemImage: "graduationcap.fill")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.indigo)
+                            }
                         }
                         ForEach(filteredGroups) { group in
                             Section {
@@ -108,6 +125,8 @@ struct IOSModulesHubView: View {
                     IOSWebContainerView(store: store, title: title, path: path)
                 case .oa(let dest):
                     oaDestinationView(dest)
+                case .xg(let dest):
+                    xgDestinationView(dest)
                 }
             }
             .sheet(item: $nativePageSheet) { payload in
@@ -170,31 +189,54 @@ struct IOSModulesHubView: View {
     }
 
     private func oaRow(_ dest: OADestination) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: dest.icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(dest.tint)
-                .frame(width: 30, height: 30)
-                .background(dest.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        hubSpecialRow(title: dest.rawValue, icon: dest.icon, tint: dest.tint, badge: "OA")
+    }
 
-            Text(dest.rawValue)
+    private func hubSpecialRow(title: String, icon: String, tint: Color, badge: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text(title)
                 .font(.body)
                 .foregroundStyle(.primary)
 
             Spacer()
 
-            Text("OA")
+            Text(badge)
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(dest.tint)
+                .foregroundStyle(tint)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(dest.tint.opacity(0.12), in: Capsule())
+                .background(tint.opacity(0.12), in: Capsule())
 
             Image(systemName: "chevron.right")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func xgDestinationView(_ dest: XGDestination) -> some View {
+        switch dest {
+        case .home:
+            IOSXGHubView(store: xgStore, initialSegment: .home)
+        case .affairs:
+            IOSXGHubView(store: xgStore, initialSegment: .affairs)
+        case .processCenter:
+            XGModuleDetailView(title: "事务中心", module: .processCenter(initialTab: 0), store: xgStore)
+        case .holiday:
+            XGModuleDetailView(title: "请假管理", module: .holidayManage, store: xgStore)
+        case .studentStats:
+            XGModuleDetailView(title: "学生信息统计", module: .studentStats, store: xgStore)
+        case .contacts:
+            XGContactsView(store: xgStore)
+                .navigationTitle("学院通讯录")
+        }
     }
 
     @ViewBuilder

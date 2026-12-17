@@ -8,29 +8,38 @@ struct OAWorkbenchView: View {
     @ObservedObject var store: OAStore
     var onSelectItem: (OAWorkbenchItem) -> Void
 
-    private let columns = [
-        GridItem(.adaptive(minimum: 84, maximum: 120), spacing: 12)
-    ]
+    private var columns: [GridItem] {
+        #if os(iOS)
+        return Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+        #else
+        return [GridItem(.adaptive(minimum: 84, maximum: 120), spacing: 12)]
+        #endif
+    }
 
     var body: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 16) {
                 if let err = store.statusError {
-                    HStack(spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(err)
-                            .font(AppFont.f(12))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("重试") { Task { await store.loadOverview(force: true) } }
-                            .buttonStyle(.bordered)
-                        if err.contains("重新登录") {
-                            Button("重新登录") { auth.logout() }
-                                .buttonStyle(.borderedProminent)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(err)
+                                .font(AppFont.f(12))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        HStack(spacing: 10) {
+                            Button("重试") { Task { await store.loadOverview(force: true) } }
+                                .buttonStyle(.bordered)
+                            if err.contains("重新登录") {
+                                Button("重新登录") { auth.logout() }
+                                    .buttonStyle(.borderedProminent)
+                            }
                         }
                     }
                     .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 12))
                 }
 
@@ -57,7 +66,9 @@ struct OAWorkbenchView: View {
                 }
             }
             .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .scrollBounceBehavior(.basedOnSize)
         .refreshable {
             await store.loadOverview(force: true)
         }

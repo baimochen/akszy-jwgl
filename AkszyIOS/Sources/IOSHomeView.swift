@@ -4,11 +4,13 @@ import SwiftUI
 struct IOSHomeView: View {
     @EnvironmentObject var auth: Auth
     @ObservedObject var oaStore: OAStore
+    @ObservedObject var xgStore: XGStore
     var onSelectTab: (IOSTab) -> Void
     var onOpenLookup: (LookupKind) -> Void
     var onOpenPath: (String) -> Void
 
     @State private var pushedOA: IOSOAHubView.Segment?
+    @State private var pushedXG: IOSXGHubView.Segment?
 
     @State private var userName = ""
     @State private var termName = ""
@@ -95,6 +97,9 @@ struct IOSHomeView: View {
             .navigationDestination(item: $pushedOA) { seg in
                 IOSOAHubView(store: oaStore, initialSegment: seg)
             }
+            .navigationDestination(item: $pushedXG) { seg in
+                IOSXGHubView(store: xgStore, initialSegment: seg)
+            }
         }
     }
 
@@ -151,6 +156,9 @@ struct IOSHomeView: View {
                     }
                     quickChip("单位通讯录", icon: "person.2.fill", tint: .teal) {
                         pushedOA = .contacts
+                    }
+                    quickChip("移动学工", icon: "graduationcap.fill", tint: .purple) {
+                        pushedXG = .home
                     }
                     quickChip("查教师", icon: "person.text.rectangle", tint: .indigo) {
                         onOpenLookup(.teacher)
