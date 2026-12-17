@@ -33,6 +33,7 @@ enum SidebarShortcut: String, CaseIterable, Hashable {
 
 enum SidebarSelection: Hashable {
     case shortcut(SidebarShortcut)
+    case oa(OADestination)
     case item(UUID)
 }
 
@@ -41,6 +42,7 @@ enum DetailMode {
     case web
     case loading          // 先转圈，探测完再决定原生还是网页（避免闪一下网页）
     case module(ModuleRoute, path: String)
+    case oa(OADestination)
     case nativePage(ParsedPage)
     case expired
 }
@@ -48,6 +50,7 @@ enum DetailMode {
 struct ContentView: View {
     @EnvironmentObject var auth: Auth
     @StateObject private var store = AppStore()
+    @StateObject private var oaStore = OAStore()
 
     @State private var selection: SidebarSelection? = .shortcut(.home)
     @State private var query = ""
@@ -68,6 +71,7 @@ struct ContentView: View {
         if showWeb { return store.currentTitle }
         switch selection {
         case .shortcut(let s): return s.rawValue
+        case .oa(let d): return d.rawValue
         case .item: return selectedItem?.name ?? "工作台主页"
         case .none: return "工作台主页"
         }
@@ -118,6 +122,25 @@ struct ContentView: View {
                                 .font(AppFont.f(11.5, .semibold))
                                 .foregroundStyle(.secondary)
                         }
+
+                        Section {
+                            ForEach([OADestination.workbench, .todo, .contacts, .messages]) { dest in
+                                Label {
+                                    Text(dest.rawValue)
+                                        .font(AppFont.f(13.5, .medium))
+                                } icon: {
+                                    Image(systemName: dest.icon)
+                                        .font(AppFont.f(13.5, .medium))
+                                        .foregroundStyle(dest.tint)
+                                }
+                                .padding(.vertical, 2)
+                                .tag(SidebarSelection.oa(dest))
+                            }
+                        } header: {
+                            Text("办公 OA")
+                                .font(AppFont.f(11.5, .semibold))
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Section {
@@ -163,6 +186,7 @@ struct ContentView: View {
                 switch mode {
                 case .home:
                     HomeView(
+                        oaStore: oaStore,
                         onNavigatePath: { path in navigateByPath(path) },
                         onOpenLookup: { kind in
                             if kind == .teacher {
@@ -170,6 +194,9 @@ struct ContentView: View {
                             } else {
                                 navigateByPath("/kbcx/kbxx_xzb")
                             }
+                        },
+                        onOpenOA: { dest in
+                            selection = .oa(dest)
                         }
                     )
                 case .loading:
@@ -179,6 +206,8 @@ struct ContentView: View {
                     ModuleDomainDestination(route: route, sourcePath: srcPath) { path in
                         openInWeb(path)
                     }
+                case .oa(let dest):
+                    OAMacDetailContainer(destination: dest, store: oaStore)
                 case .nativePage(let page):
                     NativePageView(
                         initialTitle: selectedItem?.name ?? "",
@@ -257,6 +286,7 @@ struct ContentView: View {
             cache.removeAll()
             notNative.removeAll()
             store.loadedMenu = false
+            oaStore.reset()
             selection = .shortcut(.home)
             mode = .home
             goTo = "/jsxsd/"
@@ -370,6 +400,10 @@ struct ContentView: View {
     }
 
     private func refresh(force: Bool) {
+        if case .oa(let dest) = selection {
+            mode = .oa(dest)
+            return
+        }
         if case .shortcut(let s) = selection {
             switch s {
             case .home: mode = .home

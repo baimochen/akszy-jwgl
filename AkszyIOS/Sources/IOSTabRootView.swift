@@ -8,10 +8,11 @@ enum IOSTab: Hashable {
     case settings
 }
 
-/// iOS 主框架：底部原生浮层液态玻璃 TabView（自动适配 iOS 26 滚动收起）
+/// iOS 主框架：底部原生浮层液态玻璃 TabView（整合教务与泛微办公 OA）
 struct IOSTabRootView: View {
     @EnvironmentObject var auth: Auth
     @StateObject private var store = AppStore()
+    @StateObject private var oaStore = OAStore()
 
     @State private var tab: IOSTab = .home
     @State private var requestedLookupKind: LookupKind = .teacher
@@ -20,6 +21,7 @@ struct IOSTabRootView: View {
     var body: some View {
         TabView(selection: $tab) {
             IOSHomeView(
+                oaStore: oaStore,
                 onSelectTab: { target in tab = target },
                 onOpenLookup: { kind in
                     requestedLookupKind = kind
@@ -51,7 +53,7 @@ struct IOSTabRootView: View {
                 }
                 .tag(IOSTab.lookup)
 
-            IOSModulesHubView(store: store, deepLinkPath: $requestedModulePath)
+            IOSModulesHubView(store: store, oaStore: oaStore, deepLinkPath: $requestedModulePath)
                 .tabItem {
                     Label("教务", systemImage: "square.grid.2x2.fill")
                 }
@@ -71,6 +73,7 @@ struct IOSTabRootView: View {
         }
         .onChange(of: auth.activeUsername) { _, _ in
             store.loadedMenu = false
+            oaStore.reset()
             Task { await store.loadMenuNatively() }
         }
     }

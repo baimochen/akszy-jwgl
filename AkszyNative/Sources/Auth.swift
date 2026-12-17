@@ -172,6 +172,7 @@ final class Auth: ObservableObject {
     private func setActiveUsername(_ name: String) {
         activeUsername = name
         UserDefaults.standard.set(name, forKey: "active_username")
+        OANet.reloadForActiveAccount()
     }
 
     /// 把服务器返回的东西整理成人能看的一行
@@ -196,6 +197,7 @@ final class Auth: ObservableObject {
         CookieFile.removeActive()
         if !keepCachedAccountCookies && !activeUsername.isEmpty {
             CookieFile.removeAccount(activeUsername)
+            OACookieFile.clear(for: activeUsername)
         }
         client = AkszyCASClient()          // 丢掉旧会话，否则复用旧 cookie 会一直失败
         captcha = nil

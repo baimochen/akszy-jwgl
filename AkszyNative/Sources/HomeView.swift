@@ -3,8 +3,10 @@ import SwiftUI
 /// 登录后第一屏：教师教务工作台主页（自适应窗口缩放）
 struct HomeView: View {
     @EnvironmentObject var auth: Auth
+    @ObservedObject var oaStore: OAStore
     var onNavigatePath: (String) -> Void
     var onOpenLookup: (LookupView.Kind) -> Void
+    var onOpenOA: (OADestination) -> Void = { _ in }
 
     @State private var realName = ""
     @State private var table = KBTable()
@@ -364,6 +366,12 @@ struct HomeView: View {
                 quickBtn("个人信息", icon: "person.crop.circle", tint: .gray) {
                     onNavigatePath("/grsz/grsz_xggrxx.do")
                 }
+                quickBtn("办公工作台", icon: "briefcase.fill", tint: .blue) {
+                    onOpenOA(.workbench)
+                }
+                quickBtn("单位通讯录", icon: "person.2.fill", tint: .teal) {
+                    onOpenOA(.contacts)
+                }
             }
         }
         .padding(14)
@@ -391,34 +399,105 @@ struct HomeView: View {
     }
 
     private var recentNoticesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let todoCount = oaStore.flowCounts["1"] ?? 0
+        let activeMsgGroups = oaStore.msgGroups.filter { $0.count > 0 }
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(noticeTitle).font(AppFont.f(14, .bold))
+                Text("最近公告与 OA 消息").font(AppFont.f(14, .bold))
                 Spacer()
-                Button("全部 ›") {
+                Button("OA 消息 ›") {
+                    onOpenOA(.messages)
+                }
+                .adaptiveLinkButton()
+                .font(AppFont.f(11))
+                Button("教务公告 ›") {
                     onNavigatePath("/ggly/ysgg_query")
                 }
                 .adaptiveLinkButton()
                 .font(AppFont.f(11))
             }
 
-            if notices.isEmpty {
-                Text("暂无最新公告或消息通知")
-                    .font(AppFont.f(11))
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 10)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(notices.prefix(4).enumerated()), id: \.offset) { _, row in
+            VStack(alignment: .leading, spacing: 6) {
+                // OA 待办与未读消息入口
+                Button {
+                    onOpenOA(todoCount > 0 ? .todo : .messages)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: todoCount > 0 ? "doc.badge.clock.fill" : "bell.badge.fill")
+                            .font(AppFont.f(12))
+                            .foregroundStyle(todoCount > 0 ? .orange : .blue)
+                        Text(todoCount > 0
+                             ? "OA 待办事宜（\(todoCount) 项）"
+                             : (oaStore.msgCount > 0 ? "OA 未读消息（\(oaStore.msgCount) 条）" : "OA 暂无待办与未读消息"))
+                            .font(AppFont.f(11.5, .medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("办公 OA")
+                            .font(AppFont.f(10, .semibold))
+                            .foregroundStyle(.blue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.12), in: Capsule())
+                    }
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                ForEach(oaStore.recentTodoItems.prefix(2)) { row in
+                    Button {
+                        onOpenOA(.todo)
+                    } label: {
+                        homeNoticeRow(
+                            badge: "OA待办",
+                            tint: .orange,
+                            title: row.firstValue(for: ["requestname", "requestnamenew", "workflowname"]),
+                            sub: [row.firstValue(for: ["creater", "creatername", "creator"]),
+                                  row.firstValue(for: ["createdate"])].filter { !$0.isEmpty }.joined(separator: " · ")
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(activeMsgGroups.prefix(2)) { grp in
+                    Button {
+                        onOpenOA(.messages)
+                    } label: {
+                        homeNoticeRow(badge: "OA消息", tint: .pink, title: "\(grp.title)（\(grp.count) 条未读）", sub: "")
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(oaStore.recentNewsItems.prefix(2)) { news in
+                    Button {
+                        onOpenOA(.workbench)
+                    } label: {
+                        homeNoticeRow(
+                            badge: "OA新闻",
+                            tint: .purple,
+                            title: news.firstValue(for: ["subject", "docsubject", "title", "name"]),
+                            sub: news.firstValue(for: ["doclastmoddate", "createdate"])
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if notices.isEmpty && oaStore.recentTodoItems.isEmpty && oaStore.recentNewsItems.isEmpty && activeMsgGroups.isEmpty {
+                    Text("暂无最新教务公告或 OA 新闻")
+                        .font(AppFont.f(11))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                } else {
+                    ForEach(Array(notices.prefix(3).enumerated()), id: \.offset) { _, row in
                         let title = row[safe: 1] ?? row.first ?? ""
                         let sub = row[safe: 2] ?? ""
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(title).font(AppFont.f(11, .medium)).lineLimit(2)
-                            if !sub.isEmpty {
-                                Text(sub).font(AppFont.f(10)).foregroundStyle(.tertiary).lineLimit(1)
-                            }
+                        Button {
+                            onNavigatePath("/ggly/ysgg_query")
+                        } label: {
+                            homeNoticeRow(badge: noticeTitle, tint: .teal, title: title, sub: sub)
                         }
-                        .padding(.vertical, 3)
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -430,6 +509,30 @@ struct HomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08)))
     }
 
+    private func homeNoticeRow(badge: String, tint: Color, title: String, sub: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(badge)
+                .font(AppFont.f(9.5, .semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(tint.opacity(0.12), in: Capsule())
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(AppFont.f(11, .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                if !sub.isEmpty {
+                    Text(sub).font(AppFont.f(10)).foregroundStyle(.tertiary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+
     // MARK: 并发只读拉取
 
     private func loadDashboard() async {
@@ -438,6 +541,7 @@ struct HomeView: View {
         defer { loading = false }
 
         do {
+            async let oaTask: Void = oaStore.loadOverview()
             async let kbReq = Net.get("/jsxsd/jskb/jskb_list.do")
             async let wkReq = Net.get("/jsxsd/jxzl/jxzl_query")
             async let pfReq = Net.get("/jsxsd/grsz/grsz_xggrxx.do")
@@ -445,6 +549,7 @@ struct HomeView: View {
             async let xxReq = Net.get("/jsxsd/ggly/xxtz_query")
 
             let kbHTML = try await kbReq
+            _ = await oaTask
             table = TimetableParse.parse(kbHTML)
 
             if let whtml = try? await wkReq {

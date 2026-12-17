@@ -1,0 +1,395 @@
+import CommonCrypto
+import Foundation
+import WebKit
+
+// MARK: - Portal OAuth AES-256-CBC（对齐 portal.akszy.com）
+
+enum OAPortalAES {
+    private static let keyBytes: [UInt8] = Array("1234567890ABCDEF1234567890ABCDEf".utf8)
+    private static let ivBytes: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    static func encryptHex(_ plaintext: String) -> String? {
+        let data = Array(plaintext.utf8)
+        var outLen = 0
+        var outBuf = [UInt8](repeating: 0, count: data.count + kCCBlockSizeAES128)
+        let status = CCCrypt(
+            CCOperation(kCCEncrypt),
+            CCAlgorithm(kCCAlgorithmAES),
+            CCOptions(kCCOptionPKCS7Padding),
+            keyBytes,
+            keyBytes.count,
+            ivBytes,
+            data,
+            data.count,
+            &outBuf,
+            outBuf.count,
+            &outLen
+        )
+        guard status == kCCSuccess else { return nil }
+        return outBuf.prefix(outLen).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// MARK: - 多域名 OA Cookie 存储（复用教务 CAS 的 TGC 单点换票）
+
+struct OACookieRecord: Codable, Hashable {
+    let name: String
+    let value: String
+    let domain: String
+    let path: String
+}
+
+final class OACookieJar {
+    private(set) var records: [OACookieRecord] = []
+
+    init(_ initial: [OACookieRecord] = []) {
+        self.records = initial
+    }
+
+    func value(named name: String, domainHint: String? = nil) -> String? {
+        if let domainHint,
+           let hit = records.first(where: { $0.name == name && domainMatches($0.domain, host: domainHint) }) {
+            return hit.value
+        }
+        return records.first(where: { $0.name == name })?.value
+    }
+
+    func set(_ record: OACookieRecord) {
+        records.removeAll { $0.name == record.name && $0.domain == record.domain && $0.path == record.path }
+        records.append(record)
+    }
+
+    func reset(_ newRecords: [OACookieRecord]) {
+        records = newRecords
+    }
+
+    func header(for url: URL) -> String? {
+        guard let host = url.host?.lowercased() else { return nil }
+        var pairs: [String] = []
+        var seen = Set<String>()
+
+        for r in records where domainMatches(r.domain, host: host) && !r.value.isEmpty {
+            if seen.insert(r.name).inserted {
+                pairs.append("\(r.name)=\(r.value)")
+            }
+        }
+        // 访问 CAS 时，复用教务主登录态持久化的 TGC
+        if host.contains("sso.akszy.com"), !seen.contains("TGC"),
+           let tgc = CookieFile.load()["TGC"], !tgc.isEmpty {
+            pairs.append("TGC=\(tgc)")
+        }
+        return pairs.isEmpty ? nil : pairs.joined(separator: "; ")
+    }
+
+    func absorb(_ response: HTTPURLResponse) {
+        let host = response.url?.host?.lowercased() ?? ""
+        for (key, value) in response.allHeaderFields {
+            guard let k = key as? String, k.lowercased() == "set-cookie",
+                  let raw = value as? String else { continue }
+            let chunks = raw.replacingOccurrences(of: ", (?=[A-Za-z0-9_.-]+=)", with: "\n", options: .regularExpression)
+                .components(separatedBy: "\n")
+            for chunk in chunks {
+                let parts = chunk.components(separatedBy: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+                guard let first = parts.first, let eq = first.firstIndex(of: "=") else { continue }
+                let name = String(first[..<eq]).trimmingCharacters(in: .whitespaces)
+                let val = String(first[first.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { continue }
+                var domain = host
+                var path = "/"
+                for attr in parts.dropFirst() {
+                    let lower = attr.lowercased()
+                    if lower.hasPrefix("domain=") {
+                        domain = String(attr.dropFirst(7)).trimmingCharacters(in: .whitespaces).lowercased()
+                    } else if lower.hasPrefix("path=") {
+                        path = String(attr.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                    }
+                }
+                if val.isEmpty || val == "deleted" {
+                    records.removeAll { $0.name == name && $0.domain == domain }
+                } else {
+                    set(OACookieRecord(name: name, value: val, domain: domain, path: path))
+                }
+            }
+        }
+    }
+
+    private func domainMatches(_ cookieDomain: String, host: String) -> Bool {
+        let cd = cookieDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let h = host.lowercased()
+        if cd.isEmpty { return true }
+        return h == cd || h.hasSuffix("." + cd)
+    }
+}
+
+enum OACookieFile {
+    private static func fileURL(for username: String? = nil) -> URL {
+        let raw = username ?? UserDefaults.standard.string(forKey: "active_username") ?? ""
+        let safe = raw.replacingOccurrences(of: "[^a-zA-Z0-9_.-]", with: "_", options: .regularExpression)
+        let filename = safe.isEmpty ? "oa_cookies.json" : "oa_cookies_\(safe).json"
+        return CookieFile.supportDirectory.appendingPathComponent(filename)
+    }
+
+    static func load(for username: String? = nil) -> [OACookieRecord] {
+        let url = fileURL(for: username)
+        guard let data = FileManager.default.contents(atPath: url.path),
+              let list = try? JSONDecoder().decode([OACookieRecord].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    static func save(_ records: [OACookieRecord], for username: String? = nil) {
+        let fm = FileManager.default
+        let dir = CookieFile.supportDirectory
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        }
+        let url = fileURL(for: username)
+        if let data = try? JSONEncoder().encode(records) {
+            try? data.write(to: url)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    static func clear(for username: String? = nil) {
+        try? FileManager.default.removeItem(at: fileURL(for: username))
+    }
+}
+
+enum OANetError: LocalizedError {
+    case badResponse(String)
+    case casSessionNeeded
+
+    var errorDescription: String? {
+        switch self {
+        case .badResponse(let s): return "OA 服务响应异常：\(s)"
+        case .casSessionNeeded: return "需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号"
+        }
+    }
+}
+
+/// 泛微 OA 网络层：自动复用教务已登录的 CAS TGC 静默换票进入 Portal 与 OA
+enum OANet {
+    static let authEntry = URL(string: "http://auth.akszy.com/?type=default")!
+    static let portalBase = URL(string: "https://portal.akszy.com")!
+    static let oaBase = URL(string: "http://oa.akszy.com")!
+    private static let portalBasicAuth = "Basic cGMtc2VydmljZS1wb3J0YWwtdWk6MTIzNDU2"
+
+    static let jar = OACookieJar(OACookieFile.load())
+
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 20
+        cfg.httpAdditionalHeaders = [
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        ]
+        return URLSession(configuration: cfg)
+    }()
+
+    static func reloadForActiveAccount() {
+        jar.reset(OACookieFile.load())
+    }
+
+    static func clearForActiveAccount() {
+        OACookieFile.clear()
+        jar.reset([])
+    }
+
+    static func rawRequest(_ url: URL, method: String = "GET",
+                           form: [String: String]? = nil,
+                           multipart: [String: String]? = nil,
+                           headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if let cookieHeader = jar.header(for: url) {
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        if url.host == "portal.akszy.com",
+           headers["Authorization"] == nil,
+           let token = jar.value(named: "Authorization", domainHint: "portal.akszy.com") ?? jar.value(named: "Authorization") {
+            req.setValue(token, forHTTPHeaderField: "Authorization")
+        }
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if let multipart {
+            let boundary = "----AkszyJWBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+            var body = Data()
+            for (k, v) in multipart {
+                body.append(Data("--\(boundary)\r\n".utf8))
+                body.append(Data("Content-Disposition: form-data; name=\"\(k)\"\r\n\r\n".utf8))
+                body.append(Data("\(v)\r\n".utf8))
+            }
+            body.append(Data("--\(boundary)--\r\n".utf8))
+            req.httpBody = body
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        } else if let form {
+            var comps = URLComponents()
+            comps.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
+            req.httpBody = comps.percentEncodedQuery?.data(using: .utf8)
+            req.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, resp) = try await session.data(for: req, delegate: RedirectBlocker())
+        guard let http = resp as? HTTPURLResponse else {
+            throw OANetError.badResponse("非 HTTP 响应")
+        }
+        jar.absorb(http)
+        return (data, http)
+    }
+
+    static func follow(_ url: URL, method: String = "GET",
+                       form: [String: String]? = nil,
+                       headers: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+        var current = try await rawRequest(url, method: method, form: form, headers: headers)
+        var hops = 0
+        while (300..<400).contains(current.1.statusCode),
+              let loc = current.1.value(forHTTPHeaderField: "Location"),
+              let next = URL(string: loc, relativeTo: current.1.url ?? url)?.absoluteURL,
+              hops < 12 {
+            current = try await rawRequest(next)
+            hops += 1
+        }
+        return current
+    }
+
+    /// 复用教务 CAS 的 TGC 静默换取 Portal Token 与 OA 会话
+    static func bootstrapFromCAS(forceRefreshPortal: Bool = false) async throws {
+        if forceRefreshPortal || jar.value(named: "Authorization") == nil {
+            let (data, resp) = try await follow(authEntry)
+            let body = String(decoding: data, as: UTF8.self)
+            if let finalURL = resp.url, finalURL.host == "portal.akszy.com" {
+                try await exchangePortalToken(from: finalURL)
+            } else if resp.url?.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login") {
+                throw OANetError.casSessionNeeded
+            }
+        }
+        guard jar.value(named: "Authorization") != nil else {
+            throw OANetError.casSessionNeeded
+        }
+        let tokenURL = URL(string: "\(portalBase.absoluteString)/api/portal/fanwei/getTokenPC?type=1")!
+        let (tokData, tokResp) = try await follow(tokenURL)
+        if tokResp.statusCode == 401 && !forceRefreshPortal {
+            try await bootstrapFromCAS(forceRefreshPortal: true)
+            return
+        }
+        guard tokResp.statusCode == 200,
+              let tokObj = try? JSONSerialization.jsonObject(with: tokData) as? [String: Any],
+              let ssoURLStr = tokObj["data"] as? String,
+              let ssoURL = URL(string: ssoURLStr) else {
+            if !forceRefreshPortal {
+                try await bootstrapFromCAS(forceRefreshPortal: true)
+                return
+            }
+            throw OANetError.casSessionNeeded
+        }
+        _ = try await follow(ssoURL)
+        OACookieFile.save(jar.records)
+        await syncCookiesToWebStore()
+    }
+
+    private static func exchangePortalToken(from authCallbackURL: URL) async throws {
+        guard let comps = URLComponents(url: authCallbackURL, resolvingAgainstBaseURL: false),
+              let items = comps.queryItems,
+              let uname = items.first(where: { $0.name == "username" })?.value,
+              let rawToken = items.first(where: { $0.name == "password" })?.value,
+              let encPwd = OAPortalAES.encryptHex(rawToken) else {
+            if jar.value(named: "Authorization") != nil { return }
+            throw OANetError.casSessionNeeded
+        }
+        let tokenEndpoint = portalBase.appendingPathComponent("api/auth/oauth/token")
+        let (data, resp) = try await rawRequest(
+            tokenEndpoint,
+            method: "POST",
+            multipart: [
+                "username": uname,
+                "password": encPwd,
+                "have_cas_login": "1",
+                "is_encrypt": "1",
+                "grant_type": "password",
+            ],
+            headers: ["Authorization": portalBasicAuth]
+        )
+        guard resp.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let accessToken = obj["access_token"] as? String, !accessToken.isEmpty else {
+            throw OANetError.badResponse("Portal OAuth 换票失败 (HTTP \(resp.statusCode))")
+        }
+        jar.set(OACookieRecord(name: "Authorization", value: "Bearer \(accessToken)", domain: "portal.akszy.com", path: "/"))
+        OACookieFile.save(jar.records)
+    }
+
+    static func syncCookiesToWebStore() async {
+        let store = await MainActor.run { WKWebsiteDataStore.default().httpCookieStore }
+        for rec in jar.records {
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .name: rec.name,
+                .value: rec.value,
+                .domain: rec.domain,
+                .path: rec.path.isEmpty ? "/" : rec.path,
+            ]
+            if rec.domain.contains("sso.") || rec.domain.contains("portal.") {
+                props[.secure] = true
+            }
+            if let cookie = HTTPCookie(properties: props) {
+                await store.setCookie(cookie)
+            }
+        }
+    }
+
+    static func getOAJSON(_ path: String) async throws -> [String: Any] {
+        try await requestOAJSON(path, method: "GET", form: nil)
+    }
+
+    static func postOAJSON(_ path: String, form: [String: String] = [:]) async throws -> [String: Any] {
+        try await requestOAJSON(path, method: "POST", form: form)
+    }
+
+    static func getPortalJSON(_ path: String) async throws -> [String: Any] {
+        if jar.value(named: "Authorization") == nil {
+            try await bootstrapFromCAS()
+        }
+        let url = URL(string: path, relativeTo: portalBase)!
+        let (data, resp) = try await follow(url)
+        if resp.statusCode == 401 {
+            try await bootstrapFromCAS(forceRefreshPortal: true)
+            let (retryData, retryResp) = try await follow(url)
+            guard retryResp.statusCode == 200,
+                  let obj = try? JSONSerialization.jsonObject(with: retryData) as? [String: Any] else {
+                throw OANetError.casSessionNeeded
+            }
+            return obj
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw OANetError.badResponse("Portal 返回非 JSON")
+        }
+        return obj
+    }
+
+    private static func requestOAJSON(_ path: String, method: String, form: [String: String]?, retried: Bool = false) async throws -> [String: Any] {
+        if jar.value(named: "ecology_JSessionid") == nil && !retried {
+            try await bootstrapFromCAS()
+        }
+        let url = URL(string: path, relativeTo: oaBase)!
+        let (data, _) = try await follow(url, method: method, form: form)
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            if !retried {
+                try await bootstrapFromCAS(forceRefreshPortal: true)
+                return try await requestOAJSON(path, method: method, form: form, retried: true)
+            }
+            throw OANetError.badResponse("OA 接口 \(path) 返回非 JSON")
+        }
+        let errCode = obj["errorCode"] as? String ?? ""
+        let msg = obj["msg"] as? String ?? ""
+        if errCode == "002" || msg.contains("超时") {
+            if !retried {
+                try await bootstrapFromCAS(forceRefreshPortal: true)
+                return try await requestOAJSON(path, method: method, form: form, retried: true)
+            }
+            throw OANetError.casSessionNeeded
+        }
+        return obj
+    }
+}

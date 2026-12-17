@@ -3,9 +3,12 @@ import SwiftUI
 /// iOS 工作台（Apple HIG 卡片布局 + iOS 26 液态玻璃快捷芯片）
 struct IOSHomeView: View {
     @EnvironmentObject var auth: Auth
+    @ObservedObject var oaStore: OAStore
     var onSelectTab: (IOSTab) -> Void
     var onOpenLookup: (LookupKind) -> Void
     var onOpenPath: (String) -> Void
+
+    @State private var pushedOA: IOSOAHubView.Segment?
 
     @State private var userName = ""
     @State private var termName = ""
@@ -89,6 +92,9 @@ struct IOSHomeView: View {
             .task(id: auth.sessionEpoch) {
                 await load()
             }
+            .navigationDestination(item: $pushedOA) { seg in
+                IOSOAHubView(store: oaStore, initialSegment: seg)
+            }
         }
     }
 
@@ -139,6 +145,12 @@ struct IOSHomeView: View {
                 HStack(spacing: 10) {
                     quickChip("我的课表", icon: "calendar", tint: .blue) {
                         onSelectTab(.timetable)
+                    }
+                    quickChip("办公 OA", icon: "briefcase.fill", tint: .indigo) {
+                        pushedOA = .workbench
+                    }
+                    quickChip("单位通讯录", icon: "person.2.fill", tint: .teal) {
+                        pushedOA = .contacts
                     }
                     quickChip("查教师", icon: "person.text.rectangle", tint: .indigo) {
                         onOpenLookup(.teacher)
@@ -337,61 +349,134 @@ struct IOSHomeView: View {
         .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: - 公告通知
+    // MARK: - 公告与 OA 消息
     private var noticesCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let todoCount = oaStore.flowCounts["1"] ?? 0
+        let activeMsgGroups = oaStore.msgGroups.filter { $0.count > 0 }
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(noticeTitle).font(.headline)
+                Text("公告与 OA 消息").font(.headline)
                 Spacer()
-                Button("查看更多") {
+                Button("OA 消息") {
+                    pushedOA = .messages
+                }
+                .font(.caption.weight(.medium))
+                Button("教务公告") {
                     onOpenPath("/jsxsd/ggly/ysgg_query")
                 }
                 .font(.caption.weight(.medium))
             }
 
-            if notices.isEmpty {
-                Text("暂无最新公告")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(notices.enumerated()), id: \.element.id) { idx, item in
-                        Button {
-                            onOpenPath(item.path)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "megaphone.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.accentColor)
-                                Text(item.title)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
-                                if !item.date.isEmpty {
-                                    Text(item.date)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.vertical, 10)
-                        }
-                        .buttonStyle(.plain)
-
-                        if idx < notices.count - 1 {
-                            Divider()
-                        }
+            VStack(spacing: 0) {
+                Button {
+                    pushedOA = todoCount > 0 ? .workbench : .messages
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: todoCount > 0 ? "doc.badge.clock.fill" : "bell.badge.fill")
+                            .font(.caption)
+                            .foregroundStyle(todoCount > 0 ? .orange : .blue)
+                        Text(todoCount > 0
+                             ? "OA 待办事宜（\(todoCount) 项）"
+                             : (oaStore.msgCount > 0 ? "OA 未读消息（\(oaStore.msgCount) 条）" : "OA 暂无待办与未读消息"))
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
                     }
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.plain)
+
+                ForEach(oaStore.recentTodoItems.prefix(2)) { row in
+                    Divider()
+                    Button {
+                        pushedOA = .workbench
+                    } label: {
+                        iosNoticeRow(
+                            icon: "doc.badge.clock.fill",
+                            tint: .orange,
+                            title: row.firstValue(for: ["requestname", "requestnamenew", "workflowname"]),
+                            date: row.firstValue(for: ["createdate"])
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(activeMsgGroups.prefix(2)) { grp in
+                    Divider()
+                    Button {
+                        pushedOA = .messages
+                    } label: {
+                        iosNoticeRow(
+                            icon: "envelope.badge.fill",
+                            tint: .pink,
+                            title: "\(grp.title)（\(grp.count) 条未读）",
+                            date: ""
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(oaStore.recentNewsItems.prefix(2)) { news in
+                    Divider()
+                    Button {
+                        pushedOA = .workbench
+                    } label: {
+                        iosNoticeRow(
+                            icon: "newspaper.fill",
+                            tint: .purple,
+                            title: news.firstValue(for: ["subject", "docsubject", "title", "name"]),
+                            date: news.firstValue(for: ["doclastmoddate", "createdate"])
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ForEach(notices) { item in
+                    Divider()
+                    Button {
+                        onOpenPath(item.path)
+                    } label: {
+                        iosNoticeRow(
+                            icon: "megaphone.fill",
+                            tint: .accentColor,
+                            title: item.title,
+                            date: item.date
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func iosNoticeRow(icon: String, tint: Color, title: String, date: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.caption)
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer()
+            if !date.isEmpty {
+                Text(date)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 10)
     }
 
     private func weekdayLabel(_ day: Int) -> String {
@@ -404,6 +489,7 @@ struct IOSHomeView: View {
         loading = true
         error = nil
         do {
+            async let oaTask: Void = oaStore.loadOverview()
             async let kbReq = Net.get("/jsxsd/jskb/jskb_list.do")
             async let zlReq = Net.get("/jsxsd/jxzl/jxzl_query")
             async let profileReq = Net.get("/jsxsd/grsz/grsz_xggrxx.do")
@@ -411,6 +497,7 @@ struct IOSHomeView: View {
             async let xxReq = Net.get("/jsxsd/ggly/xxtz_query")
 
             let kbHTML = try await kbReq
+            _ = await oaTask
             courses = TimetableParse.parse(kbHTML).courses
 
             if let zlHTML = try? await zlReq {

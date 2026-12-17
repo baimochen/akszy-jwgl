@@ -3,11 +3,13 @@ import SwiftUI
 /// iOS 教务全部功能大厅（8 大分组原生 insetGrouped List + 搜索 + 59 项专属路由 Push 下钻 + 网页兜底）
 struct IOSModulesHubView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject var oaStore: OAStore
     @Binding var deepLinkPath: String?
 
     enum Destination: Hashable {
         case dedicated(title: String, route: ModuleRoute, path: String)
         case web(title: String, path: String)
+        case oa(OADestination)
     }
 
     @State private var navPath: [Destination] = []
@@ -46,6 +48,22 @@ struct IOSModulesHubView: View {
                     }
                 } else {
                     List {
+                        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Section {
+                                ForEach(OADestination.allCases) { dest in
+                                    Button {
+                                        navPath.append(.oa(dest))
+                                    } label: {
+                                        oaRow(dest)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            } header: {
+                                Label("办公 OA（泛微）", systemImage: "briefcase.fill")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                            }
+                        }
                         ForEach(filteredGroups) { group in
                             Section {
                                 ForEach(group.items) { item in
@@ -88,6 +106,8 @@ struct IOSModulesHubView: View {
                     .navigationBarTitleDisplayMode(.inline)
                 case .web(let title, let path):
                     IOSWebContainerView(store: store, title: title, path: path)
+                case .oa(let dest):
+                    oaDestinationView(dest)
                 }
             }
             .sheet(item: $nativePageSheet) { payload in
@@ -147,6 +167,56 @@ struct IOSModulesHubView: View {
                 .foregroundStyle(.tertiary)
         }
         .contentShape(Rectangle())
+    }
+
+    private func oaRow(_ dest: OADestination) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: dest.icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(dest.tint)
+                .frame(width: 30, height: 30)
+                .background(dest.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text(dest.rawValue)
+                .font(.body)
+                .foregroundStyle(.primary)
+
+            Spacer()
+
+            Text("OA")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(dest.tint)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(dest.tint.opacity(0.12), in: Capsule())
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func oaDestinationView(_ dest: OADestination) -> some View {
+        switch dest {
+        case .workbench:
+            IOSOAHubView(store: oaStore, initialSegment: .workbench)
+        case .todo:
+            OAModuleDetailView(title: "待办事宜", route: .workflow(.doing), store: oaStore)
+        case .contacts:
+            OAContactsView(store: oaStore)
+                .navigationTitle("单位通讯录")
+        case .myDepartment:
+            OAMyDepartmentView(store: oaStore)
+        case .orgTree:
+            OAOrgTreeView(store: oaStore)
+        case .messages:
+            OAMessagesView(store: oaStore) {
+                navPath.append(.oa(.todo))
+            }
+            .navigationTitle("OA 消息")
+        }
     }
 
     private func openItem(title: String, path: String) {
