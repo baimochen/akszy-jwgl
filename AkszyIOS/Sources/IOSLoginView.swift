@@ -1,11 +1,9 @@
 import SwiftUI
 
-/// iOS 原生登录界面（遵循 iOS HIG + iOS 26 液态玻璃）：
-/// - 系统标准输入体验（关闭首字母自动大写与拼写纠错、支持钥匙串/密码自动填充、键盘工具栏上一项/下一项）
-/// - 支持 Face ID / 设备密码一键回填历史账号
-/// - 轻触验证码原地展开 2× 清晰视图，旁置液态玻璃刷新按钮
+/// iOS 原生登录界面（严格按确认的极光流体 Liquid Glass 单屏居中方案实现）
 struct IOSLoginView: View {
     @EnvironmentObject var auth: Auth
+    @Environment(\.colorScheme) private var scheme
     @FocusState private var focus: Field?
     @State private var showPassword = false
     @State private var enlargeCaptcha = false
@@ -15,23 +13,22 @@ struct IOSLoginView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    brandHeader
-                    historyAccountPill
-                    credentialsCard
-                    actionStack
-                    webFallbackSection
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 18) {
+                        heroSection
+                        loginCard
+                    }
+                    .frame(maxWidth: 420)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 20)
+                    .frame(minHeight: geo.size.height)
                 }
-                .frame(maxWidth: 460)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 32)
+                .scrollIndicators(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollIndicators(.hidden)
-            .scrollDismissesKeyboard(.interactively)
-            .background { LoginBackdrop() }
+            .background { IOSAuroraBackdrop() }
             .toolbar(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -74,80 +71,36 @@ struct IOSLoginView: View {
         }
     }
 
-    // MARK: - 顶部品牌区
+    // MARK: - 顶部三层液态玻璃校徽与标题
 
-    private var brandHeader: some View {
+    private var heroSection: some View {
         VStack(spacing: 10) {
-            ZStack {
-                Image(systemName: "graduationcap.fill")
-                    .font(.system(size: 32, weight: .semibold))
-                    .foregroundStyle(.tint)
-                    .frame(width: 70, height: 70)
-                    .liquidGlassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), tint: .accentColor)
+            IOSSchoolCrestIcon(size: 82)
+
+            VStack(spacing: 4) {
+                Text("阿克苏教务")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+
+                Text("统一身份认证 · sso.akszy.com")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
             }
-
-            Text("阿克苏教务")
-                .font(.system(size: 28, weight: .bold, design: .rounded))
-
-            Text("统一身份认证 · sso.akszy.com")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 10)
     }
 
-    // MARK: - Face ID 历史账号快捷入口
+    // MARK: - 主悬浮 Liquid Glass 登录卡片
 
-    @ViewBuilder
-    private var historyAccountPill: some View {
-        if !Credentials.usernames.isEmpty {
-            Menu {
-                ForEach(Credentials.usernames, id: \.self) { name in
-                    Button {
-                        Task { await pickSavedAccount(name) }
-                    } label: {
-                        Label(name, systemImage: "faceid")
-                    }
-                }
-                Divider()
-                Menu("清除已保存账号") {
-                    ForEach(Credentials.usernames, id: \.self) { name in
-                        Button(name, role: .destructive) {
-                            Credentials.forget(username: name)
-                            auth.refreshTick += 1
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: Biometrics.available() ? "faceid" : "key.fill")
-                        .foregroundStyle(.tint)
-                    Text("使用已保存账号快速登录")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .liquidGlassPill(interactive: true)
-            }
-            .id(auth.refreshTick)
-        }
-    }
-
-    // MARK: - iOS 原生分组输入卡片
-
-    private var credentialsCard: some View {
-        VStack(spacing: 0) {
-            // 工号/学号
-            HStack(spacing: 12) {
+    private var loginCard: some View {
+        VStack(spacing: 11) {
+            // 工号 / 学号胶囊输入
+            glassCapsuleRow {
                 Image(systemName: "person.fill")
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
-                    .frame(width: 22)
+                    .frame(width: 20)
+
                 TextField("工号 / 学号", text: $auth.username)
                     .textContentType(.username)
                     .keyboardType(.asciiCapable)
@@ -156,6 +109,7 @@ struct IOSLoginView: View {
                     .submitLabel(.next)
                     .focused($focus, equals: .user)
                     .onSubmit { focus = .pass }
+
                 if !auth.username.isEmpty {
                     Button {
                         auth.username = ""
@@ -165,21 +119,19 @@ struct IOSLoginView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
 
-            Divider().padding(.leading, 50)
-
-            // 密码
-            HStack(spacing: 12) {
+            // 密码胶囊输入
+            glassCapsuleRow {
                 Image(systemName: "lock.fill")
+                    .font(.system(size: 15))
                     .foregroundStyle(.secondary)
-                    .frame(width: 22)
+                    .frame(width: 20)
+
                 Group {
                     if showPassword {
-                        TextField("密码", text: $auth.password)
+                        TextField("统一认证密码", text: $auth.password)
                     } else {
-                        SecureField("密码", text: $auth.password)
+                        SecureField("统一认证密码", text: $auth.password)
                     }
                 }
                 .textContentType(.password)
@@ -193,122 +145,133 @@ struct IOSLoginView: View {
                     showPassword.toggle()
                 } label: {
                     Image(systemName: showPassword ? "eye.slash.fill" : "eye.fill")
+                        .font(.system(size: 15))
                         .foregroundStyle(.secondary)
+                        .padding(4)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
 
-            Divider().padding(.leading, 50)
+            // 验证码胶囊输入 + 内嵌验证码 + 刷新
+            glassCapsuleRow {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
 
-            // 验证码
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.shield.fill")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22)
-                    TextField("验证码", text: $auth.code)
-                        .keyboardType(.asciiCapable)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.go)
-                        .focused($focus, equals: .code)
-                        .onSubmit { Task { await auth.login() } }
-                        .frame(minWidth: 0, maxWidth: .infinity)
+                TextField("验证码", text: $auth.code)
+                    .keyboardType(.asciiCapable)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .focused($focus, equals: .code)
+                    .onSubmit { Task { await auth.login() } }
+                    .frame(minWidth: 0, maxWidth: .infinity)
 
-                    if let img = auth.captcha {
-                        Image(platformImage: img)
-                            .interpolation(.high)
-                            .resizable()
-                            .frame(width: 84, height: 32)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(Color.primary.opacity(0.12), lineWidth: 0.6)
-                            )
-                            .onTapGesture {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                    enlargeCaptcha.toggle()
-                                }
-                            }
-                    } else {
-                        ProgressView()
-                            .frame(width: 84, height: 32)
-                    }
-
-                    Button {
-                        Task { await auth.refreshCaptcha() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.subheadline.weight(.medium))
-                            .padding(7)
-                    }
-                    .liquidGlassButton()
-                    .accessibilityLabel("刷新验证码")
-                }
-
-                if enlargeCaptcha, let img = auth.captcha {
+                if let img = auth.captcha {
                     Image(platformImage: img)
                         .interpolation(.high)
                         .resizable()
-                        .aspectRatio(118.0 / 40.0, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(width: 82, height: 30)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.12), lineWidth: 0.6))
                         .onTapGesture {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                enlargeCaptcha = false
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                enlargeCaptcha.toggle()
                             }
                         }
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                } else {
+                    ProgressView()
+                        .frame(width: 82, height: 30)
                 }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
 
-            Divider().padding(.leading, 50)
-
-            // 记住账号密码开关
-            Toggle(isOn: $auth.remember) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("记住账号与密码")
-                        .font(.subheadline)
-                    Text("密码加密存入钥匙串，再次使用需通过面容 ID / 锁屏密码验证")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Task { await auth.refreshCaptcha() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 30, height: 30)
+                        .liquidGlassPill(interactive: true)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("刷新验证码")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.92),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 0.6)
-        )
-    }
 
-    // MARK: - 登录按钮与诊断信息
+            if enlargeCaptcha, let img = auth.captcha {
+                Image(platformImage: img)
+                    .interpolation(.high)
+                    .resizable()
+                    .aspectRatio(118.0 / 40.0, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Color.white.opacity(0.6), lineWidth: 0.8)
+                    )
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                            enlargeCaptcha = false
+                        }
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
 
-    private var actionStack: some View {
-        VStack(spacing: 12) {
+            // 记住账号与密码勾选行
+            Button {
+                auth.remember.toggle()
+            } label: {
+                HStack(spacing: 9) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(auth.remember ? Color.accentColor : Color.white.opacity(scheme == .dark ? 0.16 : 0.55))
+                            .frame(width: 18, height: 18)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(auth.remember ? Color.accentColor : Color.white.opacity(0.68), lineWidth: 1.2)
+                            )
+                        if auth.remember {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+
+                    (
+                        Text("记住账号与密码 ")
+                            .foregroundColor(.secondary)
+                        + Text("（加密存入钥匙串）")
+                            .foregroundColor(.primary)
+                            .fontWeight(.semibold)
+                    )
+                    .font(.caption)
+                    .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            // 状态/错误/诊断提示（仅存在时显示）
             if !auth.message.isEmpty {
                 Label {
                     Text(auth.message)
                         .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: auth.message.contains("成功") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                 }
                 .foregroundStyle(auth.message.contains("成功") ? .green : .red)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background((auth.message.contains("成功") ? Color.green : Color.red).opacity(0.10),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(11)
+                .background((auth.message.contains("成功") ? Color.green : Color.red).opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
 
             if !auth.diagnostic.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text("认证返回详情").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
@@ -318,13 +281,15 @@ struct IOSLoginView: View {
                     Text(auth.diagnostic)
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(12)
+                .padding(11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(Color.primary.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
 
+            // 蓝色高光胶囊主登录按钮
             Button {
                 focus = nil
                 Task { await auth.login() }
@@ -332,32 +297,109 @@ struct IOSLoginView: View {
                 HStack(spacing: 8) {
                     if auth.busy { ProgressView().tint(.white) }
                     Text(auth.busy ? "正在登录…" : "登 录")
-                        .font(.headline)
+                        .font(.system(size: 15, weight: .semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .frame(height: 48)
                 }
+                .contentShape(Capsule())
             }
             .liquidGlassProminentButton()
-            .controlSize(.large)
+            .buttonBorderShape(.capsule)
             .disabled(auth.busy || auth.captcha == nil)
-        }
-    }
 
-    private var webFallbackSection: some View {
-        VStack(spacing: 8) {
+            // 分隔线
+            HStack(spacing: 10) {
+                Rectangle().fill(Color.primary.opacity(0.14)).frame(height: 0.6)
+                Text("或快捷登录")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Rectangle().fill(Color.primary.opacity(0.14)).frame(height: 0.6)
+            }
+            .padding(.vertical, 2)
+
+            // 面容 ID 填充已保存账号（有历史账号时展示）
+            if !Credentials.usernames.isEmpty {
+                Menu {
+                    ForEach(Credentials.usernames, id: \.self) { name in
+                        Button {
+                            Task { await pickSavedAccount(name) }
+                        } label: {
+                            Label(name, systemImage: Biometrics.available() ? "faceid" : "key.fill")
+                        }
+                    }
+                    Divider()
+                    Menu("清除已保存账号") {
+                        ForEach(Credentials.usernames, id: \.self) { name in
+                            Button(name, role: .destructive) {
+                                Credentials.forget(username: name)
+                                auth.refreshTick += 1
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: Biometrics.available() ? "faceid" : "key.fill")
+                        Text(Biometrics.available() ? "使用面容 ID 填充已保存账号" : "使用已保存账号快速填充")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .liquidGlassPill(interactive: true)
+                }
+                .id(auth.refreshTick)
+            }
+
+            // 内置网页登录（去掉括号和多余解释）
             Button {
                 webLogin = true
             } label: {
-                Label("使用内置网页登录（验证码更清晰）", systemImage: "globe")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                HStack(spacing: 8) {
+                    Image(systemName: "globe")
+                    Text("使用内置网页登录")
+                        .lineLimit(1)
+                }
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .liquidGlassPill(interactive: true)
             }
-            .liquidGlassButton()
-            .controlSize(.large)
+            .buttonStyle(.plain)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 18)
+        .liquidGlassCard(cornerRadius: 30, interactive: false)
+        .overlay(
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(scheme == .dark ? 0.28 : 0.72), .white.opacity(0.12)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.9
+                )
+        )
+        .shadow(color: .black.opacity(scheme == .dark ? 0.36 : 0.14), radius: 22, x: 0, y: 12)
+    }
+
+    private func glassCapsuleRow<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            content()
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+        .background(
+            Capsule()
+                .fill(Color.white.opacity(scheme == .dark ? 0.10 : 0.28))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(scheme == .dark ? 0.24 : 0.68), lineWidth: 0.9)
+        )
     }
 
     private func moveFocus(_ delta: Int) {

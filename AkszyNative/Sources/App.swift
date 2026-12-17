@@ -41,6 +41,7 @@ private struct AppRootView: View {
         Group {
             switch auth.phase {
             case .booting:
+                #if os(macOS)
                 VStack(spacing: 12) {
                     ProgressView()
                         .controlSize(.large)
@@ -52,6 +53,19 @@ private struct AppRootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { LoginBackdrop() }
                 .desktopMinFrame(width: 860, height: 620)
+                #else
+                VStack(spacing: 14) {
+                    IOSSchoolCrestIcon(size: 74)
+                    ProgressView()
+                        .controlSize(.regular)
+                    Text("正在检查会话 Cookie…")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { IOSAuroraBackdrop() }
+                #endif
             case .login:
                 #if os(macOS)
                 LoginView().environmentObject(auth)
