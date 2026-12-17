@@ -408,7 +408,7 @@ struct IOSHomeView: View {
                 Divider()
 
                 Button {
-                    pushedXG = xgTodoCount > 0 ? .processCenter : .home
+                    pushedXG = .home
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: xgTodoCount > 0 ? "doc.badge.clock.fill" : "graduationcap.fill")
