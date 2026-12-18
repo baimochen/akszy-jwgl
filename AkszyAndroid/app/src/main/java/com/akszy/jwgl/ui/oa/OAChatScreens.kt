@@ -31,19 +31,58 @@ import com.akszy.jwgl.data.OAContactPerson
 import com.akszy.jwgl.network.OAChatConversation
 import com.akszy.jwgl.network.OAChatUiState
 import com.akszy.jwgl.viewmodel.MainViewModel
+import com.akszy.jwgl.viewmodel.OAUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OAChatTabScreen(
     chat: OAChatUiState,
+    oaState: OAUiState,
     vm: MainViewModel,
+    initialSegment: Int = 0,
+    onSegmentConsumed: () -> Unit = {},
     onOpenConversation: (OAChatConversation) -> Unit
 ) {
+    var segment by remember { mutableIntStateOf(initialSegment) }
+    var contactSubMode by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var showPeerPicker by remember { mutableStateOf(false) }
 
+    LaunchedEffect(initialSegment) {
+        if (initialSegment != 0) {
+            segment = initialSegment
+            contactSubMode = 0
+            onSegmentConsumed()
+        }
+    }
+
     LaunchedEffect(Unit) {
         vm.ensureIMConnected()
+        vm.loadOAOverview()
+    }
+
+    if (segment == 1 && contactSubMode == 1) {
+        OAMyDepartmentScreen(
+            oaState = oaState,
+            vm = vm,
+            onOpenChat = { conv ->
+                contactSubMode = 0
+                segment = 0
+                onOpenConversation(conv)
+            }
+        ) { contactSubMode = 0 }
+        return
+    }
+    if (segment == 1 && contactSubMode == 2) {
+        OAOrgTreeScreen(
+            vm = vm,
+            onOpenChat = { conv ->
+                contactSubMode = 0
+                segment = 0
+                onOpenConversation(conv)
+            }
+        ) { contactSubMode = 0 }
+        return
     }
 
     val filtered = remember(search, chat.conversations) {
@@ -57,7 +96,7 @@ fun OAChatTabScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("OA 消息", fontWeight = FontWeight.Bold)
+                        Text(if (segment == 0) "OA 消息" else "通讯录", fontWeight = FontWeight.Bold)
                         Surface(
                             shape = CircleShape,
                             color = if (chat.isConnected) Color(0xFF16A34A)
@@ -68,10 +107,15 @@ fun OAChatTabScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showPeerPicker = true }) {
-                        Icon(Icons.Rounded.Edit, contentDescription = "发起聊天")
+                    if (segment == 0) {
+                        IconButton(onClick = { showPeerPicker = true }) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "发起聊天")
+                        }
                     }
-                    IconButton(onClick = { vm.refreshIMConversations() }) {
+                    IconButton(onClick = {
+                        if (segment == 0) vm.refreshIMConversations()
+                        else vm.loadOAOverview(force = true)
+                    }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
                     }
                 }
@@ -79,6 +123,34 @@ fun OAChatTabScreen(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            TabRow(selectedTabIndex = segment) {
+                Tab(
+                    selected = segment == 0,
+                    onClick = { segment = 0 },
+                    text = {
+                        val unread = chat.totalUnreadCount
+                        Text(if (unread > 0) "消息 ($unread)" else "消息")
+                    }
+                )
+                Tab(
+                    selected = segment == 1,
+                    onClick = { segment = 1 },
+                    text = { Text("通讯录") }
+                )
+            }
+
+            if (segment == 1) {
+                OAContactsTab(
+                    vm = vm,
+                    onOpenMyDept = { contactSubMode = 1 },
+                    onOpenOrgTree = { contactSubMode = 2 },
+                    onStartChat = { person ->
+                        segment = 0
+                        onOpenConversation(vm.openOrCreateIMConversation(person))
+                    }
+                )
+                return@Column
+            }
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },

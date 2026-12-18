@@ -148,9 +148,26 @@ struct OAWorkbenchView: View {
     }
 }
 
+private struct OAStartDirectChatKey: EnvironmentKey {
+    static let defaultValue: ((OAChatConversation) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var oaStartDirectChat: ((OAChatConversation) -> Void)? {
+        get { self[OAStartDirectChatKey.self] }
+        set { self[OAStartDirectChatKey.self] = newValue }
+    }
+}
+
 // MARK: - OA 即时消息工作区（与待办/消息通知完全分离）
 
 struct OAChatWorkspaceView: View {
+    private enum MobileSegment: String, CaseIterable, Identifiable {
+        case chat = "消息"
+        case contacts = "通讯录"
+        var id: String { rawValue }
+    }
+
     @ObservedObject var store: OAStore
     @ObservedObject var chat: OAChatStore
 
@@ -158,6 +175,7 @@ struct OAChatWorkspaceView: View {
     @State private var selectedConvId: String?
     @State private var showPeerPicker = false
     @State private var pushedConv: OAChatConversation?
+    @State private var mobileSegment: MobileSegment = .chat
 
     init(store: OAStore) {
         self.store = store
@@ -188,10 +206,57 @@ struct OAChatWorkspaceView: View {
                 macChatWorkspace
             }
             #else
-            iosConversationList
+            Group {
+                if mobileSegment == .chat {
+                    iosConversationList
+                } else {
+                    OAContactsView(store: store)
+                        .environment(\.oaStartDirectChat) { conv in
+                            mobileSegment = .chat
+                            pushedConv = conv
+                        }
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        Task { await chat.ensureConnectedAndRefresh() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(chat.isConnected ? Color.green : (chat.isConnecting ? Color.orange : Color.red))
+                                .frame(width: 7, height: 7)
+                            Text(chat.isConnected ? "在线" : (chat.isConnecting ? "连接中" : "重连"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                ToolbarItem(placement: .principal) {
+                    Picker("OA 消息切换", selection: $mobileSegment) {
+                        ForEach(MobileSegment.allCases) { seg in
+                            Text(seg.rawValue).tag(seg)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 172)
+                }
+                if mobileSegment == .chat {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { showPeerPicker = true } label: {
+                            Image(systemName: "square.and.pencil")
+                        }
+                    }
+                }
+            }
+            .navigationDestination(item: $pushedConv) { conv in
+                OAChatThreadPane(store: store, chat: chat, conversation: conv)
+            }
             #endif
         }
-        .navigationTitle("即时消息")
+        .navigationTitle(mobileSegment == .chat ? "OA 消息" : "通讯录")
         .task {
             await chat.ensureConnectedAndRefresh()
             if selectedConvId == nil {
@@ -208,7 +273,12 @@ struct OAChatWorkspaceView: View {
                 let conv = chat.openOrCreateConversation(with: person)
                 selectedConvId = conv.id
                 showPeerPicker = false
+                #if os(iOS)
+                mobileSegment = .chat
+                pushedConv = conv
+                #else
                 Task { await chat.loadHistory(for: conv) }
+                #endif
             }
         }
     }
@@ -408,16 +478,6 @@ struct OAChatWorkspaceView: View {
         .searchable(text: $searchText, prompt: "搜索同事 / 消息")
         .refreshable {
             await chat.ensureConnectedAndRefresh()
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { showPeerPicker = true } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-            }
-        }
-        .navigationDestination(item: $pushedConv) { conv in
-            OAChatThreadPane(store: store, chat: chat, conversation: conv)
         }
     }
 }
@@ -1368,6 +1428,7 @@ struct OAContactDetailSheet: View {
     @ObservedObject var store: OAStore
     var onClose: () -> Void
 
+    @Environment(\.oaStartDirectChat) private var oaStartDirectChat
     @State private var avatarImg: PlatformImage?
     @State private var copiedHint = ""
     @State private var directChatConv: OAChatConversation?
@@ -1414,7 +1475,13 @@ struct OAContactDetailSheet: View {
                     // 快捷操作按钮栏（Apple Contacts 风格 + OA 私信）
                     HStack(spacing: 10) {
                         actionPill(title: "OA 私信", icon: "bubble.left.and.bubble.right.fill", tint: .blue) {
-                            directChatConv = store.chat.openOrCreateConversation(with: person)
+                            let conv = store.chat.openOrCreateConversation(with: person)
+                            if let oaStartDirectChat {
+                                onClose()
+                                oaStartDirectChat(conv)
+                            } else {
+                                directChatConv = conv
+                            }
                         }
                         if !person.mobile.isEmpty {
                             actionPill(title: "拨号", icon: "phone.fill", tint: .green) {

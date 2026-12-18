@@ -42,13 +42,7 @@ fun OAHubScreen(
     onBack: () -> Unit
 ) {
     var selectedTab by remember(initialDest) {
-        mutableIntStateOf(
-            when (initialDest) {
-                OADestination.CONTACTS, OADestination.MY_DEPARTMENT, OADestination.ORG_TREE -> 1
-                OADestination.MESSAGES -> 2
-                else -> 0
-            }
-        )
+        mutableIntStateOf(if (initialDest == OADestination.MESSAGES) 1 else 0)
     }
     var detailEntry by remember(initialDest) {
         mutableStateOf(
@@ -110,8 +104,7 @@ fun OAHubScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("工作台") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("通讯录") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("待办通知") })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("待办通知") })
             }
 
             if (oaState.error != null) {
@@ -184,12 +177,6 @@ fun OAHubScreen(
                         }
                     }
                 }
-                1 -> OAContactsTab(
-                    vm = vm,
-                    onOpenMyDept = { contactSubMode = 1 },
-                    onOpenOrgTree = { contactSubMode = 2 },
-                    onStartChat = { person -> onOpenChat(vm.openOrCreateIMConversation(person)) }
-                )
                 else -> OAMessagesTab(oaState) {
                     detailEntry = OAWorkbenchCatalog.allItems.first()
                 }
@@ -297,7 +284,7 @@ fun OAModuleDetailScreen(
 }
 
 @Composable
-private fun OAContactsTab(
+internal fun OAContactsTab(
     vm: MainViewModel,
     onOpenMyDept: () -> Unit,
     onOpenOrgTree: () -> Unit,
@@ -371,7 +358,7 @@ private fun OAContactsTab(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OAMyDepartmentScreen(
+internal fun OAMyDepartmentScreen(
     oaState: OAUiState,
     vm: MainViewModel,
     onOpenChat: (OAChatConversation) -> Unit = {},
@@ -422,7 +409,7 @@ private fun OAMyDepartmentScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OAOrgTreeScreen(
+internal fun OAOrgTreeScreen(
     vm: MainViewModel,
     onOpenChat: (OAChatConversation) -> Unit = {},
     onBack: () -> Unit

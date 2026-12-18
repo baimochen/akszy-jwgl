@@ -16,6 +16,7 @@ private struct LookupSheetPayload: Identifiable {
 /// iOS 主框架：底部原生浮层液态玻璃 TabView（工作台 · OA 消息 · 课表 · 教务 · 我的）
 struct IOSTabRootView: View {
     @EnvironmentObject var auth: Auth
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = AppStore()
     @StateObject private var oaStore = OAStore()
     @StateObject private var xgStore = XGStore()
@@ -91,6 +92,11 @@ struct IOSTabRootView: View {
             Task {
                 await store.loadMenuNatively()
                 await oaStore.loadOverview()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await oaStore.chat.handleAppBecameActive() }
             }
         }
         .sheet(item: $lookupSheet) { item in

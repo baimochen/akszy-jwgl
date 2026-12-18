@@ -134,6 +134,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun handleIMForegroundResume() {
+        viewModelScope.launch {
+            OAIMClient.handleForegroundResume(getApplication())
+        }
+    }
+
     fun refreshIMConversations() {
         viewModelScope.launch {
             OAIMClient.ensureConnectedAndRefresh(getApplication())

@@ -1,10 +1,9 @@
 import SwiftUI
 
-/// iOS 办公 OA 综合视图（分段切换工作台 / 通讯录 / 消息，全部采用 Apple HIG 与 SF Symbols）
+/// iOS 办公 OA 综合视图（分段切换工作台 / 消息，通讯录已移入 OA 消息页）
 struct IOSOAHubView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case workbench = "工作台"
-        case contacts = "通讯录"
         case messages = "消息"
         var id: String { rawValue }
     }
@@ -34,8 +33,6 @@ struct IOSOAHubView: View {
                 OAWorkbenchView(store: store) { item in
                     selectedItem = item
                 }
-            case .contacts:
-                OAContactsView(store: store)
             case .messages:
                 OAMessagesView(store: store) {
                     if let todo = OAWorkbenchItem.allItems.first(where: { $0.id == "doing" }) {

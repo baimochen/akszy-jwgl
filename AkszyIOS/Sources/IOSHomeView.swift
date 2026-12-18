@@ -183,8 +183,7 @@ struct IOSHomeView: View {
             onOpenPath(sc.target)
         case .oaDest:
             switch OADestination(rawValue: sc.target) ?? .workbench {
-            case .chat: onSelectTab(.oaChat)
-            case .contacts, .myDepartment, .orgTree: pushedOA = .contacts
+            case .chat, .contacts, .myDepartment, .orgTree: onSelectTab(.oaChat)
             case .messages: pushedOA = .messages
             default: pushedOA = .workbench
             }

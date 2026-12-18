@@ -133,12 +133,28 @@ struct OAEmpIMSession {
     let wsPort: String
     let wsEncrypt: Bool
 
+    static var clientResource: String {
+        #if os(macOS)
+        return "pc"
+        #else
+        return "mobile"
+        #endif
+    }
+
+    static var presenceDevice: String {
+        #if os(macOS)
+        return "pc"
+        #else
+        return "mobile"
+        #endif
+    }
+
     var xmppNode: String {
         "\(userId)|\(udid.lowercased())"
     }
 
     var fullJID: String {
-        "\(xmppNode)@\(msgDomain)/akszy-mac"
+        "\(xmppNode)@\(msgDomain)/\(Self.clientResource)"
     }
 
     var wsURL: URL? {
@@ -174,12 +190,30 @@ private final class OAXMLStanzaParser: NSObject, XMLParserDelegate {
     private var root: OAXMLNode?
 
     static func parse(_ xml: String) -> OAXMLNode? {
-        guard let data = xml.data(using: .utf8) else { return nil }
+        parseAll(xml).first
+    }
+
+    static func parseAll(_ xml: String) -> [OAXMLNode] {
+        let cleaned = stripControlChars(xml)
+        let wrapped = "<wrapper>\(cleaned)</wrapper>"
+        guard let data = wrapped.data(using: .utf8) else { return [] }
         let parser = XMLParser(data: data)
         let delegate = OAXMLStanzaParser()
         parser.delegate = delegate
-        guard parser.parse() else { return nil }
-        return delegate.root
+        guard parser.parse(), let root = delegate.root else { return [] }
+        return root.children
+    }
+
+    private static func stripControlChars(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.count)
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            if v == 0x09 || v == 0x0A || v == 0x0D || (v >= 0x20 && v != 0x7F && !(v >= 0x80 && v <= 0x9F)) {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String,
@@ -240,9 +274,17 @@ final class OAChatStore: ObservableObject {
     private var wsSession: URLSession?
     private var receiveTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var activeConnectTask: Task<Void, Error>?
     private var handshakeContinuation: CheckedContinuation<Void, Error>?
     private var pendingIQs: [String: CheckedContinuation<OAXMLNode, Error>] = [:]
+    private var pendingOutgoing: [String: (peerId: String, timeoutTask: Task<Void, Never>)] = [:]
     private var handshakeStage: HandshakeStage = .idle
+    private var reconnectAttempt = 0
+    private var isManualDisconnect = false
+    private var isConflictDisconnect = false
+    private var pendingHeartbeatId: String?
+    private var lastPongAt = Date()
 
     private enum HandshakeStage {
         case idle
@@ -268,6 +310,10 @@ final class OAChatStore: ObservableObject {
     }
 
     func disconnect() {
+        isManualDisconnect = true
+        isConflictDisconnect = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
         tearDownTransport()
         isConnecting = false
     }
@@ -277,6 +323,7 @@ final class OAChatStore: ObservableObject {
         heartbeatTask = nil
         receiveTask?.cancel()
         receiveTask = nil
+        pendingHeartbeatId = nil
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
         wsSession?.invalidateAndCancel()
@@ -292,10 +339,19 @@ final class OAChatStore: ObservableObject {
         for (_, cont) in iqs {
             cont.resume(throwing: OAIMError.disconnected)
         }
+        let outgoing = pendingOutgoing
+        pendingOutgoing.removeAll()
+        for (msgId, entry) in outgoing {
+            entry.timeoutTask.cancel()
+            markMessageSent(peerId: entry.peerId, msgId: msgId, error: "连接已断开，未确认送达")
+        }
     }
 
     func ensureConnectedAndRefresh() async {
-        if isConnecting { return }
+        isManualDisconnect = false
+        isConflictDisconnect = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
         do {
             try await connectIfNeeded()
             await refreshConversations()
@@ -304,20 +360,47 @@ final class OAChatStore: ObservableObject {
         }
     }
 
+    func handleAppBecameActive() async {
+        guard !isManualDisconnect, !isConflictDisconnect, empSession != nil || !conversations.isEmpty else { return }
+        if !isConnected || wsTask == nil {
+            await ensureConnectedAndRefresh()
+        } else {
+            let hbId = "hb_\(UUID().uuidString.prefix(8))"
+            pendingHeartbeatId = hbId
+            let ping = "<iq id='\(hbId)' xmlns='jabber:client' type='get'><ping xmlns='urn:xmpp:ping'/></iq>"
+            do {
+                try await wsTask?.send(.string(ping))
+            } catch {
+                handleTransportFailure(error)
+            }
+        }
+    }
+
     func connectIfNeeded() async throws {
         if isConnected, wsTask != nil { return }
-        isConnecting = true
-        errorMessage = nil
-        defer { isConnecting = false }
+        if let existing = activeConnectTask {
+            return try await existing.value
+        }
+        let task = Task<Void, Error> {
+            self.isConnecting = true
+            self.errorMessage = nil
+            defer { self.isConnecting = false }
 
-        let session = try await authenticateEMPAndGetIMToken()
-        self.empSession = session
-        self.currentUserId = session.userId
-        self.currentUserName = session.userName
+            let session = try await self.authenticateEMPAndGetIMToken()
+            self.empSession = session
+            self.currentUserId = session.userId
+            self.currentUserName = session.userName
 
-        try await openWebSocketAndAuthenticate(session: session)
-        isConnected = true
-        startHeartbeat()
+            try await self.openWebSocketAndAuthenticate(session: session)
+            self.isConnected = true
+            self.isConflictDisconnect = false
+            self.reconnectAttempt = 0
+            self.lastPongAt = Date()
+            self.startHeartbeat()
+        }
+        activeConnectTask = task
+        defer { activeConnectTask = nil }
+        try await task.value
     }
 
     func refreshConversations() async {
@@ -503,6 +586,8 @@ final class OAChatStore: ObservableObject {
         updateConversationPreview(peerId: conversation.id, title: conversation.title, content: trimmed, timeMs: nowMs, senderId: currentUserId, msgId: msgId, incrementUnread: false)
 
         do {
+            isManualDisconnect = false
+            isConflictDisconnect = false
             try await connectIfNeeded()
             guard let session = empSession, let wsTask else { throw OAIMError.disconnected }
 
@@ -529,11 +614,21 @@ final class OAChatStore: ObservableObject {
             let toJID = conversation.isGroup
                 ? "\(conversation.id)@group.\(session.msgDomain)"
                 : "\(conversation.id)|\(session.udid.lowercased())@\(session.msgDomain)"
-            let stanza = "<message id='\(msgId)' to='\(Self.escapeXMLAttr(toJID))' from='\(Self.escapeXMLAttr(session.fullJID))' type='chat'><body>\(Self.escapeXMLText(bodyStr))</body></message>"
+            let stanza = "<message id='\(msgId)' to='\(Self.escapeXMLAttr(toJID))' from='\(Self.escapeXMLAttr(session.fullJID))' type='chat' xmlns='jabber:client'><body>\(Self.escapeXMLText(bodyStr))</body></message>"
+
+            let timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if self.pendingOutgoing.removeValue(forKey: msgId) != nil {
+                    self.markMessageSent(peerId: conversation.id, msgId: msgId, error: "发送超时，未收到服务器回执")
+                    self.errorMessage = "消息未确认送达，请检查连接或重试"
+                }
+            }
+            pendingOutgoing[msgId] = (peerId: conversation.id, timeoutTask: timeoutTask)
 
             try await wsTask.send(.string(stanza))
-            markMessageSent(peerId: conversation.id, msgId: msgId, error: nil)
         } catch {
+            pendingOutgoing.removeValue(forKey: msgId)?.timeoutTask.cancel()
             markMessageSent(peerId: conversation.id, msgId: msgId, error: error.localizedDescription)
             errorMessage = "发送失败：\(error.localizedDescription)"
         }
@@ -642,7 +737,8 @@ final class OAChatStore: ObservableObject {
         guard let url = session.wsURL else { throw OAIMError.authFailed("无效 WebSocket 地址") }
 
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForRequest = 300
+        cfg.timeoutIntervalForResource = 0
         let urlSession = URLSession(configuration: cfg)
         self.wsSession = urlSession
 
@@ -696,14 +792,41 @@ final class OAChatStore: ObservableObject {
 
     private func startHeartbeat() {
         heartbeatTask?.cancel()
+        lastPongAt = Date()
+        pendingHeartbeatId = nil
         heartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 35_000_000_000)
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard !Task.isCancelled, let self, self.isConnected, let task = self.wsTask else { break }
+                if self.pendingHeartbeatId != nil && Date().timeIntervalSince(self.lastPongAt) > 25 {
+                    self.handleTransportFailure(OAIMError.disconnected)
+                    break
+                }
                 let hbId = "hb_\(UUID().uuidString.prefix(8))"
+                self.pendingHeartbeatId = hbId
                 let ping = "<iq id='\(hbId)' xmlns='jabber:client' type='get'><ping xmlns='urn:xmpp:ping'/></iq>"
-                try? await task.send(.string(ping))
+                do {
+                    try await task.send(.string(ping))
+                } catch {
+                    if !Task.isCancelled {
+                        self.handleTransportFailure(error)
+                    }
+                    break
+                }
             }
+        }
+    }
+
+    private func scheduleReconnect() {
+        guard !isManualDisconnect, !isConflictDisconnect else { return }
+        reconnectTask?.cancel()
+        reconnectAttempt += 1
+        let delaySec = min(20, max(2, 1 << min(reconnectAttempt, 4)))
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delaySec) * 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            guard !self.isManualDisconnect, !self.isConflictDisconnect, !self.isConnected else { return }
+            await self.ensureConnectedAndRefresh()
         }
     }
 
@@ -711,6 +834,8 @@ final class OAChatStore: ObservableObject {
         let wasReady = isConnected
         isConnected = false
         heartbeatTask?.cancel()
+        heartbeatTask = nil
+        pendingHeartbeatId = nil
         wsTask = nil
         if let hc = handshakeContinuation {
             handshakeContinuation = nil
@@ -721,75 +846,113 @@ final class OAChatStore: ObservableObject {
         for (_, cont) in iqs {
             cont.resume(throwing: OAIMError.disconnected)
         }
-        if wasReady {
-            errorMessage = "聊天连接已断开，点击刷新可重连"
+        let outgoing = pendingOutgoing
+        pendingOutgoing.removeAll()
+        for (msgId, entry) in outgoing {
+            entry.timeoutTask.cancel()
+            markMessageSent(peerId: entry.peerId, msgId: msgId, error: "连接断开，未确认送达")
         }
+        if isConflictDisconnect {
+            errorMessage = "当前账号已在其他同类型设备登录，点击重连可重新上线"
+            return
+        }
+        if wasReady {
+            errorMessage = "聊天连接已断开，正在自动重连…"
+        }
+        scheduleReconnect()
     }
 
     private func handleWebSocketFrame(_ xml: String, session: OAEmpIMSession, task: URLSessionWebSocketTask) async {
+        if xml.contains("<conflict") {
+            isConflictDisconnect = true
+            errorMessage = "当前账号已在其他同类型设备登录，点击重连可重新上线"
+        }
         if xml.contains("<close ") && xml.contains("xmpp-framing") {
             handleTransportFailure(OAIMError.disconnected)
             return
         }
-        guard let node = OAXMLStanzaParser.parse(xml) else { return }
+        let nodes = OAXMLStanzaParser.parseAll(xml)
+        guard !nodes.isEmpty else { return }
 
-        switch handshakeStage {
-        case .waitOpen1:
-            if node.name == "open" {
-                handshakeStage = .waitFeatures1
+        for node in nodes {
+            if node.name == "error" || node.name == "stream:error" {
+                if node.firstChild(named: "conflict") != nil {
+                    isConflictDisconnect = true
+                    errorMessage = "当前账号已在其他同类型设备登录，点击重连可重新上线"
+                    handleTransportFailure(OAIMError.disconnected)
+                    return
+                }
+                continue
             }
-            return
-        case .waitFeatures1:
-            handshakeStage = .waitChallenge
-            try? await task.send(.string("<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='CRAM-MD5'/>"))
-            return
-        case .waitChallenge:
-            if node.name == "challenge",
-               let chalData = Data(base64Encoded: node.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                let hex = Self.hmacMD5Hex(key: session.msgToken, data: chalData)
-                let respPlain = "\(session.xmppNode) \(hex)"
-                let respB64 = Data(respPlain.utf8).base64EncodedString()
-                handshakeStage = .waitAuthResult
-                try? await task.send(.string("<response xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>\(respB64)</response>"))
-            } else {
-                completeHandshake(throwing: OAIMError.authFailed("未收到 SASL 质询"))
-            }
-            return
-        case .waitAuthResult:
-            if node.name == "success" {
-                handshakeStage = .waitOpen2
-                try? await task.send(.string("<open to='\(Self.escapeXMLAttr(session.msgDomain))' xmlns='urn:ietf:params:xml:ns:xmpp-framing' version='1.0'/>"))
-            } else {
-                completeHandshake(throwing: OAIMError.authFailed("XMPP CRAM-MD5 凭证无效"))
-            }
-            return
-        case .waitOpen2:
-            if node.name == "open" { handshakeStage = .waitFeatures2 }
-            return
-        case .waitFeatures2:
-            handshakeStage = .waitBind
-            try? await task.send(.string("<iq type='set' id='bind_1' xmlns='jabber:client'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>akszy-mac</resource></bind></iq>"))
-            return
-        case .waitBind:
-            handshakeStage = .waitSession
-            try? await task.send(.string("<iq type='set' id='sess_1' xmlns='jabber:client'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>"))
-            return
-        case .waitSession:
-            handshakeStage = .ready
-            try? await task.send(.string("<presence xmlns='jabber:client'><device>web</device><priority>1</priority></presence>"))
-            completeHandshake(throwing: nil)
-            return
-        case .ready, .idle:
-            break
-        }
 
-        if node.name == "iq", let id = node.attributes["id"], let cont = pendingIQs.removeValue(forKey: id) {
-            cont.resume(returning: node)
-            return
-        }
+            switch handshakeStage {
+            case .waitOpen1:
+                if node.name == "open" {
+                    handshakeStage = .waitFeatures1
+                }
+                continue
+            case .waitFeatures1:
+                handshakeStage = .waitChallenge
+                try? await task.send(.string("<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='CRAM-MD5'/>"))
+                continue
+            case .waitChallenge:
+                if node.name == "challenge",
+                   let chalData = Data(base64Encoded: node.text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    let hex = Self.hmacMD5Hex(key: session.msgToken, data: chalData)
+                    let respPlain = "\(session.xmppNode) \(hex)"
+                    let respB64 = Data(respPlain.utf8).base64EncodedString()
+                    handshakeStage = .waitAuthResult
+                    try? await task.send(.string("<response xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>\(respB64)</response>"))
+                } else {
+                    completeHandshake(throwing: OAIMError.authFailed("未收到 SASL 质询"))
+                }
+                continue
+            case .waitAuthResult:
+                if node.name == "success" {
+                    handshakeStage = .waitOpen2
+                    try? await task.send(.string("<open to='\(Self.escapeXMLAttr(session.msgDomain))' xmlns='urn:ietf:params:xml:ns:xmpp-framing' version='1.0'/>"))
+                } else {
+                    completeHandshake(throwing: OAIMError.authFailed("XMPP CRAM-MD5 凭证无效"))
+                }
+                continue
+            case .waitOpen2:
+                if node.name == "open" { handshakeStage = .waitFeatures2 }
+                continue
+            case .waitFeatures2:
+                handshakeStage = .waitBind
+                let bindXML = "<iq type='set' id='bind_1' xmlns='jabber:client'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>\(Self.escapeXMLText(OAEmpIMSession.clientResource))</resource></bind></iq>"
+                try? await task.send(.string(bindXML))
+                continue
+            case .waitBind:
+                handshakeStage = .waitSession
+                try? await task.send(.string("<iq type='set' id='sess_1' xmlns='jabber:client'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>"))
+                continue
+            case .waitSession:
+                handshakeStage = .ready
+                let presId = "\(UUID().uuidString.lowercased()):sendPresence"
+                let presXML = "<presence xmlns='jabber:client' id='\(presId)'><device>\(OAEmpIMSession.presenceDevice)</device><priority>1</priority></presence>"
+                try? await task.send(.string(presXML))
+                completeHandshake(throwing: nil)
+                continue
+            case .ready, .idle:
+                break
+            }
 
-        if node.name == "message" {
-            await handleIncomingMessageStanza(node, session: session, task: task)
+            if node.name == "iq", let id = node.attributes["id"] {
+                if id.hasPrefix("hb_") {
+                    lastPongAt = Date()
+                    if pendingHeartbeatId == id { pendingHeartbeatId = nil }
+                    continue
+                }
+                if let cont = pendingIQs.removeValue(forKey: id) {
+                    cont.resume(returning: node)
+                    continue
+                }
+            }
+
+            if node.name == "message" {
+                await handleIncomingMessageStanza(node, session: session, task: task)
+            }
         }
     }
 
@@ -834,7 +997,26 @@ final class OAChatStore: ObservableObject {
 
     private func handleIncomingMessageStanza(_ node: OAXMLNode, session: OAEmpIMSession, task: URLSessionWebSocketTask) async {
         let msgType = node.attributes["type"] ?? "chat"
-        if msgType == "headline" || msgType == "error" { return }
+        let xmppId = node.attributes["id"] ?? UUID().uuidString.lowercased()
+        let fromAttr = node.attributes["from"] ?? ""
+        let toAttr = node.attributes["to"] ?? ""
+
+        if msgType == "headline" {
+            if let entry = pendingOutgoing.removeValue(forKey: xmppId) {
+                entry.timeoutTask.cancel()
+                markMessageSent(peerId: entry.peerId, msgId: xmppId, error: nil)
+            }
+            return
+        }
+        if msgType == "error" {
+            if let entry = pendingOutgoing.removeValue(forKey: xmppId) {
+                entry.timeoutTask.cancel()
+                let errText = node.firstChild(named: "text")?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                markMessageSent(peerId: entry.peerId, msgId: xmppId, error: errText.isEmpty ? "服务端拒绝发送" : errText)
+                errorMessage = "消息发送失败：\(errText.isEmpty ? "服务端拒绝" : errText)"
+            }
+            return
+        }
         guard let bodyRaw = node.firstChild(named: "body")?.text,
               let bodyData = bodyRaw.data(using: .utf8),
               let bodyJSON = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any] else {
@@ -846,17 +1028,22 @@ final class OAChatStore: ObservableObject {
             return
         }
 
-        let xmppId = node.attributes["id"] ?? UUID().uuidString.lowercased()
-        let fromAttr = node.attributes["from"] ?? ""
-        let toAttr = node.attributes["to"] ?? ""
-        let isGroup = fromAttr.contains("@group.")
+        let isGroup = fromAttr.contains("@group.") || fromAttr.contains("@confirm.group.")
+        let isConfirmCopy = fromAttr.contains("@confirm.") || fromAttr.contains("@confirm.group.")
         let senderId = Self.extractUserId(from: fromAttr)
         let extra = Self.decodeJSONObject(bodyJSON["extra"])
         let realSender = Self.str(extra["senderid"]).isEmpty ? senderId : Self.str(extra["senderid"])
 
         let peerId: String = {
             if isGroup { return senderId }
+            if isConfirmCopy, let slash = fromAttr.lastIndex(of: "/") {
+                let targetPart = String(fromAttr[fromAttr.index(after: slash)...])
+                let extracted = Self.extractUserId(from: targetPart)
+                if !extracted.isEmpty { return extracted }
+            }
             if realSender == session.userId {
+                let rx = Self.str(extra["receiverids"])
+                if !rx.isEmpty { return rx }
                 return Self.extractUserId(from: toAttr)
             }
             return realSender
@@ -864,13 +1051,17 @@ final class OAChatStore: ObservableObject {
         guard !peerId.isEmpty else { return }
 
         // 回发已达回执，与官方 Web 端一致
-        if !fromAttr.isEmpty && realSender != session.userId {
+        if !fromAttr.isEmpty && !isConfirmCopy && realSender != session.userId {
             let confirmNode = fromAttr.components(separatedBy: "@").first ?? fromAttr
             let receipt = "<message id='\(Self.escapeXMLAttr(xmppId))' to='\(Self.escapeXMLAttr(confirmNode))@confirm.\(Self.escapeXMLAttr(session.msgDomain))' from='\(Self.escapeXMLAttr(toAttr.isEmpty ? session.fullJID : toAttr))' type='headline'/>"
             try? await task.send(.string(receipt))
         }
 
         let msgId = Self.str(extra["msg_id"]).isEmpty ? xmppId : Self.str(extra["msg_id"])
+        if let entry = pendingOutgoing.removeValue(forKey: msgId) {
+            entry.timeoutTask.cancel()
+            markMessageSent(peerId: entry.peerId, msgId: msgId, error: nil)
+        }
         let content = Self.formatMessageBody(bodyJSON, objectName: objectName)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
 

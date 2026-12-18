@@ -20,6 +20,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.akszy.jwgl.data.*
 import com.akszy.jwgl.network.OAChatConversation
@@ -130,7 +133,19 @@ fun AkszyAppRoot(
         }
         AuthPhase.READY -> {
             var currentTab by remember { mutableIntStateOf(0) }
+            var chatInitialSegment by remember { mutableIntStateOf(0) }
             var overlay by remember { mutableStateOf<AppOverlayRoute?>(null) }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val obs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        vm.handleIMForegroundResume()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
 
             LaunchedEffect(Unit) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -166,7 +181,11 @@ fun AkszyAppRoot(
                     }
                     ShortcutTargetKind.OA_DEST -> {
                         val dest = runCatching { OADestination.valueOf(sc.target) }.getOrDefault(OADestination.WORKBENCH)
-                        if (dest == OADestination.CHAT) currentTab = 1 else overlay = AppOverlayRoute.OA(dest)
+                        when (dest) {
+                            OADestination.CHAT -> { chatInitialSegment = 0; currentTab = 1 }
+                            OADestination.CONTACTS -> { chatInitialSegment = 1; currentTab = 1 }
+                            else -> overlay = AppOverlayRoute.OA(dest)
+                        }
                     }
                     ShortcutTargetKind.OA_ENTRY -> {
                         val entry = OAWorkbenchCatalog.allItems.firstOrNull { it.id == sc.target }
@@ -281,7 +300,11 @@ fun AkszyAppRoot(
                             onOpenLookup = { k -> overlay = AppOverlayRoute.Lookup(k) },
                             onOpenAcademicPath = { t, p -> overlay = AppOverlayRoute.Academic(t, p) },
                             onOpenOA = { d ->
-                                if (d == OADestination.CHAT) currentTab = 1 else overlay = AppOverlayRoute.OA(d)
+                                when (d) {
+                                    OADestination.CHAT -> { chatInitialSegment = 0; currentTab = 1 }
+                                    OADestination.CONTACTS -> { chatInitialSegment = 1; currentTab = 1 }
+                                    else -> overlay = AppOverlayRoute.OA(d)
+                                }
                             },
                             onOpenOAChat = { conv ->
                                 if (conv != null) overlay = AppOverlayRoute.OAChat(conv) else currentTab = 1
@@ -290,7 +313,10 @@ fun AkszyAppRoot(
                         )
                         1 -> OAChatTabScreen(
                             chat = chat,
+                            oaState = oa,
                             vm = vm,
+                            initialSegment = chatInitialSegment,
+                            onSegmentConsumed = { chatInitialSegment = 0 },
                             onOpenConversation = { conv -> overlay = AppOverlayRoute.OAChat(conv) }
                         )
                         2 -> TimetableScreen()
@@ -311,7 +337,11 @@ fun AkszyAppRoot(
                                 }
                             },
                             onOpenOADest = { d ->
-                                if (d == OADestination.CHAT) currentTab = 1 else overlay = AppOverlayRoute.OA(d)
+                                when (d) {
+                                    OADestination.CHAT -> { chatInitialSegment = 0; currentTab = 1 }
+                                    OADestination.CONTACTS -> { chatInitialSegment = 1; currentTab = 1 }
+                                    else -> overlay = AppOverlayRoute.OA(d)
+                                }
                             },
                             onOpenOAEntry = { e -> overlay = AppOverlayRoute.OAEntry(e) },
                             onOpenXGDest = { d -> overlay = AppOverlayRoute.XG(d) },

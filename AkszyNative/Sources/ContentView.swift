@@ -55,6 +55,7 @@ enum DetailMode {
 
 struct ContentView: View {
     @EnvironmentObject var auth: Auth
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var store = AppStore()
     @StateObject private var oaStore = OAStore()
     @StateObject private var xgStore = XGStore()
@@ -430,6 +431,12 @@ struct ContentView: View {
         .task {
             if !store.loadedMenu {
                 await store.loadMenuNatively()
+            }
+            await oaStore.loadOverview()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await oaStore.chat.handleAppBecameActive() }
             }
         }
     }

@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
@@ -112,7 +114,7 @@ private data class OAEmpIMSession(
     val wsEncrypt: Boolean
 ) {
     val xmppNode: String get() = "$userId|${udid.lowercase(Locale.ROOT)}"
-    val fullJID: String get() = "$xmppNode@$msgDomain/akszy-android"
+    val fullJID: String get() = "$xmppNode@$msgDomain/mobile"
 }
 
 private data class ParsedStanza(
@@ -120,7 +122,9 @@ private data class ParsedStanza(
     val attrs: Map<String, String>,
     val queryText: String,
     val bodyText: String,
-    val rootText: String
+    val rootText: String,
+    val hasConflict: Boolean = false,
+    val errorText: String = ""
 )
 
 /**
@@ -141,11 +145,18 @@ object OAIMClient {
 
     private var receiveJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var reconnectJob: Job? = null
+    private val connectMutex = Mutex()
 
     private var handshakeDeferred: CompletableDeferred<Unit>? = null
     private var handshakeStage = 0 // 0=idle,1=open1,2=feat1,3=chal,4=auth,5=open2,6=feat2,7=bind,8=sess,9=ready
     private val pendingIQs = ConcurrentHashMap<String, CompletableDeferred<ParsedStanza>>()
-    private val connectLock = Any()
+    private val pendingOutgoing = ConcurrentHashMap<String, Pair<String, Job>>()
+    @Volatile private var manualDisconnect = false
+    @Volatile private var conflictDisconnect = false
+    @Volatile private var reconnectAttempt = 0
+    @Volatile private var pendingHeartbeatId: String? = null
+    @Volatile private var lastPongMs = 0L
 
     fun reset() {
         disconnect()
@@ -154,6 +165,10 @@ object OAIMClient {
     }
 
     fun disconnect() {
+        manualDisconnect = true
+        conflictDisconnect = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         tearDownTransport()
         _state.update { it.copy(isConnecting = false, isConnected = false) }
     }
@@ -161,6 +176,7 @@ object OAIMClient {
     private fun tearDownTransport() {
         heartbeatJob?.cancel()
         heartbeatJob = null
+        pendingHeartbeatId = null
         receiveJob?.cancel()
         receiveJob = null
         runCatching { socket?.close() }
@@ -172,12 +188,21 @@ object OAIMClient {
         handshakeDeferred = null
         pendingIQs.forEach { (_, d) -> d.completeExceptionally(IllegalStateException("连接已断开")) }
         pendingIQs.clear()
+        val out = pendingOutgoing.toMap()
+        pendingOutgoing.clear()
+        out.forEach { (msgId, pair) ->
+            pair.second.cancel()
+            markMessageSent(pair.first, msgId, "连接断开，未确认送达")
+        }
         _state.update { it.copy(isConnected = false) }
     }
 
     suspend fun ensureConnectedAndRefresh(context: Context? = null) {
         if (context != null) appContext = context.applicationContext
-        if (_state.value.isConnecting) return
+        manualDisconnect = false
+        conflictDisconnect = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         try {
             connectIfNeeded()
             refreshConversations()
@@ -186,8 +211,27 @@ object OAIMClient {
         }
     }
 
-    private suspend fun connectIfNeeded() {
-        if (_state.value.isConnected && socket != null && socket?.isClosed == false) return
+    suspend fun handleForegroundResume(context: Context? = null) {
+        if (context != null) appContext = context.applicationContext
+        if (manualDisconnect || conflictDisconnect) return
+        if (empSession == null && _state.value.conversations.isEmpty()) return
+        if (!_state.value.isConnected || socket == null || socket?.isClosed == true) {
+            ensureConnectedAndRefresh(context)
+        } else {
+            val id = "hb_${UUID.randomUUID().toString().take(8)}"
+            pendingHeartbeatId = id
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    wsSendText("<iq id='$id' xmlns='jabber:client' type='get'><ping xmlns='urn:xmpp:ping'/></iq>")
+                }.onFailure {
+                    handleTransportError(Exception(it))
+                }
+            }
+        }
+    }
+
+    private suspend fun connectIfNeeded() = connectMutex.withLock {
+        if (_state.value.isConnected && socket != null && socket?.isClosed == false) return@withLock
         _state.update { it.copy(isConnecting = true, errorMessage = null) }
         try {
             val session = authenticateEMPAndGetToken()
@@ -195,6 +239,9 @@ object OAIMClient {
             _state.update { it.copy(currentUserId = session.userId, currentUserName = session.userName) }
             openWebSocketAndAuth(session)
             _state.update { it.copy(isConnected = true) }
+            conflictDisconnect = false
+            reconnectAttempt = 0
+            lastPongMs = System.currentTimeMillis()
             startHeartbeat()
         } finally {
             _state.update { it.copy(isConnecting = false) }
@@ -366,6 +413,8 @@ object OAIMClient {
         appendMessage(conversation.id, conversation.title, pending, incrementUnread = false)
 
         try {
+            manualDisconnect = false
+            conflictDisconnect = false
             connectIfNeeded()
             val session = empSession ?: throw IllegalStateException("未登录 OA IM")
             val extra = JSONObject()
@@ -386,10 +435,22 @@ object OAIMClient {
             } else {
                 "${conversation.id}|${session.udid.lowercase(Locale.ROOT)}@${session.msgDomain}"
             }
-            val stanza = "<message id='$msgId' to='${escapeAttr(toJID)}' from='${escapeAttr(session.fullJID)}' type='chat'><body>${escapeText(body.toString())}</body></message>"
-            wsSendText(stanza)
-            markMessageSent(conversation.id, msgId, null)
+            val stanza = "<message id='$msgId' to='${escapeAttr(toJID)}' from='${escapeAttr(session.fullJID)}' type='chat' xmlns='jabber:client'><body>${escapeText(body.toString())}</body></message>"
+
+            val timeoutJob = scope.launch {
+                delay(15_000)
+                if (pendingOutgoing.remove(msgId) != null) {
+                    markMessageSent(conversation.id, msgId, "发送超时，未收到服务器回执")
+                    _state.update { it.copy(errorMessage = "消息未确认送达，请检查连接后重试") }
+                }
+            }
+            pendingOutgoing[msgId] = conversation.id to timeoutJob
+
+            withContext(Dispatchers.IO) {
+                wsSendText(stanza)
+            }
         } catch (e: Exception) {
+            pendingOutgoing.remove(msgId)?.second?.cancel()
             markMessageSent(conversation.id, msgId, e.message ?: "发送失败")
             _state.update { it.copy(errorMessage = "发送失败：${e.message}") }
         }
@@ -554,25 +615,66 @@ object OAIMClient {
 
     private fun handleTransportError(e: Exception) {
         val wasConnected = _state.value.isConnected
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        pendingHeartbeatId = null
+        runCatching { socket?.close() }
+        socket = null
+        input = null
+        output = null
         _state.update { it.copy(isConnected = false) }
         handshakeDeferred?.completeExceptionally(e)
         handshakeDeferred = null
         pendingIQs.forEach { (_, d) -> d.completeExceptionally(e) }
         pendingIQs.clear()
+        val out = pendingOutgoing.toMap()
+        pendingOutgoing.clear()
+        out.forEach { (msgId, pair) ->
+            pair.second.cancel()
+            markMessageSent(pair.first, msgId, "连接断开，未确认送达")
+        }
+        if (conflictDisconnect) {
+            _state.update { it.copy(errorMessage = "当前账号已在其他手机端登录，点击重连可重新上线") }
+            return
+        }
         if (wasConnected) {
-            _state.update { it.copy(errorMessage = "聊天连接已断开，点击刷新可重连") }
+            _state.update { it.copy(errorMessage = "聊天连接已断开，正在自动重连…") }
+        }
+        scheduleReconnect()
+    }
+
+    private fun scheduleReconnect() {
+        if (manualDisconnect || conflictDisconnect) return
+        reconnectJob?.cancel()
+        reconnectAttempt += 1
+        val delayMs = (2000L * (1 shl minOf(reconnectAttempt - 1, 3))).coerceAtMost(20_000L)
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (manualDisconnect || conflictDisconnect || _state.value.isConnected) return@launch
+            ensureConnectedAndRefresh(appContext)
         }
     }
 
     private fun startHeartbeat() {
         heartbeatJob?.cancel()
+        lastPongMs = System.currentTimeMillis()
+        pendingHeartbeatId = null
         heartbeatJob = scope.launch {
             while (isActive) {
-                delay(35_000)
+                delay(20_000)
                 if (!_state.value.isConnected) break
+                val now = System.currentTimeMillis()
+                if (pendingHeartbeatId != null && now - lastPongMs > 25_000) {
+                    handleTransportError(IllegalStateException("心跳超时"))
+                    break
+                }
                 val id = "hb_${UUID.randomUUID().toString().take(8)}"
-                runCatching {
+                pendingHeartbeatId = id
+                try {
                     wsSendText("<iq id='$id' xmlns='jabber:client' type='get'><ping xmlns='urn:xmpp:ping'/></iq>")
+                } catch (e: Exception) {
+                    if (isActive) handleTransportError(e)
+                    break
                 }
             }
         }
@@ -585,7 +687,7 @@ object OAIMClient {
         val def = CompletableDeferred<ParsedStanza>()
         pendingIQs[iqId] = def
         val xml = "<iq id='$iqId' xmlns='${escapeAttr(xmlns)}' type='$type' to='${escapeAttr(session.msgDomain)}'><query>${escapeText(jsonBody)}</query></iq>"
-        wsSendText(xml)
+        withContext(Dispatchers.IO) { wsSendText(xml) }
         return try {
             withTimeout(15000) { def.await() }
         } finally {
@@ -594,97 +696,143 @@ object OAIMClient {
     }
 
     private fun handleFrame(xml: String, session: OAEmpIMSession) {
+        if (xml.contains("<conflict")) {
+            conflictDisconnect = true
+            _state.update { it.copy(errorMessage = "当前账号已在其他手机端登录，点击重连可重新上线") }
+        }
         if (xml.contains("<close ") && xml.contains("xmpp-framing")) {
             handleTransportError(IllegalStateException("服务端关闭连接"))
             return
         }
-        val stanza = parseStanza(xml) ?: return
+        val stanzas = parseStanzas(xml)
+        if (stanzas.isEmpty()) return
 
-        when (handshakeStage) {
-            1 -> { if (stanza.name == "open") handshakeStage = 2; return }
-            2 -> {
-                handshakeStage = 3
-                wsSendText("<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='CRAM-MD5'/>")
-                return
-            }
-            3 -> {
-                if (stanza.name == "challenge") {
-                    val chalRaw = Base64.decode(stanza.rootText.trim(), Base64.DEFAULT)
-                    val hex = hmacMd5Hex(session.msgToken, chalRaw)
-                    val plain = "${session.xmppNode} $hex"
-                    val respB64 = Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-                    handshakeStage = 4
-                    wsSendText("<response xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>$respB64</response>")
-                } else {
-                    handshakeDeferred?.completeExceptionally(OANetException("未收到 XMPP SASL 质询"))
+        for (stanza in stanzas) {
+            if (stanza.hasConflict || stanza.name == "error" || stanza.name == "stream:error") {
+                if (stanza.hasConflict) {
+                    conflictDisconnect = true
+                    _state.update { it.copy(errorMessage = "当前账号已在其他手机端登录，点击重连可重新上线") }
+                    handleTransportError(IllegalStateException("同端冲突下线"))
+                    return
                 }
-                return
+                continue
             }
-            4 -> {
-                if (stanza.name == "success") {
-                    handshakeStage = 5
-                    wsSendText("<open to='${escapeAttr(session.msgDomain)}' xmlns='urn:ietf:params:xml:ns:xmpp-framing' version='1.0'/>")
-                } else {
-                    handshakeDeferred?.completeExceptionally(OANetException("XMPP CRAM-MD5 认证失败"))
+
+            when (handshakeStage) {
+                1 -> { if (stanza.name == "open") handshakeStage = 2; continue }
+                2 -> {
+                    handshakeStage = 3
+                    wsSendText("<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='CRAM-MD5'/>")
+                    continue
                 }
-                return
+                3 -> {
+                    if (stanza.name == "challenge") {
+                        val chalRaw = Base64.decode(stanza.rootText.trim(), Base64.DEFAULT)
+                        val hex = hmacMd5Hex(session.msgToken, chalRaw)
+                        val plain = "${session.xmppNode} $hex"
+                        val respB64 = Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                        handshakeStage = 4
+                        wsSendText("<response xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>$respB64</response>")
+                    } else {
+                        handshakeDeferred?.completeExceptionally(OANetException("未收到 XMPP SASL 质询"))
+                    }
+                    continue
+                }
+                4 -> {
+                    if (stanza.name == "success") {
+                        handshakeStage = 5
+                        wsSendText("<open to='${escapeAttr(session.msgDomain)}' xmlns='urn:ietf:params:xml:ns:xmpp-framing' version='1.0'/>")
+                    } else {
+                        handshakeDeferred?.completeExceptionally(OANetException("XMPP CRAM-MD5 认证失败"))
+                    }
+                    continue
+                }
+                5 -> { if (stanza.name == "open") handshakeStage = 6; continue }
+                6 -> {
+                    handshakeStage = 7
+                    wsSendText("<iq type='set' id='bind_1' xmlns='jabber:client'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>mobile</resource></bind></iq>")
+                    continue
+                }
+                7 -> {
+                    handshakeStage = 8
+                    wsSendText("<iq type='set' id='sess_1' xmlns='jabber:client'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>")
+                    continue
+                }
+                8 -> {
+                    handshakeStage = 9
+                    val presId = "${UUID.randomUUID().toString().lowercase(Locale.ROOT)}:sendPresence"
+                    wsSendText("<presence xmlns='jabber:client' id='$presId'><device>mobile</device><priority>1</priority></presence>")
+                    handshakeDeferred?.complete(Unit)
+                    handshakeDeferred = null
+                    continue
+                }
             }
-            5 -> { if (stanza.name == "open") handshakeStage = 6; return }
-            6 -> {
-                handshakeStage = 7
-                wsSendText("<iq type='set' id='bind_1' xmlns='jabber:client'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'><resource>akszy-android</resource></bind></iq>")
-                return
-            }
-            7 -> {
-                handshakeStage = 8
-                wsSendText("<iq type='set' id='sess_1' xmlns='jabber:client'><session xmlns='urn:ietf:params:xml:ns:xmpp-session'/></iq>")
-                return
-            }
-            8 -> {
-                handshakeStage = 9
-                wsSendText("<presence xmlns='jabber:client'><device>android</device><priority>1</priority></presence>")
-                handshakeDeferred?.complete(Unit)
-                handshakeDeferred = null
-                return
-            }
-        }
 
-        if (stanza.name == "iq") {
-            val id = stanza.attrs["id"]
-            if (!id.isNullOrEmpty()) {
-                pendingIQs.remove(id)?.complete(stanza)
+            if (stanza.name == "iq") {
+                val id = stanza.attrs["id"]
+                if (!id.isNullOrEmpty()) {
+                    if (id.startsWith("hb_")) {
+                        lastPongMs = System.currentTimeMillis()
+                        if (pendingHeartbeatId == id) pendingHeartbeatId = null
+                        continue
+                    }
+                    pendingIQs.remove(id)?.complete(stanza)
+                }
+                continue
             }
-            return
-        }
 
-        if (stanza.name == "message") {
-            handleIncomingMessage(stanza, session)
+            if (stanza.name == "message") {
+                handleIncomingMessage(stanza, session)
+            }
         }
     }
 
     private fun handleIncomingMessage(stanza: ParsedStanza, session: OAEmpIMSession) {
         val msgType = stanza.attrs["type"] ?: "chat"
-        if (msgType == "headline" || msgType == "error") return
+        val xmppId = stanza.attrs["id"] ?: UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val fromAttr = stanza.attrs["from"] ?: ""
+        val toAttr = stanza.attrs["to"] ?: ""
+
+        if (msgType == "headline") {
+            pendingOutgoing.remove(xmppId)?.let { (peerId, timeoutJob) ->
+                timeoutJob.cancel()
+                markMessageSent(peerId, xmppId, null)
+            }
+            return
+        }
+        if (msgType == "error") {
+            pendingOutgoing.remove(xmppId)?.let { (peerId, timeoutJob) ->
+                timeoutJob.cancel()
+                val err = stanza.errorText.trim().ifEmpty { "服务端拒绝发送" }
+                markMessageSent(peerId, xmppId, err)
+                _state.update { it.copy(errorMessage = "消息发送失败：$err") }
+            }
+            return
+        }
         val body = runCatching { JSONObject(stanza.bodyText) }.getOrNull() ?: return
         val objName = body.optString("objectName")
         if (objName == "FW:CountMsg" || objName == "FW:ClearUnreadCount" || objName == "FW:CMDMsg") return
 
-        val xmppId = stanza.attrs["id"] ?: UUID.randomUUID().toString().lowercase(Locale.ROOT)
-        val fromAttr = stanza.attrs["from"] ?: ""
-        val toAttr = stanza.attrs["to"] ?: ""
-        val isGroup = fromAttr.contains("@group.")
+        val isGroup = fromAttr.contains("@group.") || fromAttr.contains("@confirm.group.")
+        val isConfirmCopy = fromAttr.contains("@confirm.") || fromAttr.contains("@confirm.group.")
         val senderId = fromAttr.substringBefore("@").substringBefore("|")
         val extra = runCatching { JSONObject(body.optString("extra")) }.getOrNull() ?: JSONObject()
         val realSender = extra.optString("senderid").ifEmpty { senderId }
 
         val peerId = when {
             isGroup -> senderId
-            realSender == session.userId -> toAttr.substringBefore("@").substringBefore("|")
+            isConfirmCopy && fromAttr.contains("/") -> {
+                fromAttr.substringAfterLast("/").substringBefore("@").substringBefore("|")
+                    .ifEmpty { toAttr.substringBefore("@").substringBefore("|") }
+            }
+            realSender == session.userId -> {
+                extra.optString("receiverids").ifEmpty { toAttr.substringBefore("@").substringBefore("|") }
+            }
             else -> realSender
         }
         if (peerId.isEmpty()) return
 
-        if (fromAttr.isNotEmpty() && realSender != session.userId) {
+        if (fromAttr.isNotEmpty() && !isConfirmCopy && realSender != session.userId) {
             val confirmNode = fromAttr.substringBefore("@")
             val fromVal = toAttr.ifEmpty { session.fullJID }
             runCatching {
@@ -693,6 +841,10 @@ object OAIMClient {
         }
 
         val msgId = extra.optString("msg_id").ifEmpty { xmppId }
+        pendingOutgoing.remove(msgId)?.let { (p, timeoutJob) ->
+            timeoutJob.cancel()
+            markMessageSent(p, msgId, null)
+        }
         val content = formatPreview(body.optString("content"), objName)
         val nowMs = System.currentTimeMillis()
         val msg = OAChatMessage(
@@ -869,44 +1021,86 @@ object OAIMClient {
         }
     }
 
-    private fun parseStanza(xml: String): ParsedStanza? = runCatching {
+    private fun parseStanzas(xml: String): List<ParsedStanza> = runCatching {
+        val cleaned = buildString(xml.length) {
+            for (ch in xml) {
+                val c = ch.code
+                if (c == 0x09 || c == 0x0A || c == 0x0D || (c >= 0x20 && c != 0x7F && c !in 0x80..0x9F)) {
+                    append(ch)
+                }
+            }
+        }
         val factory = XmlPullParserFactory.newInstance()
         val parser = factory.newPullParser()
-        parser.setInput(StringReader(xml))
+        parser.setInput(StringReader("<wrapper>$cleaned</wrapper>"))
 
-        var rootName = ""
+        val list = mutableListOf<ParsedStanza>()
+        var depth = 0
+        var stanzaName = ""
         val attrs = mutableMapOf<String, String>()
         var queryText = ""
         var bodyText = ""
         var rootText = ""
+        var errorText = ""
+        var hasConflict = false
         var curTag = ""
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> {
-                    curTag = parser.name
-                    if (rootName.isEmpty()) {
-                        rootName = curTag
+                    val tag = parser.name
+                    if (depth == 1) {
+                        stanzaName = tag
+                        attrs.clear()
                         for (i in 0 until parser.attributeCount) {
                             attrs[parser.getAttributeName(i)] = parser.getAttributeValue(i)
                         }
+                        queryText = ""
+                        bodyText = ""
+                        rootText = ""
+                        errorText = ""
+                        hasConflict = false
+                    } else if (depth >= 2 && (tag == "conflict" || tag.endsWith(":conflict"))) {
+                        hasConflict = true
                     }
+                    curTag = tag
+                    depth += 1
                 }
                 XmlPullParser.TEXT -> {
                     val t = parser.text ?: ""
-                    when (curTag) {
-                        "query" -> queryText += t
-                        "body" -> bodyText += t
-                        else -> if (curTag == rootName) rootText += t
+                    if (depth >= 2) {
+                        when (curTag) {
+                            "query" -> queryText += t
+                            "body" -> bodyText += t
+                            "text" -> errorText += t
+                            stanzaName -> rootText += t
+                        }
                     }
                 }
-                XmlPullParser.END_TAG -> curTag = ""
+                XmlPullParser.END_TAG -> {
+                    depth -= 1
+                    if (depth == 1 && stanzaName.isNotEmpty()) {
+                        list.add(
+                            ParsedStanza(
+                                name = stanzaName,
+                                attrs = attrs.toMap(),
+                                queryText = queryText,
+                                bodyText = bodyText,
+                                rootText = rootText,
+                                hasConflict = hasConflict,
+                                errorText = errorText
+                            )
+                        )
+                        stanzaName = ""
+                    }
+                    curTag = ""
+                }
             }
             event = parser.next()
         }
-        if (rootName.isEmpty()) null else ParsedStanza(rootName, attrs, queryText, bodyText, rootText)
-    }.getOrNull()
+        list
+    }.getOrDefault(emptyList())
 
     private fun hmacMd5Hex(key: String, data: ByteArray): String {
         val mac = Mac.getInstance("HmacMD5")
