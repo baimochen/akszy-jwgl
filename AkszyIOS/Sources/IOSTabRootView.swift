@@ -72,7 +72,7 @@ struct IOSTabRootView: View {
                 }
                 .tag(IOSTab.modules)
 
-            IOSSettingsView()
+            IOSSettingsView(oaStore: oaStore)
                 .tabItem {
                     Label("我的", systemImage: "person.crop.circle.fill")
                 }

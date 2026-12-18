@@ -215,6 +215,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun downloadIMMedia(mediaId: String, groupId: String? = null, fileName: String? = null): File =
         OAIMClient.downloadMediaFile(getApplication(), mediaId, groupId, fileName)
 
+    suspend fun fetchMyOAProfileDetail(): OAEmpUserDetail? =
+        runCatching { OAIMClient.fetchMyProfileDetail() }.getOrNull()
+
+    suspend fun saveMyOAProfileAndStatus(
+        name: String,
+        gender: Int,
+        email: String,
+        mobile: String,
+        telephone: String,
+        otherphone: String,
+        nickName: String,
+        workStatusText: String,
+        workStatusIcon: String,
+        newAvatarUri: Uri?
+    ): Result<Unit> = runCatching {
+        val avatarBytes: ByteArray? = newAvatarUri?.let { uri ->
+            val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (raw != null && raw.isNotEmpty()) {
+                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                if (bmp != null) {
+                    val scale = minOf(1.0f, 400f / maxOf(bmp.width, bmp.height).toFloat())
+                    val tw = maxOf(1, (bmp.width * scale).toInt())
+                    val th = maxOf(1, (bmp.height * scale).toInt())
+                    val scaled = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp
+                    val baos = java.io.ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                    baos.toByteArray()
+                } else raw
+            } else null
+        }
+        OAIMClient.updateMyProfile(name, gender, email, mobile, telephone, otherphone, nickName, avatarBytes)
+        OAIMClient.updateMyWorkStatus(workStatusText, workStatusIcon)
+    }
+
+    suspend fun loadEMPMediaBytes(mediaId: String): ByteArray? =
+        OAIMClient.loadEMPMediaBytes(getApplication(), mediaId)
+
     private fun loadCustomShortcuts() {
         val raw = SessionStorage.loadCustomShortcutsJson()
         if (raw == null) {

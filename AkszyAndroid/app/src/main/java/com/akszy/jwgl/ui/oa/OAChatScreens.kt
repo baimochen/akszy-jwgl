@@ -19,15 +19,22 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -40,14 +47,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -58,6 +69,7 @@ import com.akszy.jwgl.data.OAContactPerson
 import com.akszy.jwgl.network.OAChatConversation
 import com.akszy.jwgl.network.OAChatMessage
 import com.akszy.jwgl.network.OAChatUiState
+import com.akszy.jwgl.network.OAOnlineState
 import com.akszy.jwgl.viewmodel.MainViewModel
 import com.akszy.jwgl.viewmodel.OAUiState
 import kotlinx.coroutines.Dispatchers
@@ -247,27 +259,55 @@ fun OAChatTabScreen(
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            val onlineState = if (!conv.isGroup) chat.onlineState(conv.id) else OAOnlineState.OFFLINE
                             Row(
                                 modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Surface(
-                                    modifier = Modifier.size(44.dp),
-                                    shape = CircleShape,
-                                    color = (if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)).copy(alpha = 0.14f)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            conv.shortTitle,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)
-                                        )
+                                Box(modifier = Modifier.size(44.dp)) {
+                                    Surface(
+                                        modifier = Modifier.fillMaxSize(),
+                                        shape = CircleShape,
+                                        color = (if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)).copy(alpha = 0.14f)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                conv.shortTitle,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)
+                                            )
+                                        }
+                                    }
+                                    if (onlineState.isOnline) {
+                                        Surface(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .align(Alignment.BottomEnd),
+                                            shape = CircleShape,
+                                            color = Color(0xFF22C55E),
+                                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface)
+                                        ) {}
                                     }
                                 }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(conv.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (onlineState.shortLabel.isNotEmpty()) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = Color(0xFF22C55E).copy(alpha = 0.14f)
+                                            ) {
+                                                Text(
+                                                    onlineState.shortLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color(0xFF16A34A),
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                         if (conv.workStatus.isNotEmpty()) {
                                             Spacer(Modifier.width(6.dp))
                                             Text(conv.workStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -331,7 +371,11 @@ fun OAChatThreadScreen(
     var downloadingMsgId by remember { mutableStateOf<String?>(null) }
     var localActionError by remember { mutableStateOf<String?>(null) }
 
-    // 语音录制状态（AMR-NB 8kHz 单声道）
+    // 语音录制 & 微信式底部输入栏状态（AMR-NB 8kHz 单声道 12.2kbps）
+    var isVoiceMode by remember { mutableStateOf(false) }
+    var voiceCancelHover by remember { mutableStateOf(false) }
+    var showPlusPanel by remember { mutableStateOf(false) }
+    var showEmojiPanel by remember { mutableStateOf(false) }
     var isRecordingVoice by remember { mutableStateOf(false) }
     var recordElapsedSec by remember { mutableStateOf(0) }
     var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
@@ -354,6 +398,7 @@ fun OAChatThreadScreen(
             rec.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB)
             rec.setAudioSamplingRate(8000)
             rec.setAudioChannels(1)
+            rec.setAudioEncodingBitRate(12200)
             rec.setOutputFile(outFile.absolutePath)
             rec.prepare()
             rec.start()
@@ -440,13 +485,44 @@ fun OAChatThreadScreen(
     Scaffold(
         modifier = Modifier.offset { IntOffset(shakeOffsetX.value.roundToInt(), 0) },
         topBar = {
+            val online = if (!conversation.isGroup) chat.onlineState(conversation.id) else OAOnlineState.OFFLINE
             TopAppBar(
                 title = {
                     Column {
-                        Text(conversation.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                conversation.title,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (!conversation.isGroup) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (online.isOnline) Color(0xFF22C55E) else MaterialTheme.colorScheme.outlineVariant)
+                                    )
+                                    Text(
+                                        online.badgeText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (online.isOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                         val meta = listOf(conversation.position, conversation.workStatus).filter { it.isNotEmpty() }.joinToString(" · ")
                         if (meta.isNotEmpty()) {
-                            Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 },
@@ -484,79 +560,287 @@ fun OAChatThreadScreen(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ChatComposerAction(Icons.Rounded.Image, "图片") {
-                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }
-                        ChatComposerAction(Icons.Rounded.Videocam, "视频") {
-                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                        }
-                        ChatComposerAction(Icons.Rounded.AttachFile, "文件") {
-                            docPicker.launch(arrayOf("*/*"))
-                        }
-                        ChatComposerAction(
-                            if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                            if (isRecordingVoice) "完成" else "语音",
-                            tint = if (isRecordingVoice) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+
+                    if (isRecordingVoice) {
+                        Surface(
+                            color = if (voiceCancelHover) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
                         ) {
-                            if (isRecordingVoice) {
-                                finishVoiceRecording(cancel = false)
-                            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                beginVoiceRecording()
-                            } else {
-                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error)
+                                )
+                                Text(
+                                    if (voiceCancelHover) "松开手指，取消发送" else "正在录音 ${recordElapsedSec}\" · 上滑取消",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (voiceCancelHover) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                                )
                             }
-                        }
-                        ChatComposerAction(Icons.Rounded.Vibration, "抖一抖") {
-                            vm.sendIMShake(conversation)
                         }
                     }
 
-                    if (isRecordingVoice) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // 左：语音 / 键盘 切换圆钮
+                        Surface(
+                            onClick = {
+                                isVoiceMode = !isVoiceMode
+                                showEmojiPanel = false
+                                showPlusPanel = false
+                            },
+                            modifier = Modifier.size(38.dp),
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
                         ) {
-                            Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
-                            Text(
-                                "正在录音 ${recordElapsedSec}\"",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedButton(onClick = { finishVoiceRecording(cancel = true) }) {
-                                Text("取消")
-                            }
-                            Button(onClick = { finishVoiceRecording(cancel = false) }) {
-                                Text("发送语音")
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    if (isVoiceMode) Icons.Rounded.Keyboard else Icons.Rounded.GraphicEq,
+                                    contentDescription = if (isVoiceMode) "切换键盘" else "切换语音",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = draft,
-                                onValueChange = { draft = it },
-                                placeholder = { Text("输入消息…", maxLines = 1, softWrap = false) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { sendNow() }),
-                                shape = RoundedCornerShape(22.dp),
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilledIconButton(
-                                onClick = { sendNow() },
-                                enabled = draft.isNotBlank()
+
+                        if (isVoiceMode) {
+                            // 中：按住 说话 胶囊
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .pointerInput(Unit) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                return@awaitEachGesture
+                                            }
+                                            beginVoiceRecording()
+                                            var cancelled = false
+                                            val startY = down.position.y
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!change.pressed) break
+                                                cancelled = (change.position.y - startY) < -70f
+                                                voiceCancelHover = cancelled
+                                            }
+                                            finishVoiceRecording(cancel = cancelled)
+                                            voiceCancelHover = false
+                                        }
+                                    },
+                                shape = RoundedCornerShape(20.dp),
+                                color = when {
+                                    voiceCancelHover -> MaterialTheme.colorScheme.errorContainer
+                                    isRecordingVoice -> MaterialTheme.colorScheme.primaryContainer
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                }
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送")
+                                Row(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (voiceCancelHover) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        when {
+                                            voiceCancelHover -> "松开 取消"
+                                            isRecordingVoice -> "松开 发送 (${recordElapsedSec}\")"
+                                            else -> "按住 说话"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (voiceCancelHover) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+
+                            // 右：表情圆钮（与微信语音态一致）
+                            Surface(
+                                onClick = {
+                                    showEmojiPanel = !showEmojiPanel
+                                    if (showEmojiPanel) showPlusPanel = false
+                                },
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.Mood,
+                                        contentDescription = "表情",
+                                        modifier = Modifier.size(21.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else {
+                            // 中：胶囊输入框 + 右侧内嵌表情按钮
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp),
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        if (draft.isEmpty()) {
+                                            Text(
+                                                "发消息…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = draft,
+                                            onValueChange = { draft = it },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                            keyboardActions = KeyboardActions(onSend = { sendNow() }),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            showEmojiPanel = !showEmojiPanel
+                                            if (showEmojiPanel) showPlusPanel = false
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Mood,
+                                            contentDescription = "表情",
+                                            modifier = Modifier.size(21.dp),
+                                            tint = if (showEmojiPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 最右：发送（有文本时）或 + 圆钮
+                        if (!isVoiceMode && draft.isNotBlank()) {
+                            Button(
+                                onClick = { sendNow() },
+                                shape = RoundedCornerShape(18.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF07C160),
+                                    contentColor = Color.White
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier.height(38.dp)
+                            ) {
+                                Text("发送", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                            }
+                        } else {
+                            Surface(
+                                onClick = {
+                                    showPlusPanel = !showPlusPanel
+                                    if (showPlusPanel) showEmojiPanel = false
+                                },
+                                modifier = Modifier.size(38.dp),
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        if (showPlusPanel) Icons.Rounded.Close else Icons.Rounded.Add,
+                                        contentDescription = "更多功能",
+                                        modifier = Modifier.size(22.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (showEmojiPanel) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        val emojis = remember {
+                            listOf("😀", "😁", "😂", "🤣", "😊", "😍", "😘", "🤔", "😅", "😭", "😡", "👍", "👏", "🙏", "🎉", "❤️", "🔥", "✨", "👌", "🤝", "💯", "📌", "⏰", "📄")
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(8),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(144.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            gridItems(emojis) { emoji ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            isVoiceMode = false
+                                            draft += emoji
+                                        }
+                                        .padding(vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(emoji, fontSize = 22.sp, textAlign = TextAlign.Center)
+                                }
+                            }
+                        }
+                    } else if (showPlusPanel) {
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            WeChatPlusGridItem(Icons.Rounded.Image, "照片") {
+                                showPlusPanel = false
+                                imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            WeChatPlusGridItem(Icons.Rounded.Videocam, "视频") {
+                                showPlusPanel = false
+                                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            }
+                            WeChatPlusGridItem(Icons.Rounded.AttachFile, "文件") {
+                                showPlusPanel = false
+                                docPicker.launch(arrayOf("*/*"))
+                            }
+                            WeChatPlusGridItem(Icons.Rounded.Vibration, "抖一抖") {
+                                showPlusPanel = false
+                                vm.sendIMShake(conversation)
                             }
                         }
                     }
@@ -749,19 +1033,30 @@ fun OAChatThreadScreen(
 }
 
 @Composable
-private fun ChatComposerAction(
+private fun WeChatPlusGridItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
 ) {
-    TextButton(
-        onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(3.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1, softWrap = false)
+        Surface(
+            modifier = Modifier.size(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 1.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = label, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 
@@ -1116,6 +1411,7 @@ private fun OAChatPeerPickerDialog(
     }
 
     val displayed = if (query.isBlank()) people else results
+    val chatState by vm.chat.collectAsState()
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(
@@ -1156,13 +1452,29 @@ private fun OAChatPeerPickerDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Surface(modifier = Modifier.size(36.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(p.name.takeLast(2), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                    val peerOnline = chatState.onlineState(p.id)
+                                    Box(modifier = Modifier.size(36.dp)) {
+                                        Surface(modifier = Modifier.fillMaxSize(), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(p.name.takeLast(2), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            }
+                                        }
+                                        if (peerOnline.isOnline) {
+                                            Surface(
+                                                modifier = Modifier.size(10.dp).align(Alignment.BottomEnd),
+                                                shape = CircleShape,
+                                                color = Color(0xFF22C55E),
+                                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface)
+                                            ) {}
                                         }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(p.name, fontWeight = FontWeight.SemiBold)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(p.name, fontWeight = FontWeight.SemiBold)
+                                            if (peerOnline.shortLabel.isNotEmpty()) {
+                                                Text(peerOnline.shortLabel, style = MaterialTheme.typography.labelSmall, color = Color(0xFF16A34A))
+                                            }
+                                        }
                                         val meta = listOf(p.department, p.jobTitle).filter { it.isNotEmpty() }.joinToString(" · ")
                                         if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }

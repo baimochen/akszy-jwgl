@@ -148,6 +148,50 @@ data class OAChatMessage(
     }
 }
 
+enum class OAOnlineState(val badgeText: String, val shortLabel: String) {
+    OFFLINE("离线", ""),
+    PC("电脑在线", "电脑"),
+    MOBILE("手机在线", "手机"),
+    BOTH("电脑+手机在线", "双端");
+
+    val isOnline: Boolean get() = this != OFFLINE
+
+    companion object {
+        fun fromToken(raw: String): OAOnlineState = when (raw.trim().lowercase(Locale.ROOT)) {
+            "pc", "web", "1" -> PC
+            "mobile", "ios", "android" -> MOBILE
+            "all", "2", "both" -> BOTH
+            else -> OFFLINE
+        }
+    }
+}
+
+data class OAWorkCondPreset(
+    val id: String,
+    val text: String,
+    val icon: String
+)
+
+data class OAEmpUserDetail(
+    val userId: String = "",
+    val name: String = "",
+    val workCode: String = "",
+    val department: String = "",
+    val position: String = "",
+    val gender: Int = 1,
+    val mobile: String = "",
+    val telephone: String = "",
+    val otherphone: String = "",
+    val email: String = "",
+    val nickName: String = "",
+    val avatarMediaId: String = "",
+    val avatarShowName: String = "",
+    val avatarShowColor: String = "#55B1F9",
+    val workCondText: String = "",
+    val workCondIcon: String = "",
+    val tenantName: String = ""
+)
+
 data class OAChatUiState(
     val conversations: List<OAChatConversation> = emptyList(),
     val messagesByPeer: Map<String, List<OAChatMessage>> = emptyMap(),
@@ -162,9 +206,13 @@ data class OAChatUiState(
     val activePeerId: String? = null,
     val playingVoiceMsgId: String? = null,
     val shakeEventCount: Int = 0,
-    val lastShakePeerId: String? = null
+    val lastShakePeerId: String? = null,
+    val onlineStatusByUser: Map<String, OAOnlineState> = emptyMap(),
+    val myEmpProfile: OAEmpUserDetail? = null,
+    val workCondPresets: List<OAWorkCondPreset> = emptyList()
 ) {
     val totalUnreadCount: Int get() = conversations.sumOf { it.unreadCount.coerceAtLeast(0) }
+    fun onlineState(userId: String): OAOnlineState = onlineStatusByUser[userId] ?: OAOnlineState.OFFLINE
 }
 
 private data class OAEmpIMSession(
@@ -189,6 +237,8 @@ private data class ParsedStanza(
     val queryText: String,
     val bodyText: String,
     val rootText: String,
+    val statusText: String = "",
+    val deviceText: String = "",
     val hasConflict: Boolean = false,
     val errorText: String = ""
 )
@@ -240,6 +290,9 @@ object OAIMClient {
                     if (c.id == conversation.id && c.unreadCount != 0) c.copy(unreadCount = 0) else c
                 }
             )
+        }
+        if (!conversation.isGroup) {
+            scope.launch { queryOnlineStatus(listOf(conversation.id)) }
         }
         if (hadUnread) {
             scope.launch { sendClearUnreadCount(conversation.id, conversation.isGroup) }
@@ -423,6 +476,9 @@ object OAIMClient {
 
             parsed.sortByDescending { it.lastTimeMs }
             _state.update { it.copy(conversations = parsed) }
+            if (singleIds.isNotEmpty()) {
+                scope.launch { queryOnlineStatus(singleIds) }
+            }
         } catch (e: Exception) {
             _state.update { it.copy(errorMessage = e.message) }
         } finally {
@@ -1294,10 +1350,239 @@ object OAIMClient {
                 continue
             }
 
+            if (stanza.name == "presence") {
+                handlePresenceStanza(stanza)
+                continue
+            }
+
             if (stanza.name == "message") {
                 handleIncomingMessage(stanza, session)
             }
         }
+    }
+
+    suspend fun queryOnlineStatus(userIds: List<String>) {
+        val unique = userIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (unique.isEmpty()) return
+        runCatching {
+            connectIfNeeded()
+            val arr = JSONArray(unique)
+            val iq = sendIQ("http://weaver.com.cn/statuswithoutsub", "get", arr.toString())
+            val raw = iq.queryText.trim().ifEmpty { "[]" }
+            val entries = mutableListOf<JSONObject>()
+            when {
+                raw.startsWith("[") -> {
+                    val jArr = JSONArray(raw)
+                    for (i in 0 until jArr.length()) jArr.optJSONObject(i)?.let { entries.add(it) }
+                }
+                raw.startsWith("{") -> {
+                    val obj = JSONObject(raw)
+                    val cArr = obj.optJSONArray("content")
+                    if (cArr != null) {
+                        for (i in 0 until cArr.length()) cArr.optJSONObject(i)?.let { entries.add(it) }
+                    } else {
+                        entries.add(obj)
+                    }
+                }
+            }
+            if (entries.isEmpty()) return
+            _state.update { cur ->
+                val map = cur.onlineStatusByUser.toMutableMap()
+                for (entry in entries) {
+                    val allSet = mutableSetOf<String>()
+                    val allArr = entry.optJSONArray("allOnlineUsers")
+                    if (allArr != null) {
+                        for (i in 0 until allArr.length()) {
+                            val uid = allArr.optString(i)
+                            if (uid.isNotEmpty()) {
+                                allSet.add(uid)
+                                map[uid] = OAOnlineState.BOTH
+                            }
+                        }
+                    }
+                    val onArr = entry.optJSONArray("onlineUsers")
+                    if (onArr != null) {
+                        for (i in 0 until onArr.length()) {
+                            val token = onArr.optString(i)
+                            if (token.isEmpty()) continue
+                            val uid = token.substringBefore("/")
+                            if (uid.isNotEmpty() && !allSet.contains(uid)) {
+                                val dev = if (token.contains("/")) token.substringAfter("/") else "pc"
+                                map[uid] = OAOnlineState.fromToken(dev)
+                            }
+                        }
+                    }
+                    val offArr = entry.optJSONArray("offlineUsers")
+                    if (offArr != null) {
+                        for (i in 0 until offArr.length()) {
+                            val uid = offArr.optString(i)
+                            if (uid.isNotEmpty()) map[uid] = OAOnlineState.OFFLINE
+                        }
+                    }
+                }
+                cur.copy(onlineStatusByUser = map)
+            }
+        }
+    }
+
+    private fun handlePresenceStanza(stanza: ParsedStanza) {
+        val rawStatus = stanza.statusText
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&")
+            .trim()
+        if (rawStatus.startsWith("[")) {
+            val arr = runCatching { JSONArray(rawStatus) }.getOrNull() ?: return
+            _state.update { cur ->
+                val map = cur.onlineStatusByUser.toMutableMap()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val uid = keys.next()
+                        map[uid] = OAOnlineState.fromToken(obj.optString(uid))
+                    }
+                }
+                cur.copy(onlineStatusByUser = map)
+            }
+            return
+        }
+        val fromAttr = stanza.attrs["from"].orEmpty()
+        if (fromAttr.isNotEmpty()) {
+            val uid = fromAttr.substringBefore("@").substringBefore("|")
+            if (uid.isEmpty()) return
+            val pType = stanza.attrs["type"].orEmpty().lowercase(Locale.ROOT)
+            val next = if (pType == "unavailable") OAOnlineState.OFFLINE else OAOnlineState.fromToken(stanza.deviceText.ifEmpty { "pc" })
+            _state.update { cur ->
+                val map = cur.onlineStatusByUser.toMutableMap()
+                map[uid] = next
+                cur.copy(onlineStatusByUser = map)
+            }
+        }
+    }
+
+    suspend fun fetchMyProfileDetail(): OAEmpUserDetail = withContext(Dispatchers.IO) {
+        val session = ensureEmpSession()
+        val infoJSON = httpJson(
+            "GET",
+            "${session.empBaseUrl}/emp/api/baseuser/get?id=${java.net.URLEncoder.encode(session.userId, "UTF-8")}",
+            null,
+            session.accessToken
+        )
+        val arr = infoJSON.optJSONArray("userlist")
+        val u = if (arr != null && arr.length() > 0) arr.optJSONObject(0) ?: infoJSON else infoJSON
+        val deptsArr = u.optJSONArray("deptlist")
+        val pathArr = if (deptsArr != null && deptsArr.length() > 0) deptsArr.optJSONObject(0)?.optJSONArray("path") else null
+        val deptNames = mutableListOf<String>()
+        if (pathArr != null) {
+            for (i in 0 until pathArr.length()) {
+                pathArr.optString(i).takeIf { it.isNotEmpty() }?.let { deptNames.add(it) }
+            }
+        }
+        val avatarObj = u.optJSONObject("avatar") ?: JSONObject()
+        val detail = OAEmpUserDetail(
+            userId = session.userId,
+            name = u.optString("name").ifEmpty { infoJSON.optString("base_user_name") },
+            workCode = u.optString("workcode"),
+            department = deptNames.joinToString(" · "),
+            position = u.optString("position"),
+            gender = u.optInt("gender", 1),
+            mobile = u.optString("mobile"),
+            telephone = u.optString("telephone"),
+            otherphone = u.optString("otherphone"),
+            email = u.optString("email"),
+            nickName = u.optString("nick_name"),
+            avatarMediaId = avatarObj.optString("media_id"),
+            avatarShowName = avatarObj.optString("show_name"),
+            avatarShowColor = avatarObj.optString("show_color").ifEmpty { "#55B1F9" },
+            workCondText = u.optString("work_cond_txt"),
+            workCondIcon = u.optString("work_cond_icon"),
+            tenantName = u.optString("tenant_name")
+        )
+        var presets = _state.value.workCondPresets
+        if (presets.isEmpty()) {
+            val wcJSON = runCatching { httpJson("GET", "${session.empBaseUrl}/emp/api/baseuser/workcond/list", null, session.accessToken) }.getOrNull()
+            if (wcJSON != null) {
+                val list = mutableListOf<OAWorkCondPreset>()
+                for (key in listOf("syslist", "commonlist")) {
+                    val jArr = wcJSON.optJSONArray(key) ?: continue
+                    for (i in 0 until jArr.length()) {
+                        val it = jArr.optJSONObject(i) ?: continue
+                        val txt = it.optString("work_cond_txt")
+                        if (txt.isNotEmpty()) {
+                            list.add(OAWorkCondPreset(it.optString("id").ifEmpty { "${key}_$i" }, txt, it.optString("work_cond_icon")))
+                        }
+                    }
+                }
+                presets = list
+            }
+        }
+        _state.update { it.copy(myEmpProfile = detail, workCondPresets = presets) }
+        detail
+    }
+
+    suspend fun updateMyProfile(
+        name: String,
+        gender: Int,
+        email: String,
+        mobile: String,
+        telephone: String,
+        otherphone: String,
+        nickName: String,
+        newAvatarBytes: ByteArray? = null
+    ) = withContext(Dispatchers.IO) {
+        val session = ensureEmpSession()
+        var uploadedMediaId: String? = null
+        if (newAvatarBytes != null && newAvatarBytes.isNotEmpty()) {
+            val dummyConv = OAChatConversation(session.userId, session.userId, 0, name, "", 0L)
+            uploadedMediaId = uploadMedia(newAvatarBytes, "avatar.jpg", "image/jpeg", "image", "user", dummyConv, session)
+        }
+        val payload = JSONObject()
+            .put("base_user_name", name.trim())
+            .put("gender", gender)
+            .put("email", email.trim())
+            .put("mobile", mobile.trim())
+            .put("telephone", telephone.trim())
+            .put("otherphone", otherphone.trim())
+            .put("nick_name", nickName.trim())
+        if (uploadedMediaId != null) {
+            payload.put("avatar", uploadedMediaId)
+        }
+        val res = httpJson("POST", "${session.empBaseUrl}/emp/api/baseuser/update", payload, session.accessToken)
+        if (res.optInt("errcode", 0) != 0) {
+            throw OANetException(res.optString("errmsg").ifEmpty { "保存个人资料失败" })
+        }
+        runCatching { fetchMyProfileDetail() }
+    }
+
+    suspend fun updateMyWorkStatus(text: String, icon: String = "") = withContext(Dispatchers.IO) {
+        val session = ensureEmpSession()
+        val t = java.net.URLEncoder.encode(text.trim(), "UTF-8")
+        val ic = java.net.URLEncoder.encode(icon, "UTF-8")
+        val res = httpJson("GET", "${session.empBaseUrl}/emp/api/baseuser/workcond/set?work_cond_txt=$t&work_cond_icon=$ic", null, session.accessToken)
+        if (res.optInt("errcode", 0) != 0) {
+            throw OANetException(res.optString("errmsg").ifEmpty { "设置工作状态失败" })
+        }
+        _state.update { cur ->
+            cur.copy(myEmpProfile = cur.myEmpProfile?.copy(workCondText = text.trim(), workCondIcon = icon))
+        }
+    }
+
+    suspend fun loadEMPMediaBytes(context: Context, mediaId: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (mediaId.isEmpty()) return@withContext null
+        mediaDataCache[mediaId]?.let { return@withContext it }
+        val file = runCatching { downloadMediaFile(context, mediaId, null, "$mediaId.jpg") }.getOrNull() ?: return@withContext null
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
+        if (bytes.isNotEmpty()) mediaDataCache[mediaId] = bytes
+        bytes
+    }
+
+    private suspend fun ensureEmpSession(): OAEmpIMSession {
+        empSession?.let { return it }
+        val s = authenticateEMPAndGetToken()
+        empSession = s
+        _state.update { it.copy(currentUserId = s.userId, currentUserName = s.userName) }
+        return s
     }
 
     private fun handleIncomingMessage(stanza: ParsedStanza, session: OAEmpIMSession) {
@@ -1704,6 +1989,8 @@ object OAIMClient {
         var queryText = ""
         var bodyText = ""
         var rootText = ""
+        var statusText = ""
+        var deviceText = ""
         var errorText = ""
         var hasConflict = false
         var curTag = ""
@@ -1722,6 +2009,8 @@ object OAIMClient {
                         queryText = ""
                         bodyText = ""
                         rootText = ""
+                        statusText = ""
+                        deviceText = ""
                         errorText = ""
                         hasConflict = false
                     } else if (depth >= 2 && (tag == "conflict" || tag.endsWith(":conflict"))) {
@@ -1736,6 +2025,8 @@ object OAIMClient {
                         when (curTag) {
                             "query" -> queryText += t
                             "body" -> bodyText += t
+                            "status" -> statusText += t
+                            "device" -> deviceText += t
                             "text" -> errorText += t
                             stanzaName -> rootText += t
                         }
@@ -1751,6 +2042,8 @@ object OAIMClient {
                                 queryText = queryText,
                                 bodyText = bodyText,
                                 rootText = rootText,
+                                statusText = statusText,
+                                deviceText = deviceText,
                                 hasConflict = hasConflict,
                                 errorText = errorText
                             )

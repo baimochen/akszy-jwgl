@@ -4,6 +4,7 @@ import WebKit
 /// iOS 原生我的与设置页面（Apple HIG .insetGrouped 表单 + 多账号切换 + 安全护栏说明）
 struct IOSSettingsView: View {
     @EnvironmentObject var auth: Auth
+    @ObservedObject var oaStore: OAStore
     @AppStorage("fontScale") private var fontScale: Double = 1.0
     @AppStorage("oa_send_read_receipts") private var sendReadReceipts = true
 
@@ -28,6 +29,11 @@ struct IOSSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("OA 个人名片") {
+                    OAProfileSummaryCard(store: oaStore, chat: oaStore.chat)
+                        .padding(.vertical, 4)
+                }
+
                 Section("当前账号") {
                     LabeledContent("登录身份", value: auth.activeUsername.isEmpty ? "已登录教务会话" : auth.activeUsername)
                     LabeledContent("认证通道", value: "CAS + 教务原生会话")

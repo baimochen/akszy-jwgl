@@ -10,20 +10,38 @@ trap 'rm -rf "$WORK"' EXIT
 export TMPDIR="$WORK/tmp"
 mkdir -p "$TMPDIR" "$WORK/mc"
 cp -R Sources "$WORK/"
+cp -R Vendor "$WORK/"
 
 SDK_ARGS=()
+CLANG_SDK_ARGS=()
 if [ ! -e "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ] && [ ! -d "/Applications/Xcode.app" ]; then
     for cand in /Library/Developer/CommandLineTools/SDKs/MacOSX26*.sdk /Library/Developer/CommandLineTools/SDKs/MacOSX15*.sdk; do
         if [ -d "$cand" ] && [ ! -L "$cand" ]; then
             SDK_ARGS=(-sdk "$cand")
+            CLANG_SDK_ARGS=(-isysroot "$cand")
             break
         fi
     done
 fi
 
+echo "→ 编译 libamrnb.a"
+AMRV="$WORK/Vendor/amrnb"
+mkdir -p "$WORK/amr_obj"
+obj_idx=0
+for f in $(find "$AMRV" -name "*.cpp"); do
+    clang++ "${CLANG_SDK_ARGS[@]}" -O2 -DDISABLE_AMRNB_DECODER -Wno-everything \
+        -I"$AMRV" -I"$AMRV/oscl" -I"$AMRV/common_dec_include" \
+        -I"$AMRV/common_include" -I"$AMRV/common_src" \
+        -I"$AMRV/enc_include" -I"$AMRV/enc_src" \
+        -c "$f" -o "$WORK/amr_obj/${obj_idx}_$(basename "$f" .cpp).o"
+    obj_idx=$((obj_idx + 1))
+done
+ar rcs "$WORK/libamrnb.a" "$WORK"/amr_obj/*.o
+
 echo "→ 编译 ${SDK_ARGS[*]}"
 swiftc "${SDK_ARGS[@]}" -O -parse-as-library -module-cache-path "$WORK/mc" \
-       "$WORK"/Sources/*.swift -o "$WORK/AkszyJW"
+       -import-objc-header "$AMRV/akszy_amr_helper.h" \
+       "$WORK"/Sources/*.swift "$WORK/libamrnb.a" -lc++ -o "$WORK/AkszyJW"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

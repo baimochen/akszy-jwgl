@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Binding var fontScale: Double
+    @ObservedObject var oaStore: OAStore
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var auth: Auth
     @AppStorage("oa_send_read_receipts") private var sendReadReceipts = true
@@ -32,6 +33,10 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    OAProfileSummaryCard(store: oaStore, chat: oaStore.chat)
+
+                    Divider()
+
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text("字体大小").font(AppFont.f(12))

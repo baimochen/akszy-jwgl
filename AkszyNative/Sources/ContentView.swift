@@ -413,7 +413,7 @@ struct ContentView: View {
             }
         }
         .searchable(text: $query, placement: .sidebar, prompt: "模糊搜索全部功能（教务 / OA / 学工）")
-        .sheet(isPresented: $showSettings) { SettingsView(fontScale: $fontScale) }
+        .sheet(isPresented: $showSettings) { SettingsView(fontScale: $fontScale, oaStore: oaStore) }
         .onChange(of: fontScale) { _, v in AppFont.scale = v }
         .onAppear { AppFont.scale = fontScale }
         .onChange(of: selection) { _, _ in refresh(force: false) }

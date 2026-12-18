@@ -244,7 +244,70 @@ struct OAChatMessage: Identifiable, Hashable {
     }
 }
 
-/// 跨平台语音录制器（macOS / iOS 使用 AAC .m4a 编码，体积小且 Apple/Android 均可原生解码）
+/// 同事在线状态（对齐 E-Mobile `<presence>` / `statuswithoutsub`）
+enum OAOnlineState: String, Hashable {
+    case offline
+    case pc
+    case mobile
+    case both
+
+    var isOnline: Bool { self != .offline }
+
+    var badgeText: String {
+        switch self {
+        case .pc: return "电脑在线"
+        case .mobile: return "手机在线"
+        case .both: return "电脑+手机在线"
+        case .offline: return "离线"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .pc: return "电脑"
+        case .mobile: return "手机"
+        case .both: return "双端"
+        case .offline: return ""
+        }
+    }
+
+    static func fromStatusToken(_ raw: String) -> OAOnlineState {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pc", "web", "1": return .pc
+        case "mobile", "ios", "android": return .mobile
+        case "all", "2", "both": return .both
+        default: return .offline
+        }
+    }
+}
+
+struct OAWorkCondPreset: Identifiable, Hashable {
+    let id: String
+    let text: String
+    let icon: String
+}
+
+struct OAEmpUserDetail: Equatable {
+    var userId: String = ""
+    var name: String = ""
+    var workCode: String = ""
+    var department: String = ""
+    var position: String = ""
+    var gender: Int = 1 // 1=男, 2=女
+    var mobile: String = ""
+    var telephone: String = ""
+    var otherphone: String = ""
+    var email: String = ""
+    var nickName: String = ""
+    var avatarMediaId: String = ""
+    var avatarShowName: String = ""
+    var avatarShowColor: String = "#55B1F9"
+    var workCondText: String = ""
+    var workCondIcon: String = ""
+    var tenantName: String = ""
+}
+
+/// 跨平台语音录制器（8kHz 16-bit 单声道 PCM 录制后编码为标准 #!AMR\n，兼容官方 E-Mobile 与双端播放）
 @MainActor
 final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     @Published var isRecording = false
@@ -252,7 +315,7 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
     @Published var lastError: String? = nil
 
     private var recorder: AVAudioRecorder?
-    private var outputURL: URL?
+    private var rawPCMURL: URL?
     private var timer: Timer?
     private var startedAt: Date?
 
@@ -287,12 +350,14 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAVoiceOut", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("\(UUID().uuidString.lowercased()).m4a")
+        let url = dir.appendingPathComponent("\(UUID().uuidString.lowercased()).wav")
         let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 16000,
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
+            AVSampleRateKey: 8000.0,
             AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
         ]
         do {
             let rec = try AVAudioRecorder(url: url, settings: settings)
@@ -302,7 +367,7 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
                 return false
             }
             recorder = rec
-            outputURL = url
+            rawPCMURL = url
             startedAt = Date()
             elapsedSeconds = 0
             isRecording = true
@@ -329,13 +394,73 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
         isRecording = false
         elapsedSeconds = 0
         startedAt = nil
-        guard let url = outputURL else { return nil }
-        outputURL = nil
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        guard let wavURL = rawPCMURL else { return nil }
+        rawPCMURL = nil
         if cancel {
-            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: wavURL)
             return nil
         }
-        return (url, dur)
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+        guard let amrURL = Self.encodeWAVToAMR(wavURL: wavURL) else {
+            lastError = "语音编码为 AMR 失败"
+            return nil
+        }
+        return (amrURL, dur)
+    }
+
+    private static func encodeWAVToAMR(wavURL: URL) -> URL? {
+        guard let file = try? AVAudioFile(forReading: wavURL) else { return nil }
+        let targetFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 8000, channels: 1, interleaved: true)!
+        let frameCount = AVAudioFrameCount(max(1, file.length))
+        guard let srcBuffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frameCount) else { return nil }
+        do {
+            try file.read(into: srcBuffer)
+        } catch {
+            return nil
+        }
+        let pcmSamples: [Int16]
+        if file.processingFormat.sampleRate == 8000 && file.processingFormat.channelCount == 1 && file.processingFormat.commonFormat == .pcmFormatInt16,
+           let ch = srcBuffer.int16ChannelData {
+            pcmSamples = Array(UnsafeBufferPointer(start: ch[0], count: Int(srcBuffer.frameLength)))
+        } else if let converter = AVAudioConverter(from: file.processingFormat, to: targetFormat) {
+            let ratio = 8000.0 / file.processingFormat.sampleRate
+            let outCap = AVAudioFrameCount(max(160, Double(srcBuffer.frameLength) * ratio + 160))
+            guard let outBuf = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCap) else { return nil }
+            var supplied = false
+            var convErr: NSError?
+            let status = converter.convert(to: outBuf, error: &convErr) { _, outStatus in
+                if supplied {
+                    outStatus.pointee = .noDataNow
+                    return nil
+                }
+                supplied = true
+                outStatus.pointee = .haveData
+                return srcBuffer
+            }
+            guard status != .error, let ch = outBuf.int16ChannelData, outBuf.frameLength > 0 else { return nil }
+            pcmSamples = Array(UnsafeBufferPointer(start: ch[0], count: Int(outBuf.frameLength)))
+        } else {
+            return nil
+        }
+        guard !pcmSamples.isEmpty else { return nil }
+        let cap = 6 + ((pcmSamples.count / 160) + 2) * 32
+        var outBytes = [UInt8](repeating: 0, count: cap)
+        let written = pcmSamples.withUnsafeBufferPointer { ptr -> Int32 in
+            guard let base = ptr.baseAddress else { return -1 }
+            return akszy_encode_amrnb(base, pcmSamples.count, &outBytes, cap)
+        }
+        guard written > 6 else { return nil }
+        let amrURL = wavURL.deletingPathExtension().appendingPathExtension("amr")
+        do {
+            try Data(outBytes.prefix(Int(written))).write(to: amrURL)
+            return amrURL
+        } catch {
+            return nil
+        }
     }
 }
 
@@ -486,6 +611,9 @@ final class OAChatStore: ObservableObject {
     @Published var shakeEventCount: Int = 0
     @Published var lastShakePeerId: String? = nil
     @Published var playingVoiceMsgId: String? = nil
+    @Published var onlineStatusByUser: [String: OAOnlineState] = [:]
+    @Published var myEmpProfile: OAEmpUserDetail? = nil
+    @Published var workCondPresets: [OAWorkCondPreset] = []
     @Published var sendReadReceipts: Bool = {
         let key = "oa_send_read_receipts"
         return UserDefaults.standard.object(forKey: key) as? Bool ?? true
@@ -764,6 +892,9 @@ final class OAChatStore: ObservableObject {
                     notifiedMsgIds.insert(conv.lastMsgId)
                 }
             }
+            if !singlePeerIds.isEmpty {
+                Task { await queryOnlineStatus(userIds: singlePeerIds) }
+            }
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -773,6 +904,9 @@ final class OAChatStore: ObservableObject {
         activePeerId = conversation.id
         let hadUnread = conversations.first(where: { $0.id == conversation.id })?.unreadCount ?? 0
         clearConversationUnreadLocal(peerId: conversation.id)
+        if !conversation.isGroup {
+            Task { await queryOnlineStatus(userIds: [conversation.id]) }
+        }
         if hadUnread > 0 {
             Task { await sendClearUnreadCount(peerId: conversation.id, isGroup: conversation.isGroup) }
         }
@@ -1116,8 +1250,7 @@ final class OAChatStore: ObservableObject {
             let extraStr = try self.encodeExtra(
                 session: session,
                 msgId: msgId,
-                receiverId: conversation.id,
-                overrides: ["voice_format": "m4a"]
+                receiverId: conversation.id
             )
             return [
                 "objectName": "RC:VcMsg",
@@ -1370,6 +1503,7 @@ final class OAChatStore: ObservableObject {
                 try? session.setActive(true)
                 #endif
                 let player = try AVAudioPlayer(contentsOf: fileURL)
+                player.prepareToPlay()
                 guard player.play() else {
                     errorMessage = "无法播放该语音消息"
                     return
@@ -1762,10 +1896,242 @@ final class OAChatStore: ObservableObject {
                 }
             }
 
+            if node.name == "presence" {
+                handlePresenceStanza(node)
+                continue
+            }
+
             if node.name == "message" {
                 await handleIncomingMessageStanza(node, session: session, task: task)
             }
         }
+    }
+
+    // MARK: - 在线状态查询与实时 Presence 解析
+
+    func onlineState(for userId: String) -> OAOnlineState {
+        onlineStatusByUser[userId] ?? .offline
+    }
+
+    func queryOnlineStatus(userIds: [String]) async {
+        let unique = Array(Set(userIds.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }))
+        guard !unique.isEmpty else { return }
+        do {
+            try await connectIfNeeded()
+            let bodyData = try JSONSerialization.data(withJSONObject: unique)
+            let bodyStr = String(decoding: bodyData, as: UTF8.self)
+            let iq = try await sendIQ(xmlns: "http://weaver.com.cn/statuswithoutsub", type: "get", jsonBody: bodyStr)
+            let rawText = iq.firstChild(named: "query")?.text ?? "[]"
+            guard let data = rawText.data(using: .utf8),
+                  let parsedAny = try? JSONSerialization.jsonObject(with: data) else { return }
+            let entries: [[String: Any]]
+            if let arr = parsedAny as? [[String: Any]] {
+                entries = arr
+            } else if let dict = parsedAny as? [String: Any] {
+                if let contentArr = dict["content"] as? [[String: Any]] {
+                    entries = contentArr
+                } else {
+                    entries = [dict]
+                }
+            } else {
+                return
+            }
+            var updated = onlineStatusByUser
+            for entry in entries {
+                let allOnline = Set((entry["allOnlineUsers"] as? [Any] ?? []).map { Self.str($0) })
+                for uid in allOnline where !uid.isEmpty {
+                    updated[uid] = .both
+                }
+                for raw in (entry["onlineUsers"] as? [Any] ?? []).map({ Self.str($0) }) where !raw.isEmpty {
+                    let parts = raw.split(separator: "/", maxSplits: 1).map(String.init)
+                    let uid = parts[0]
+                    guard !uid.isEmpty, !allOnline.contains(uid) else { continue }
+                    let dev = parts.count > 1 ? parts[1] : "pc"
+                    updated[uid] = OAOnlineState.fromStatusToken(dev)
+                }
+                for uid in (entry["offlineUsers"] as? [Any] ?? []).map({ Self.str($0) }) where !uid.isEmpty {
+                    updated[uid] = .offline
+                }
+            }
+            onlineStatusByUser = updated
+        } catch {
+            // 在线状态非关键链路，失败时不弹阻断错误
+        }
+    }
+
+    private func handlePresenceStanza(_ node: OAXMLNode) {
+        let statusText = (node.firstChild(named: "status")?.text ?? "")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = statusText.data(using: .utf8),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            var updated = onlineStatusByUser
+            for item in arr {
+                for (uid, rawVal) in item {
+                    updated[uid] = OAOnlineState.fromStatusToken(Self.str(rawVal))
+                }
+            }
+            onlineStatusByUser = updated
+            return
+        }
+        if let fromAttr = node.attributes["from"], !fromAttr.isEmpty {
+            let uid = Self.extractUserId(from: fromAttr)
+            guard !uid.isEmpty else { return }
+            let presType = (node.attributes["type"] ?? "").lowercased()
+            if presType == "unavailable" {
+                onlineStatusByUser[uid] = .offline
+            } else {
+                let dev = node.firstChild(named: "device")?.text ?? "pc"
+                onlineStatusByUser[uid] = OAOnlineState.fromStatusToken(dev)
+            }
+        }
+    }
+
+    // MARK: - 个人 OA 资料、头像与工作状态
+
+    @discardableResult
+    func fetchMyProfileDetail() async throws -> OAEmpUserDetail {
+        let session = try await ensureEmpSession()
+        let baseURL = session.empBaseURL.appendingPathComponent("emp/api/baseuser/get")
+        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "id", value: session.userId)]
+        let infoJSON = try await getEMPJSON(url: comps.url!, accessToken: session.accessToken)
+        let list = infoJSON["userlist"] as? [[String: Any]] ?? []
+        let u = list.first ?? infoJSON
+
+        let depts = (u["deptlist"] as? [[String: Any]] ?? []).first?["path"] as? [String] ?? []
+        let avatarObj = u["avatar"] as? [String: Any] ?? [:]
+
+        let detail = OAEmpUserDetail(
+            userId: session.userId,
+            name: Self.str(u["name"]).isEmpty ? Self.str(infoJSON["base_user_name"]) : Self.str(u["name"]),
+            workCode: Self.str(u["workcode"]),
+            department: depts.joined(separator: " · "),
+            position: Self.str(u["position"]),
+            gender: Int(Self.str(u["gender"])) ?? 1,
+            mobile: Self.str(u["mobile"]),
+            telephone: Self.str(u["telephone"]),
+            otherphone: Self.str(u["otherphone"]),
+            email: Self.str(u["email"]),
+            nickName: Self.str(u["nick_name"]),
+            avatarMediaId: Self.str(avatarObj["media_id"]),
+            avatarShowName: Self.str(avatarObj["show_name"]),
+            avatarShowColor: Self.str(avatarObj["show_color"]).isEmpty ? "#55B1F9" : Self.str(avatarObj["show_color"]),
+            workCondText: Self.str(u["work_cond_txt"]),
+            workCondIcon: Self.str(u["work_cond_icon"]),
+            tenantName: Self.str(u["tenant_name"])
+        )
+        myEmpProfile = detail
+
+        if workCondPresets.isEmpty {
+            let wcURL = session.empBaseURL.appendingPathComponent("emp/api/baseuser/workcond/list")
+            let wcJSON = try await getEMPJSON(url: wcURL, accessToken: session.accessToken)
+            let sys = wcJSON["syslist"] as? [[String: Any]] ?? []
+            let common = wcJSON["commonlist"] as? [[String: Any]] ?? []
+            workCondPresets = (sys + common).enumerated().map { idx, item in
+                OAWorkCondPreset(
+                    id: Self.str(item["id"]).isEmpty ? "wc_\(idx)" : Self.str(item["id"]),
+                    text: Self.str(item["work_cond_txt"]),
+                    icon: Self.str(item["work_cond_icon"])
+                )
+            }.filter { !$0.text.isEmpty }
+        }
+        return detail
+    }
+
+    func updateMyProfile(
+        name: String,
+        gender: Int,
+        email: String,
+        mobile: String,
+        telephone: String,
+        otherphone: String,
+        nickName: String,
+        newAvatarData: Data? = nil
+    ) async throws {
+        let session = try await ensureEmpSession()
+        var uploadedMediaId: String? = nil
+        if let newAvatarData, !newAvatarData.isEmpty {
+            let dummyConv = OAChatConversation(
+                id: session.userId,
+                targetId: session.userId,
+                targetType: 0,
+                title: name,
+                lastContent: "",
+                lastTimeMs: 0,
+                lastSendId: "",
+                lastMsgId: "",
+                unreadCount: 0
+            )
+            uploadedMediaId = try await uploadMedia(
+                data: newAvatarData,
+                filename: "avatar.jpg",
+                mimeType: "image/jpeg",
+                mediaType: "image",
+                from: "user",
+                conversation: dummyConv,
+                session: session
+            )
+        }
+        var payload: [String: Any] = [
+            "base_user_name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "gender": gender,
+            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
+            "mobile": mobile.trimmingCharacters(in: .whitespacesAndNewlines),
+            "telephone": telephone.trimmingCharacters(in: .whitespacesAndNewlines),
+            "otherphone": otherphone.trimmingCharacters(in: .whitespacesAndNewlines),
+            "nick_name": nickName.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        if let uploadedMediaId {
+            payload["avatar"] = uploadedMediaId
+        }
+        let res = try await postEMPJSON(
+            url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/update"),
+            json: payload,
+            accessToken: session.accessToken
+        )
+        if (res["errcode"] as? Int ?? 0) != 0 {
+            throw OAIMError.authFailed(Self.str(res["errmsg"]).isEmpty ? "保存个人资料失败" : Self.str(res["errmsg"]))
+        }
+        _ = try? await fetchMyProfileDetail()
+    }
+
+    func updateMyWorkStatus(text: String, icon: String = "") async throws {
+        let session = try await ensureEmpSession()
+        var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/workcond/set"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [
+            URLQueryItem(name: "work_cond_txt", value: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+            URLQueryItem(name: "work_cond_icon", value: icon),
+        ]
+        let res = try await getEMPJSON(url: comps.url!, accessToken: session.accessToken)
+        if (res["errcode"] as? Int ?? 0) != 0 {
+            throw OAIMError.authFailed(Self.str(res["errmsg"]).isEmpty ? "设置工作状态失败" : Self.str(res["errmsg"]))
+        }
+        if var cur = myEmpProfile {
+            cur.workCondText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            cur.workCondIcon = icon
+            myEmpProfile = cur
+        }
+    }
+
+    func loadEMPMediaImageData(mediaId: String) async -> Data? {
+        guard !mediaId.isEmpty else { return nil }
+        if let cached = cachedMediaData[mediaId] { return cached }
+        guard let url = try? await downloadMediaFile(mediaId: mediaId, fileName: "\(mediaId).jpg"),
+              let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        cachedMediaData[mediaId] = data
+        return data
+    }
+
+    private func ensureEmpSession() async throws -> OAEmpIMSession {
+        if let s = empSession { return s }
+        let s = try await authenticateEMPAndGetIMToken()
+        empSession = s
+        currentUserId = s.userId
+        currentUserName = s.userName
+        return s
     }
 
     private func completeHandshake(throwing error: Error?) {
