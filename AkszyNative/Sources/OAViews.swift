@@ -852,6 +852,10 @@ struct OAChatThreadPane: View {
     @State private var audioTouchDownAt: Date? = nil
     @State private var isCancelVoiceDrag = false
     @State private var recordedPreview: (url: URL, duration: Int, bars: [CGFloat])? = nil
+    @State private var replyingToMessage: OAChatMessage? = nil
+    @State private var peerContactSheet: OAContactPerson? = nil
+    @State private var loadingPeerContact = false
+    @State private var pendingScrollTargetId: String? = nil
 
     private static let iMessageBlue = Color(red: 0.0, green: 0.478, blue: 1.0)
 
@@ -873,7 +877,7 @@ struct OAChatThreadPane: View {
     }
 
     private var lastOutgoingId: String? {
-        messages.last(where: { $0.fromUserId == chat.currentUserId && !$0.isShakeMessage && !$0.isNoShakeHint })?.id
+        messages.last(where: { $0.fromUserId == chat.currentUserId && !$0.isSystemBannerMessage })?.id
     }
 
     var body: some View {
@@ -916,12 +920,11 @@ struct OAChatThreadPane: View {
                         let isMine = msg.fromUserId == chat.currentUserId
                         let showTimeDivider = shouldShowTimestamp(current: msg, previous: prevMsg)
                         let sameSenderNext = nextMsg != nil
-                            && !nextMsg!.isShakeMessage
-                            && !nextMsg!.isNoShakeHint
+                            && !nextMsg!.isSystemBannerMessage
                             && nextMsg!.fromUserId == msg.fromUserId
                             && !shouldShowTimestamp(current: nextMsg!, previous: msg)
                         let isLastInRun = !sameSenderNext
-                        let topPad: CGFloat = showTimeDivider ? 10 : ((prevMsg?.fromUserId == msg.fromUserId) ? 3 : 10)
+                        let topPad: CGFloat = showTimeDivider ? 10 : ((prevMsg != nil && !prevMsg!.isSystemBannerMessage && prevMsg?.fromUserId == msg.fromUserId) ? 3 : 10)
 
                         VStack(spacing: 0) {
                             if showTimeDivider {
@@ -932,7 +935,19 @@ struct OAChatThreadPane: View {
                                     .padding(.bottom, 8)
                             }
 
-                            if msg.isShakeMessage || msg.isNoShakeHint {
+                            if msg.isWithdrawMessage || msg.isDeletedMessage {
+                                HStack {
+                                    Spacer()
+                                    Text(withdrawBannerText(for: msg))
+                                        .font(AppFont.f(11.5))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                    Spacer()
+                                }
+                                .padding(.top, 10)
+                            } else if msg.isShakeMessage || msg.isNoShakeHint {
                                 HStack {
                                     Spacer()
                                     HStack(spacing: 5) {
@@ -941,7 +956,7 @@ struct OAChatThreadPane: View {
                                         Text(
                                             msg.isNoShakeHint
                                                 ? msg.content
-                                                : (isMine ? "您发送了一个窗口抖动" : "\(conversation.title) 给您发送了一个窗口抖动")
+                                                : (isMine ? "您发送了一个窗口抖动" : "\(liveConversation.title) 给您发送了一个窗口抖动")
                                         )
                                     }
                                     .font(AppFont.f(11.5))
@@ -957,6 +972,10 @@ struct OAChatThreadPane: View {
                                     if isMine { Spacer(minLength: 44) }
 
                                     VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
+                                        if !msg.replyMsgId.isEmpty {
+                                            quotedReferencePill(replyMsgId: msg.replyMsgId, isMine: isMine)
+                                        }
+
                                         HStack(alignment: .center, spacing: 6) {
                                             messageBubbleContent(msg: msg, isMine: isMine, isLastInRun: isLastInRun)
 
@@ -1009,6 +1028,13 @@ struct OAChatThreadPane: View {
                     }
                 }
             }
+            .onChange(of: pendingScrollTargetId) { _, target in
+                guard let target else { return }
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    proxy.scrollTo(target, anchor: .center)
+                }
+                pendingScrollTargetId = nil
+            }
             .onAppear {
                 if let last = messages.last {
                     proxy.scrollTo(last.id, anchor: .bottom)
@@ -1032,6 +1058,12 @@ struct OAChatThreadPane: View {
                 Menu {
                     if !conversation.isGroup {
                         Button {
+                            openPeerContactProfile()
+                        } label: {
+                            Label("查看个人信息", systemImage: "person.crop.circle")
+                        }
+
+                        Button {
                             chat.sendReadReceipts.toggle()
                         } label: {
                             Label(
@@ -1046,7 +1078,7 @@ struct OAChatThreadPane: View {
                         Label("刷新历史记录", systemImage: "arrow.clockwise")
                     }
                 } label: {
-                    if chat.loadingHistoryPeerId == conversation.id {
+                    if chat.loadingHistoryPeerId == conversation.id || loadingPeerContact {
                         ProgressView()
                     } else {
                         Image(systemName: "ellipsis")
@@ -1055,6 +1087,7 @@ struct OAChatThreadPane: View {
             }
         }
         #endif
+        .oaContactSheet($peerContactSheet, store: store)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             appleMessagesComposerBar
         }
@@ -1220,6 +1253,15 @@ struct OAChatThreadPane: View {
             }
             if !conversation.isGroup {
                 Button {
+                    openPeerContactProfile()
+                } label: {
+                    Label("个人信息", systemImage: "person.crop.circle")
+                        .font(AppFont.f(11))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
                     chat.sendReadReceipts.toggle()
                 } label: {
                     Label(
@@ -1259,6 +1301,39 @@ struct OAChatThreadPane: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .adaptiveFloatingGlass(in: Capsule(), tint: Color.red.opacity(0.10), interactive: false)
+            }
+
+            if let replyMsg = replyingToMessage {
+                HStack(spacing: 8) {
+                    Capsule()
+                        .fill(Self.iMessageBlue)
+                        .frame(width: 3, height: 22)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("回复 \(replyMsg.fromUserId == chat.currentUserId ? "我" : liveConversation.title)")
+                            .font(AppFont.f(11, .semibold))
+                            .foregroundStyle(Self.iMessageBlue)
+                        Text(replyMsg.content)
+                            .font(AppFont.f(12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            replyingToMessage = nil
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 17))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .adaptiveFloatingGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
+                .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if showMorePanel {
@@ -1710,6 +1785,7 @@ struct OAChatThreadPane: View {
             OAChatImageBubble(chat: chat, message: msg, groupId: groupId, isMine: isMine) {
                 previewImageMsg = msg
             }
+            .contextMenu { messageActionContextMenu(msg: msg, groupId: groupId) }
         } else if msg.isVideoAttachment {
             OAChatVideoBubble(
                 chat: chat,
@@ -1720,6 +1796,7 @@ struct OAChatThreadPane: View {
             ) {
                 openVideoMessage(msg)
             }
+            .contextMenu { messageActionContextMenu(msg: msg, groupId: groupId) }
         } else if msg.isAttachmentMessage {
             OAChatFileBubble(
                 message: msg,
@@ -1728,6 +1805,7 @@ struct OAChatThreadPane: View {
             ) {
                 openFileMessage(msg)
             }
+            .contextMenu { messageActionContextMenu(msg: msg, groupId: groupId) }
         } else if msg.isVoiceMessage {
             let isPlaying = chat.playingVoiceMsgId == msg.id
             let dur = max(1, msg.voiceDuration)
@@ -1788,11 +1866,7 @@ struct OAChatThreadPane: View {
                 chat.ensureWaveformBars(for: msg)
             }
             .contextMenu {
-                Button {
-                    chat.togglePlayVoice(message: msg, groupId: groupId)
-                } label: {
-                    Label(isPlaying ? "暂停播放" : "播放语音", systemImage: isPlaying ? "pause.circle" : "play.circle")
-                }
+                messageActionContextMenu(msg: msg, groupId: groupId)
             }
         } else {
             Text(msg.content)
@@ -1807,12 +1881,117 @@ struct OAChatThreadPane: View {
                     in: shape
                 )
                 .contextMenu {
-                    Button {
-                        PlatformPasteboard.copy(msg.content)
-                    } label: {
-                        Label("复制消息", systemImage: "doc.on.doc")
-                    }
+                    messageActionContextMenu(msg: msg, groupId: groupId)
                 }
+        }
+    }
+
+    @ViewBuilder
+    private func messageActionContextMenu(msg: OAChatMessage, groupId: String?) -> some View {
+        if msg.isVoiceMessage {
+            let isPlaying = chat.playingVoiceMsgId == msg.id
+            Button {
+                chat.togglePlayVoice(message: msg, groupId: groupId)
+            } label: {
+                Label(isPlaying ? "暂停播放" : "播放语音", systemImage: isPlaying ? "pause.circle" : "play.circle")
+            }
+        } else if !msg.isImageMessage && !msg.isAttachmentMessage {
+            Button {
+                PlatformPasteboard.copy(msg.content)
+            } label: {
+                Label("复制", systemImage: "doc.on.doc")
+            }
+        }
+
+        Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                replyingToMessage = msg
+            }
+        } label: {
+            Label("引用", systemImage: "arrowshape.turn.up.left")
+        }
+
+        Button {
+            Task { await chat.withdrawMessage(msg, in: liveConversation) }
+        } label: {
+            Label("撤回", systemImage: "arrow.uturn.backward")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            Task { await chat.deleteMessage(msg, in: liveConversation) }
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder
+    private func quotedReferencePill(replyMsgId: String, isMine: Bool) -> some View {
+        let quoted = messages.first(where: { $0.id == replyMsgId })
+        let senderText: String = {
+            guard let q = quoted else { return "引用消息" }
+            return q.fromUserId == chat.currentUserId ? "我" : liveConversation.title
+        }()
+        let previewText: String = {
+            guard let q = quoted else { return "原消息已不可见" }
+            if q.isWithdrawMessage { return "原消息已撤回" }
+            if q.isDeletedMessage { return "原消息已删除" }
+            return q.content
+        }()
+
+        Button {
+            if let q = quoted {
+                pendingScrollTargetId = q.id
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Capsule()
+                    .fill(isMine ? Self.iMessageBlue.opacity(0.7) : Color.secondary.opacity(0.6))
+                    .frame(width: 2.5, height: 14)
+                Text("\(senderText)：\(previewText)")
+                    .font(AppFont.f(11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func withdrawBannerText(for msg: OAChatMessage) -> String {
+        if msg.isDeletedMessage { return "该消息已删除" }
+        let myId = chat.currentUserId
+        let wUser = msg.withdrawUserId.isEmpty ? msg.fromUserId : msg.withdrawUserId
+        let wFrom = msg.withdrawFromUserId.isEmpty ? msg.fromUserId : msg.withdrawFromUserId
+        if wUser == myId {
+            if wFrom != myId && !wFrom.isEmpty {
+                return "你撤回了 \(liveConversation.title) 的一条消息"
+            }
+            return "你撤回了一条消息"
+        } else {
+            if wFrom == myId {
+                return "\(liveConversation.title) 撤回了你的一条消息"
+            }
+            return "\(liveConversation.title) 撤回了一条消息"
+        }
+    }
+
+    private func openPeerContactProfile() {
+        let conv = liveConversation
+        guard !conv.isGroup, !loadingPeerContact else { return }
+        loadingPeerContact = true
+        Task {
+            defer { loadingPeerContact = false }
+            let person = await chat.fetchContactDetail(
+                userId: conv.id,
+                fallbackTitle: conv.title,
+                fallbackPosition: conv.position,
+                fallbackAvatar: conv.avatarPath
+            )
+            peerContactSheet = person
         }
     }
 
@@ -1933,8 +2112,10 @@ struct OAChatThreadPane: View {
     private func submit() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        let replyTarget = replyingToMessage
         draft = ""
-        Task { await chat.sendTextMessage(to: conversation, text: text) }
+        replyingToMessage = nil
+        Task { await chat.sendTextMessage(to: conversation, text: text, replyTo: replyTarget) }
     }
 }
 
@@ -3033,7 +3214,12 @@ struct OAContactDetailSheet: View {
             }
             .task(id: person.avatarPath) {
                 if !person.avatarPath.isEmpty {
-                    avatarImg = await store.loadAvatarImage(path: person.avatarPath)
+                    if let img = await store.loadAvatarImage(path: person.avatarPath) {
+                        avatarImg = img
+                    } else if let empData = await store.chat.loadEMPMediaImageData(mediaId: person.avatarPath),
+                              let empImg = PlatformImage(data: empData) {
+                        avatarImg = empImg
+                    }
                 }
             }
             .sheet(item: $directChatConv) { conv in

@@ -20,9 +20,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -39,6 +41,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -51,7 +54,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -351,7 +356,7 @@ fun OAChatTabScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun OAChatThreadScreen(
     conversation: OAChatConversation,
@@ -360,6 +365,7 @@ fun OAChatThreadScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     val messages = chat.messagesByPeer[conversation.id] ?: emptyList()
@@ -370,6 +376,11 @@ fun OAChatThreadScreen(
     var previewVideoFile by remember { mutableStateOf<File?>(null) }
     var downloadingMsgId by remember { mutableStateOf<String?>(null) }
     var localActionError by remember { mutableStateOf<String?>(null) }
+    var replyingToMessage by remember { mutableStateOf<OAChatMessage?>(null) }
+    var actionMenuMessage by remember { mutableStateOf<OAChatMessage?>(null) }
+    var showTopMenu by remember { mutableStateOf(false) }
+    var peerContactDetail by remember { mutableStateOf<OAContactPerson?>(null) }
+    var loadingPeerContact by remember { mutableStateOf(false) }
 
     // 语音录制 & 微信式底部输入栏状态（AMR-NB 8kHz 单声道 12.2kbps）
     var isVoiceMode by remember { mutableStateOf(false) }
@@ -478,14 +489,55 @@ fun OAChatThreadScreen(
     fun sendNow() {
         val text = draft.trim()
         if (text.isEmpty()) return
+        val replyId = replyingToMessage?.id
         draft = ""
-        vm.sendIMText(conversation, text)
+        replyingToMessage = null
+        vm.sendIMText(conversation, text, replyToMsgId = replyId)
+    }
+
+    val liveConv = chat.conversations.firstOrNull { it.id == conversation.id } ?: conversation
+
+    fun openPeerProfile() {
+        if (liveConv.isGroup || loadingPeerContact) return
+        loadingPeerContact = true
+        scope.launch {
+            val detail = vm.fetchOAContactDetail(
+                userId = liveConv.id,
+                fallbackTitle = liveConv.title,
+                fallbackPosition = liveConv.position
+            )
+            peerContactDetail = detail
+            loadingPeerContact = false
+        }
+    }
+
+    fun snippetForQuote(m: OAChatMessage): String = when {
+        m.isWithdrawMessage -> "该消息已撤回"
+        m.isDeletedMessage -> "该消息已删除"
+        m.isImageMessage -> "[图片]"
+        m.isVoiceMessage -> "[语音] ${maxOf(1, m.voiceDuration)}\""
+        m.isVideoAttachment -> "[视频] ${m.resolvedFileName}"
+        m.isAttachmentMessage -> "[文件] ${m.resolvedFileName}"
+        else -> m.content.trim().ifEmpty { "[消息]" }
+    }
+
+    fun withdrawBannerText(m: OAChatMessage): String {
+        if (m.isDeletedMessage) return "消息已删除"
+        val myId = chat.currentUserId
+        val actor = m.withdrawUserId.ifEmpty { m.fromUserId }
+        val originalOwner = m.withdrawFromUserId.ifEmpty { m.fromUserId }
+        return when {
+            actor == myId && originalOwner != myId && originalOwner.isNotEmpty() ->
+                "你撤回了 ${liveConv.title} 的一条消息"
+            actor == myId -> "你撤回了一条消息"
+            originalOwner == myId -> "${liveConv.title} 撤回了你的一条消息"
+            else -> "${liveConv.title} 撤回了一条消息"
+        }
     }
 
     Scaffold(
         modifier = Modifier.offset { IntOffset(shakeOffsetX.value.roundToInt(), 0) },
         topBar = {
-            val liveConv = chat.conversations.firstOrNull { it.id == conversation.id } ?: conversation
             val online = if (!liveConv.isGroup) chat.onlineState(liveConv.id) else OAOnlineState.OFFLINE
             val isTeacher = !liveConv.isGroup && (
                 liveConv.position.contains("教师") || liveConv.position.contains("老师")
@@ -565,19 +617,52 @@ fun OAChatThreadScreen(
                     }
                 },
                 actions = {
-                    if (!conversation.isGroup) {
-                        TextButton(onClick = { vm.setSendReadReceipts(!chat.sendReadReceipts) }) {
-                            Icon(
-                                if (chat.sendReadReceipts) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (chat.sendReadReceipts) "回执开" else "回执关", style = MaterialTheme.typography.labelMedium)
-                        }
+                    if (loadingPeerContact) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.padding(end = 8.dp).size(18.dp)
+                        )
                     }
-                    IconButton(onClick = { vm.loadIMHistory(conversation) }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新记录")
+                    Box {
+                        IconButton(onClick = { showTopMenu = true }) {
+                            Icon(Icons.Rounded.MoreHoriz, contentDescription = "聊天菜单")
+                        }
+                        DropdownMenu(
+                            expanded = showTopMenu,
+                            onDismissRequest = { showTopMenu = false }
+                        ) {
+                            if (!liveConv.isGroup) {
+                                DropdownMenuItem(
+                                    text = { Text("查看个人信息") },
+                                    leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                    onClick = {
+                                        showTopMenu = false
+                                        openPeerProfile()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (chat.sendReadReceipts) "发送已读回执：已开启" else "发送已读回执：已关闭") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (chat.sendReadReceipts) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showTopMenu = false
+                                        vm.setSendReadReceipts(!chat.sendReadReceipts)
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("刷新聊天记录") },
+                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                onClick = {
+                                    showTopMenu = false
+                                    vm.loadIMHistory(conversation)
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -592,6 +677,59 @@ fun OAChatThreadScreen(
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                         )
+                    }
+
+                    replyingToMessage?.let { quoted ->
+                        val senderLabel = if (quoted.fromUserId == chat.currentUserId) "我" else liveConv.title
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(26.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "引用 $senderLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        snippetForQuote(quoted),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { replyingToMessage = null },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "取消引用",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (isRecordingVoice) {
@@ -899,7 +1037,21 @@ fun OAChatThreadScreen(
                 items(messages, key = { it.id }) { msg ->
                     val isMine = msg.fromUserId == chat.currentUserId
                     val groupId = if (conversation.isGroup) conversation.id else null
-                    if (msg.isShakeMessage || msg.isNoShakeHint) {
+                    if (msg.isWithdrawMessage || msg.isDeletedMessage) {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    withdrawBannerText(msg),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    } else if (msg.isShakeMessage || msg.isNoShakeHint) {
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
@@ -920,7 +1072,7 @@ fun OAChatThreadScreen(
                                         when {
                                             msg.isNoShakeHint -> msg.content
                                             isMine -> "您发送了一个窗口抖动"
-                                            else -> "${conversation.title} 给您发送了一个窗口抖动"
+                                            else -> "${liveConv.title} 给您发送了一个窗口抖动"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -933,9 +1085,60 @@ fun OAChatThreadScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
                         ) {
+                            if (msg.replyMsgId.isNotEmpty()) {
+                                val targetIdx = messages.indexOfFirst { it.id == msg.replyMsgId }
+                                val targetMsg = if (targetIdx >= 0) messages[targetIdx] else null
+                                val quoteLabel = when {
+                                    targetMsg == null -> "引用：原消息已删除或未加载"
+                                    targetMsg.isWithdrawMessage -> "引用：原消息已撤回"
+                                    else -> {
+                                        val who = if (targetMsg.fromUserId == chat.currentUserId) "我" else liveConv.title
+                                        "$who：${snippetForQuote(targetMsg)}"
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .widthIn(max = 260.dp)
+                                        .padding(bottom = 4.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = targetIdx >= 0) {
+                                            if (targetIdx >= 0) {
+                                                scope.launch { listState.animateScrollToItem(targetIdx) }
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(2.5.dp)
+                                                .height(14.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                        Text(
+                                            quoteLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                             when {
                                 msg.isImageMessage -> {
-                                    AndroidChatImageBubble(msg = msg, groupId = groupId, vm = vm) {
+                                    AndroidChatImageBubble(
+                                        msg = msg,
+                                        groupId = groupId,
+                                        vm = vm,
+                                        onLongClick = { actionMenuMessage = msg }
+                                    ) {
                                         previewImageMsg = msg
                                     }
                                 }
@@ -944,7 +1147,8 @@ fun OAChatThreadScreen(
                                         msg = msg,
                                         groupId = groupId,
                                         vm = vm,
-                                        isDownloading = downloadingMsgId == msg.id
+                                        isDownloading = downloadingMsgId == msg.id,
+                                        onLongClick = { actionMenuMessage = msg }
                                     ) {
                                         if (msg.localFilePath.isNotEmpty() && File(msg.localFilePath).exists()) {
                                             previewVideoFile = File(msg.localFilePath)
@@ -963,7 +1167,8 @@ fun OAChatThreadScreen(
                                     AndroidChatFileBubble(
                                         msg = msg,
                                         isMine = isMine,
-                                        isDownloading = downloadingMsgId == msg.id
+                                        isDownloading = downloadingMsgId == msg.id,
+                                        onLongClick = { actionMenuMessage = msg }
                                     ) {
                                         if (msg.localFilePath.isNotEmpty() && File(msg.localFilePath).exists()) {
                                             openOrShareLocalFile(context, File(msg.localFilePath), msg.resolvedFileName)
@@ -985,7 +1190,11 @@ fun OAChatThreadScreen(
                                         color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                                         modifier = Modifier
                                             .widthIn(min = 120.dp, max = 230.dp)
-                                            .clickable { vm.togglePlayIMVoice(msg, groupId) }
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .combinedClickable(
+                                                onClick = { vm.togglePlayIMVoice(msg, groupId) },
+                                                onLongClick = { actionMenuMessage = msg }
+                                            )
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -1014,6 +1223,10 @@ fun OAChatThreadScreen(
                                             .background(
                                                 if (isMine) MaterialTheme.colorScheme.primary
                                                 else MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                            .combinedClickable(
+                                                onClick = {},
+                                                onLongClick = { actionMenuMessage = msg }
                                             )
                                             .padding(horizontal = 14.dp, vertical = 10.dp)
                                     ) {
@@ -1063,6 +1276,82 @@ fun OAChatThreadScreen(
             onDismiss = { previewVideoFile = null }
         )
     }
+
+    actionMenuMessage?.let { target ->
+        val isFromMe = target.fromUserId == chat.currentUserId
+        val isPlainText = !target.isImageMessage && !target.isVoiceMessage && !target.isAttachmentMessage
+        AlertDialog(
+            onDismissRequest = { actionMenuMessage = null },
+            title = { Text("消息操作", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isPlainText && target.content.isNotEmpty()) {
+                        ListItem(
+                            headlineContent = { Text("复制文本") },
+                            leadingContent = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    clipboardManager.setText(AnnotatedString(target.content))
+                                    actionMenuMessage = null
+                                }
+                        )
+                    }
+                    ListItem(
+                        headlineContent = { Text("引用") },
+                        leadingContent = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null) },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                replyingToMessage = target
+                                isVoiceMode = false
+                                actionMenuMessage = null
+                            }
+                    )
+                    ListItem(
+                        headlineContent = { Text(if (isFromMe) "撤回" else "撤回对方消息") },
+                        leadingContent = { Icon(Icons.Rounded.Undo, contentDescription = null) },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                vm.withdrawIMMessage(conversation, target)
+                                if (replyingToMessage?.id == target.id) replyingToMessage = null
+                                actionMenuMessage = null
+                            }
+                    )
+                    ListItem(
+                        headlineContent = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                        leadingContent = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                vm.deleteIMMessage(conversation, target)
+                                if (replyingToMessage?.id == target.id) replyingToMessage = null
+                                actionMenuMessage = null
+                            }
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { actionMenuMessage = null }) { Text("取消") }
+            }
+        )
+    }
+
+    peerContactDetail?.let { person ->
+        PersonDetailDialog(
+            p = person,
+            showChatButton = false,
+            onDismiss = { peerContactDetail = null }
+        )
+    }
 }
 
 @Composable
@@ -1093,11 +1382,13 @@ private fun WeChatPlusGridItem(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AndroidChatImageBubble(
     msg: OAChatMessage,
     groupId: String?,
     vm: MainViewModel,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
     var bmp by remember(msg.id, msg.thumbnailId, msg.imgUri) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -1115,7 +1406,7 @@ private fun AndroidChatImageBubble(
             .sizeIn(maxWidth = 210.dp, maxHeight = 210.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center
     ) {
         if (bmp != null) {
@@ -1137,12 +1428,14 @@ private fun AndroidChatImageBubble(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AndroidChatVideoBubble(
     msg: OAChatMessage,
     groupId: String?,
     vm: MainViewModel,
     isDownloading: Boolean,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
     var thumbBmp by remember(msg.id, msg.thumbnailId) { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -1159,7 +1452,7 @@ private fun AndroidChatVideoBubble(
             .size(210.dp, 136.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.Black.copy(alpha = 0.78f))
-            .clickable(onClick = onClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center
     ) {
         if (thumbBmp != null) {
@@ -1215,17 +1508,22 @@ private fun AndroidChatVideoBubble(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AndroidChatFileBubble(
     msg: OAChatMessage,
     isMine: Boolean,
     isDownloading: Boolean,
+    onLongClick: () -> Unit = {},
     onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.widthIn(max = 250.dp).clickable(onClick = onClick)
+        modifier = Modifier
+            .widthIn(max = 250.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

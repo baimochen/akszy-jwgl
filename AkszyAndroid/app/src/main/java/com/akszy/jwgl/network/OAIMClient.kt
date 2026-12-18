@@ -95,7 +95,12 @@ data class OAChatMessage(
     val fileType: String = "",
     val videoDuration: Int = 0,
     val pushType: String = "",
-    val localFilePath: String = ""
+    val localFilePath: String = "",
+    val replyMsgId: String = "",
+    val notiType: String = "",
+    val withdrawId: String = "",
+    val withdrawUserId: String = "",
+    val withdrawFromUserId: String = ""
 ) {
     val isImageMessage: Boolean get() = objectName == "RC:ImgMsg"
     val isVoiceMessage: Boolean get() = objectName == "RC:VcMsg"
@@ -103,6 +108,11 @@ data class OAChatMessage(
     val isShakeMessage: Boolean get() =
         (objectName == "FW:CustomMsg" && pushType == "weaver_shakeMsg") || objectName == "weaver_shakeMsg"
     val isNoShakeHint: Boolean get() = objectName == "no-shake"
+    val isWithdrawMessage: Boolean get() =
+        objectName == ":withdraw:" || (objectName == "RC:InfoNtf" && notiType == "noti_withdraw")
+    val isDeletedMessage: Boolean get() = objectName == ":deleted:"
+    val isSystemBannerMessage: Boolean get() =
+        isShakeMessage || isNoShakeHint || isWithdrawMessage || isDeletedMessage
 
     val resolvedFileName: String
         get() = fileName.ifEmpty {
@@ -589,13 +599,14 @@ object OAIMClient {
         return conv
     }
 
-    suspend fun sendTextMessage(conversation: OAChatConversation, text: String) {
+    suspend fun sendTextMessage(conversation: OAChatConversation, text: String, replyToMsgId: String? = null) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
 
         val msgId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
         val nowMs = System.currentTimeMillis()
         val myId = _state.value.currentUserId
+        val safeReplyId = replyToMsgId?.trim().orEmpty()
 
         val pending = OAChatMessage(
             id = msgId,
@@ -604,14 +615,144 @@ object OAIMClient {
             objectName = "RC:TxtMsg",
             content = trimmed,
             sendTimeMs = nowMs,
-            isSending = true
+            isSending = true,
+            replyMsgId = safeReplyId
         )
         sendPreparedMessage(conversation, pending) { session ->
             val extra = buildExtra(session, msgId, conversation.id)
+            if (safeReplyId.isNotEmpty()) {
+                extra.put("reply_msg_id", safeReplyId)
+            }
             JSONObject()
                 .put("content", trimmed)
                 .put("objectName", "RC:TxtMsg")
                 .put("extra", extra.toString())
+        }
+    }
+
+    /**
+     * 撤回消息（对齐官方泛微 E-Mobile RC:InfoNtf noti_withdraw 协议，支持撤回自己或对方的消息）
+     */
+    suspend fun withdrawMessage(msg: OAChatMessage, conversation: OAChatConversation) {
+        if (msg.isWithdrawMessage || msg.isDeletedMessage) return
+        try {
+            manualDisconnect = false
+            conflictDisconnect = false
+            connectIfNeeded()
+            val session = empSession ?: throw IllegalStateException("未登录 OA IM")
+            val isFromMe = msg.fromUserId == session.userId
+            val extraObj = JSONObject()
+                .put("msg_id", msg.id)
+                .put("withdrawId", msg.id)
+                .put("notiType", "noti_withdraw")
+                .put("msgFrom", "mobile")
+            if (!isFromMe) {
+                extraObj.put("withdrawUserId", session.userId)
+                extraObj.put("withdrawFromUserId", msg.fromUserId)
+            }
+            val body = JSONObject()
+                .put("objectName", "RC:InfoNtf")
+                .put("content", "")
+                .put("extra", extraObj.toString())
+
+            val toJID = if (conversation.isGroup) {
+                "${conversation.id}@group.${session.msgDomain}"
+            } else {
+                "${conversation.id}|${session.udid.lowercase(Locale.ROOT)}@${session.msgDomain}"
+            }
+            val stanza = "<message id='${escapeAttr(msg.id)}' to='${escapeAttr(toJID)}' from='${escapeAttr(session.fullJID)}' type='chat' xmlns='jabber:client'><body>${escapeText(body.toString())}</body></message>"
+            withContext(Dispatchers.IO) { wsSendText(stanza) }
+            applyLocalWithdraw(
+                peerId = conversation.id,
+                targetMsgId = msg.id,
+                withdrawUserId = session.userId,
+                withdrawFromUserId = msg.fromUserId
+            )
+        } catch (e: Exception) {
+            _state.update { it.copy(errorMessage = "撤回消息失败：${e.message}") }
+        }
+    }
+
+    /**
+     * 删除消息（对齐官方泛微 E-Mobile FW:Conop optype=delmsg 协议，同时同步多端）
+     */
+    suspend fun deleteMessage(msg: OAChatMessage, conversation: OAChatConversation) {
+        applyLocalDelete(peerId = conversation.id, targetMsgId = msg.id)
+        runCatching {
+            connectIfNeeded()
+            val session = empSession ?: return
+            val u = if (conversation.isGroup) conversation.id else "${conversation.id}|${session.udid.lowercase(Locale.ROOT)}"
+            val extraObj = JSONObject()
+                .put("targetid", u)
+                .put("optype", "delmsg")
+                .put("opvalue", msg.id)
+            val body = JSONObject()
+                .put("objectName", "FW:Conop")
+                .put("content", u)
+                .put("extra", extraObj)
+            val conopId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+            val myBare = "${session.xmppNode}@${session.msgDomain}"
+            val stanza = "<message id='$conopId' to='${escapeAttr(myBare)}' from='${escapeAttr(session.fullJID)}' type='chat' xmlns='jabber:client'><body>${escapeText(body.toString())}</body></message>"
+            withContext(Dispatchers.IO) { wsSendText(stanza) }
+        }
+    }
+
+    private fun applyLocalWithdraw(
+        peerId: String,
+        targetMsgId: String,
+        withdrawUserId: String,
+        withdrawFromUserId: String
+    ) {
+        if (targetMsgId.isEmpty()) return
+        _state.update { cur ->
+            val list = cur.messagesByPeer[peerId]
+            val nextMap = cur.messagesByPeer.toMutableMap()
+            if (list != null) {
+                nextMap[peerId] = list.map { m ->
+                    if (m.id == targetMsgId) {
+                        m.copy(
+                            objectName = ":withdraw:",
+                            content = "撤回了一条消息",
+                            isSending = false,
+                            sendError = null,
+                            notiType = "noti_withdraw",
+                            withdrawId = targetMsgId,
+                            withdrawUserId = withdrawUserId,
+                            withdrawFromUserId = withdrawFromUserId.ifEmpty { m.fromUserId }
+                        )
+                    } else m
+                }
+            }
+            val nextConvs = cur.conversations.map { c ->
+                if (c.id == peerId && (c.lastMsgId == targetMsgId || nextMap[peerId]?.lastOrNull()?.id == targetMsgId)) {
+                    c.copy(lastContent = "撤回了一条消息")
+                } else c
+            }
+            cur.copy(messagesByPeer = nextMap, conversations = nextConvs)
+        }
+    }
+
+    private fun applyLocalDelete(peerId: String, targetMsgId: String) {
+        if (targetMsgId.isEmpty()) return
+        _state.update { cur ->
+            val nextMap = cur.messagesByPeer.toMutableMap()
+            var targetPeer = peerId
+            if (targetPeer.isEmpty() || nextMap[targetPeer]?.none { it.id == targetMsgId } == true) {
+                targetPeer = cur.messagesByPeer.entries.firstOrNull { (_, v) -> v.any { it.id == targetMsgId } }?.key ?: targetPeer
+            }
+            val existing = nextMap[targetPeer] ?: return@update cur
+            val filtered = existing.filterNot { it.id == targetMsgId }
+            nextMap[targetPeer] = filtered
+            val last = filtered.lastOrNull()
+            val nextConvs = cur.conversations.map { c ->
+                if (c.id == targetPeer && c.lastMsgId == targetMsgId) {
+                    c.copy(
+                        lastContent = last?.content ?: "",
+                        lastMsgId = last?.id ?: ""
+                    )
+                } else c
+            }
+            cur.copy(messagesByPeer = nextMap, conversations = nextConvs)
         }
     }
 
@@ -1461,6 +1602,55 @@ object OAIMClient {
         }
     }
 
+    suspend fun fetchContactDetail(
+        userId: String,
+        fallbackTitle: String = "",
+        fallbackPosition: String = ""
+    ): OAContactPerson = withContext(Dispatchers.IO) {
+        runCatching {
+            val session = ensureEmpSession()
+            val infoJSON = httpJson(
+                "GET",
+                "${session.empBaseUrl}/emp/api/baseuser/get?id=${java.net.URLEncoder.encode(userId, "UTF-8")}",
+                null,
+                session.accessToken
+            )
+            val arr = infoJSON.optJSONArray("userlist")
+            val u = if (arr != null && arr.length() > 0) arr.optJSONObject(0) ?: infoJSON else infoJSON
+            val deptsArr = u.optJSONArray("deptlist")
+            val pathArr = if (deptsArr != null && deptsArr.length() > 0) deptsArr.optJSONObject(0)?.optJSONArray("path") else null
+            val deptNames = mutableListOf<String>()
+            if (pathArr != null) {
+                for (i in 0 until pathArr.length()) {
+                    pathArr.optString(i).takeIf { it.isNotEmpty() }?.let { deptNames.add(it) }
+                }
+            }
+            val subCom = u.optString("tenant_name").ifEmpty { deptNames.firstOrNull().orEmpty() }
+            val dept = if (deptNames.size > 1) deptNames.drop(1).joinToString(" · ") else deptNames.joinToString(" · ")
+            OAContactPerson(
+                id = userId,
+                name = u.optString("name").ifEmpty { infoJSON.optString("base_user_name") }.ifEmpty { fallbackTitle.ifEmpty { "同事 $userId" } },
+                workcode = u.optString("workcode"),
+                department = dept,
+                subCompany = subCom,
+                jobTitle = u.optString("position").ifEmpty { fallbackPosition },
+                mobile = u.optString("mobile").ifEmpty { u.optString("telephone") },
+                email = u.optString("email")
+            )
+        }.getOrElse {
+            OAContactPerson(
+                id = userId,
+                name = fallbackTitle.ifEmpty { "同事 $userId" },
+                workcode = "",
+                department = "",
+                subCompany = "",
+                jobTitle = fallbackPosition,
+                mobile = "",
+                email = ""
+            )
+        }
+    }
+
     suspend fun fetchMyProfileDetail(): OAEmpUserDetail = withContext(Dispatchers.IO) {
         val session = ensureEmpSession()
         val infoJSON = httpJson(
@@ -1632,11 +1822,30 @@ object OAIMClient {
             }
             return
         }
+        if (objName == "FW:Conop") {
+            val conopExtra = when (val raw = body.opt("extra")) {
+                is JSONObject -> raw
+                is String -> runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+                else -> JSONObject()
+            }
+            val opType = conopExtra.optString("optype")
+            if (opType == "delmsg") {
+                val targetMsgId = conopExtra.optString("opvalue")
+                val targetRaw = conopExtra.optString("targetid").ifEmpty { body.optString("content") }
+                val peer = targetRaw.substringBefore("|")
+                applyLocalDelete(peerId = peer, targetMsgId = targetMsgId)
+            }
+            return
+        }
         if (objName == "FW:CMDMsg") return
 
         val isGroup = fromAttr.contains("@group.") || fromAttr.contains("@confirm.group.")
         val isConfirmCopy = fromAttr.contains("@confirm.") || fromAttr.contains("@confirm.group.")
-        val extra = runCatching { JSONObject(body.optString("extra")) }.getOrNull() ?: JSONObject()
+        val extra = when (val raw = body.opt("extra")) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            else -> JSONObject()
+        }
         val realSender = extra.optString("senderid").ifEmpty { senderId }
 
         val peerId = when {
@@ -1658,6 +1867,14 @@ object OAIMClient {
             runCatching {
                 wsSendText("<message id='${escapeAttr(xmppId)}' to='${escapeAttr(confirmNode)}@confirm.${escapeAttr(session.msgDomain)}' from='${escapeAttr(fromVal)}' type='headline'/>")
             }
+        }
+
+        if (objName == "RC:InfoNtf" && extra.optString("notiType") == "noti_withdraw") {
+            val wId = extra.optString("withdrawId").ifEmpty { extra.optString("msg_id") }.ifEmpty { xmppId }
+            val wUser = extra.optString("withdrawUserId").ifEmpty { realSender }
+            val wFrom = extra.optString("withdrawFromUserId").ifEmpty { realSender }
+            applyLocalWithdraw(peerId = peerId, targetMsgId = wId, withdrawUserId = wUser, withdrawFromUserId = wFrom)
+            return
         }
 
         val msgId = extra.optString("msg_id").ifEmpty { xmppId }
@@ -2081,6 +2298,11 @@ object OAIMClient {
         }
         val rawContent = body.optString("content")
         val pushType = extra.optString("pushType")
+        val replyMsgId = extra.optString("reply_msg_id")
+        val notiType = extra.optString("notiType")
+        val withdrawId = extra.optString("withdrawId")
+        val withdrawUserId = extra.optString("withdrawUserId")
+        val withdrawFromUserId = extra.optString("withdrawFromUserId")
         val imgUri = body.optString("imgUri").ifEmpty { extra.optString("imgUrl").ifEmpty { extra.optString("imgUri") } }
         val thumbId = extra.optString("thumbnailId")
         val fileId = extra.optString("fileid").ifEmpty { extra.optString("fileId") }
@@ -2108,7 +2330,12 @@ object OAIMClient {
             fileSize = fSize,
             fileType = fType,
             videoDuration = if (objName == "FW:attachmentMsg") dur else 0,
-            pushType = pushType
+            pushType = pushType,
+            replyMsgId = replyMsgId,
+            notiType = notiType,
+            withdrawId = withdrawId,
+            withdrawUserId = withdrawUserId,
+            withdrawFromUserId = withdrawFromUserId
         )
     }
 
@@ -2126,6 +2353,7 @@ object OAIMClient {
         "RC:LBSMsg" -> "[位置]"
         "FW:LinkMsg" -> content.ifEmpty { "[链接]" }
         ":withdraw:" -> "撤回了一条消息"
+        "RC:InfoNtf" -> if (extra.optString("notiType") == "noti_withdraw") "撤回了一条消息" else content.ifEmpty { "[通知]" }
         else -> content.ifEmpty { "[消息]" }
     }
 

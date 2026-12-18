@@ -181,7 +181,7 @@ struct OAChatMessage: Identifiable, Hashable {
     var isSending: Bool = false
     var sendError: String? = nil
 
-    // 媒体 / 文件 / 语音 / 抖一抖扩展元数据
+    // 媒体 / 文件 / 语音 / 抖一抖 / 引用 / 撤回扩展元数据
     var imgUri: String = ""
     var thumbnailId: String = ""
     var imageBase64: String = ""
@@ -194,6 +194,11 @@ struct OAChatMessage: Identifiable, Hashable {
     var videoDuration: Int = 0
     var pushType: String = ""
     var localFilePath: String = ""
+    var replyMsgId: String = ""
+    var notiType: String = ""
+    var withdrawId: String = ""
+    var withdrawUserId: String = ""
+    var withdrawFromUserId: String = ""
 
     var isImageMessage: Bool { objectName == "RC:ImgMsg" }
     var isVoiceMessage: Bool { objectName == "RC:VcMsg" }
@@ -202,6 +207,13 @@ struct OAChatMessage: Identifiable, Hashable {
         (objectName == "FW:CustomMsg" && pushType == "weaver_shakeMsg") || objectName == "weaver_shakeMsg"
     }
     var isNoShakeHint: Bool { objectName == "no-shake" }
+    var isWithdrawMessage: Bool {
+        objectName == ":withdraw:" || (objectName == "RC:InfoNtf" && notiType == "noti_withdraw")
+    }
+    var isDeletedMessage: Bool { objectName == ":deleted:" }
+    var isSystemBannerMessage: Bool {
+        isShakeMessage || isNoShakeHint || isWithdrawMessage || isDeletedMessage
+    }
 
     var resolvedFileName: String {
         if !fileName.isEmpty { return fileName }
@@ -1253,8 +1265,8 @@ final class OAChatStore: ObservableObject {
         return conv
     }
 
-    /// 仅在用户主动点击「发送」时向学校 OA IM 服务器发送真实文本消息
-    func sendTextMessage(to conversation: OAChatConversation, text: String) async {
+    /// 仅在用户主动点击「发送」时向学校 OA IM 服务器发送真实文本消息（支持 reply_msg_id 引用回复）
+    func sendTextMessage(to conversation: OAChatConversation, text: String, replyTo: OAChatMessage? = nil) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -1268,15 +1280,140 @@ final class OAChatStore: ObservableObject {
             content: trimmed,
             sendTimeMs: nowMs,
             read: false,
-            isSending: true
+            isSending: true,
+            replyMsgId: replyTo?.id ?? ""
         )
         await sendPreparedMessage(to: conversation, pendingMsg: pendingMsg, previewText: trimmed) { session in
-            let extraStr = try self.encodeExtra(session: session, msgId: msgId, receiverId: conversation.id)
+            var overrides: [String: Any] = [:]
+            if let replyId = replyTo?.id, !replyId.isEmpty {
+                overrides["reply_msg_id"] = replyId
+            }
+            let extraStr = try self.encodeExtra(session: session, msgId: msgId, receiverId: conversation.id, overrides: overrides)
             return [
                 "content": trimmed,
                 "objectName": "RC:TxtMsg",
                 "extra": extraStr,
             ]
+        }
+    }
+
+    /// 撤回消息（严格对齐 E-Mobile RC:InfoNtf + noti_withdraw 协议，支持尝试撤回自己或对方的消息）
+    func withdrawMessage(_ message: OAChatMessage, in conversation: OAChatConversation) async {
+        do {
+            try await connectIfNeeded()
+            guard let session = empSession, let wsTask else { throw OAIMError.disconnected }
+            let isFromMe = (message.fromUserId == session.userId)
+            var u: [String: Any] = [
+                "msg_id": message.id,
+                "withdrawId": message.id,
+                "notiType": "noti_withdraw",
+                "msgFrom": OAEmpIMSession.presenceDevice,
+            ]
+            if !isFromMe {
+                u["withdrawUserId"] = session.userId
+                u["withdrawFromUserId"] = message.fromUserId
+            }
+            let extraData = try JSONSerialization.data(withJSONObject: u)
+            let extraStr = String(decoding: extraData, as: UTF8.self)
+            let bodyObj: [String: Any] = [
+                "objectName": "RC:InfoNtf",
+                "content": "",
+                "extra": extraStr,
+            ]
+            let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
+            let bodyStr = String(decoding: bodyData, as: UTF8.self)
+            let toJID = conversation.isGroup
+                ? "\(conversation.id)@group.\(session.msgDomain)"
+                : "\(conversation.id)|\(session.udid.lowercased())@\(session.msgDomain)"
+            let stanza = "<message id='\(Self.escapeXMLAttr(message.id))' to='\(Self.escapeXMLAttr(toJID))' from='\(Self.escapeXMLAttr(session.fullJID))' type='chat' xmlns='jabber:client'><body>\(Self.escapeXMLText(bodyStr))</body></message>"
+            try await wsTask.send(.string(stanza))
+            applyLocalWithdraw(
+                peerId: conversation.id,
+                targetMsgId: message.id,
+                withdrawUserId: session.userId,
+                withdrawFromUserId: message.fromUserId,
+                myUserId: session.userId
+            )
+        } catch {
+            errorMessage = "撤回消息失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 删除单条消息（对齐官方 FW:Conop + optype: delmsg 协议，服务端同步删除并移除本地记录）
+    func deleteMessage(_ message: OAChatMessage, in conversation: OAChatConversation) async {
+        applyLocalDelete(peerId: conversation.id, targetMsgId: message.id)
+        do {
+            try await connectIfNeeded()
+            guard let session = empSession, let wsTask else { return }
+            let toMyJID = "\(session.userId)|\(session.udid.lowercased())@\(session.msgDomain)"
+            let targetU = conversation.isGroup
+                ? conversation.id
+                : "\(conversation.id)|\(session.udid.lowercased())"
+            let bodyObj: [String: Any] = [
+                "objectName": "FW:Conop",
+                "content": targetU,
+                "extra": [
+                    "targetid": targetU,
+                    "optype": "delmsg",
+                    "opvalue": message.id,
+                ],
+            ]
+            let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
+            let bodyStr = String(decoding: bodyData, as: UTF8.self)
+            let stanzaId = UUID().uuidString.lowercased()
+            let stanza = "<message id='\(stanzaId)' to='\(Self.escapeXMLAttr(toMyJID))' from='\(Self.escapeXMLAttr(session.fullJID))' type='chat' xmlns='jabber:client'><body>\(Self.escapeXMLText(bodyStr))</body></message>"
+            try await wsTask.send(.string(stanza))
+        } catch {
+            if !Self.isCancellationError(error) {
+                errorMessage = "同步删除失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func applyLocalWithdraw(
+        peerId: String,
+        targetMsgId: String,
+        withdrawUserId: String,
+        withdrawFromUserId: String,
+        myUserId: String
+    ) {
+        if var list = messagesByPeer[peerId], let idx = list.firstIndex(where: { $0.id == targetMsgId }) {
+            let orig = list[idx]
+            list[idx] = OAChatMessage(
+                id: orig.id,
+                fromUserId: orig.fromUserId,
+                targetId: orig.targetId,
+                objectName: ":withdraw:",
+                content: "撤回了一条消息",
+                sendTimeMs: orig.sendTimeMs,
+                read: true,
+                peerHasRead: orig.peerHasRead,
+                notiType: "noti_withdraw",
+                withdrawId: targetMsgId,
+                withdrawUserId: withdrawUserId,
+                withdrawFromUserId: withdrawFromUserId.isEmpty ? orig.fromUserId : withdrawFromUserId
+            )
+            messagesByPeer[peerId] = list
+            if idx == list.count - 1, let cIdx = conversations.firstIndex(where: { $0.id == peerId }) {
+                let preview: String
+                if withdrawUserId == myUserId && withdrawFromUserId != myUserId && !withdrawFromUserId.isEmpty {
+                    preview = "你撤回了对方的一条消息"
+                } else if withdrawUserId == myUserId {
+                    preview = "你撤回了一条消息"
+                } else {
+                    preview = "\(conversations[cIdx].title) 撤回了一条消息"
+                }
+                conversations[cIdx].lastContent = preview
+            }
+        }
+    }
+
+    private func applyLocalDelete(peerId: String, targetMsgId: String) {
+        guard var list = messagesByPeer[peerId] else { return }
+        list.removeAll { $0.id == targetMsgId }
+        messagesByPeer[peerId] = list
+        if let cIdx = conversations.firstIndex(where: { $0.id == peerId }) {
+            conversations[cIdx].lastContent = list.last?.content ?? ""
         }
     }
 
@@ -2378,6 +2515,64 @@ final class OAChatStore: ObservableObject {
         return detail
     }
 
+    /// 查询任意同事完整个人信息（用于聊天界面右上角「查看个人信息」，复用通讯录详情弹窗）
+    func fetchContactDetail(
+        userId: String,
+        fallbackTitle: String,
+        fallbackPosition: String = "",
+        fallbackAvatar: String = ""
+    ) async -> OAContactPerson {
+        let cleanName = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackShort = cleanName.count <= 2 ? cleanName : String(cleanName.suffix(2))
+        let fallback = OAContactPerson(
+            id: userId,
+            name: cleanName.isEmpty ? "同事 \(userId)" : cleanName,
+            shortName: fallbackShort.isEmpty ? "同" : fallbackShort,
+            workcode: "",
+            department: "",
+            subCompany: "",
+            jobTitle: fallbackPosition,
+            mobile: "",
+            email: "",
+            avatarPath: fallbackAvatar
+        )
+        guard !userId.isEmpty else { return fallback }
+        do {
+            let session = try await ensureEmpSession()
+            var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/get"), resolvingAgainstBaseURL: false)!
+            comps.queryItems = [URLQueryItem(name: "id", value: userId)]
+            let infoJSON = try await getEMPJSON(url: comps.url!, accessToken: session.accessToken)
+            let userList = infoJSON["userlist"] as? [[String: Any]] ?? []
+            let u = userList.first ?? infoJSON
+            let name = Self.str(u["name"]).isEmpty
+                ? (Self.str(u["base_user_name"]).isEmpty ? fallback.name : Self.str(u["base_user_name"]))
+                : Self.str(u["name"])
+            let short = name.count <= 2 ? name : String(name.suffix(2))
+            let deptArr = u["deptlist"] as? [[String: Any]] ?? []
+            let rawPath = deptArr.compactMap { Self.str($0["path"]).isEmpty ? Self.str($0["name"]) : Self.str($0["path"]) }.first ?? ""
+            let pathParts = rawPath.split(separator: "/").map(String.init).filter { !$0.isEmpty }
+            let subCompany = pathParts.count >= 2 ? pathParts.first ?? "" : Self.str(u["tenant_name"])
+            let dept = pathParts.last ?? rawPath
+            let avatarObj = u["avatar"] as? [String: Any] ?? [:]
+            let mediaId = Self.str(avatarObj["media_id"])
+            let pos = Self.str(u["position"]).isEmpty ? fallbackPosition : Self.str(u["position"])
+            return OAContactPerson(
+                id: userId,
+                name: name,
+                shortName: short.isEmpty ? "同" : short,
+                workcode: Self.str(u["workcode"]),
+                department: dept,
+                subCompany: subCompany,
+                jobTitle: pos,
+                mobile: Self.str(u["mobile"]),
+                email: Self.str(u["email"]),
+                avatarPath: mediaId.isEmpty ? fallbackAvatar : mediaId
+            )
+        } catch {
+            return fallback
+        }
+    }
+
     func updateMyProfile(
         name: String,
         gender: Int,
@@ -2563,6 +2758,18 @@ final class OAChatStore: ObservableObject {
         if objectName == "FW:CMDMsg" {
             return
         }
+        if objectName == "FW:Conop" {
+            let opExtra = Self.decodeJSONObject(bodyJSON["extra"])
+            if Self.str(opExtra["optype"]) == "delmsg" {
+                let rawTarget = Self.str(opExtra["targetid"]).isEmpty ? Self.str(bodyJSON["content"]) : Self.str(opExtra["targetid"])
+                let delPeer = rawTarget.components(separatedBy: "|").first ?? rawTarget
+                let delMsgId = Self.str(opExtra["opvalue"])
+                if !delPeer.isEmpty && !delMsgId.isEmpty {
+                    applyLocalDelete(peerId: delPeer, targetMsgId: delMsgId)
+                }
+            }
+            return
+        }
 
         let isGroup = fromAttr.contains("@group.") || fromAttr.contains("@confirm.group.")
         let isConfirmCopy = fromAttr.contains("@confirm.") || fromAttr.contains("@confirm.group.")
@@ -2584,6 +2791,23 @@ final class OAChatStore: ObservableObject {
             return realSender
         }()
         guard !peerId.isEmpty else { return }
+
+        // 实时接收撤回通知（RC:InfoNtf + noti_withdraw），原地替换为已撤回横幅
+        if objectName == "RC:InfoNtf" && Self.str(extra["notiType"]) == "noti_withdraw" {
+            let targetWithdrawId = Self.str(extra["withdrawId"]).isEmpty ? Self.str(extra["msg_id"]) : Self.str(extra["withdrawId"])
+            let wUser = Self.str(extra["withdrawUserId"]).isEmpty ? realSender : Self.str(extra["withdrawUserId"])
+            let wFrom = Self.str(extra["withdrawFromUserId"]).isEmpty ? realSender : Self.str(extra["withdrawFromUserId"])
+            if !targetWithdrawId.isEmpty {
+                applyLocalWithdraw(
+                    peerId: peerId,
+                    targetMsgId: targetWithdrawId,
+                    withdrawUserId: wUser,
+                    withdrawFromUserId: wFrom,
+                    myUserId: session.userId
+                )
+            }
+            return
+        }
 
         // 回发已达回执，与官方 Web 端一致
         if !fromAttr.isEmpty && !isConfirmCopy && realSender != session.userId {
@@ -2884,6 +3108,11 @@ final class OAChatStore: ObservableObject {
         let fSize = Int64(str(extra["fileSize"])) ?? (extra["fileSize"] as? Int64) ?? 0
         let fType = str(extra["file_type"]).isEmpty ? str(extra["fileType"]) : str(extra["file_type"])
         let dur = Int(str(bodyJSON["duration"])) ?? Int(str(extra["duration"])) ?? 0
+        let replyId = str(extra["reply_msg_id"])
+        let notiType = str(extra["notiType"])
+        let withdrawId = str(extra["withdrawId"])
+        let withdrawUserId = str(extra["withdrawUserId"])
+        let withdrawFromUserId = str(extra["withdrawFromUserId"])
 
         let display = formatPreview(content: rawContent, objectName: objectName, extra: extra, duration: dur)
         return OAChatMessage(
@@ -2905,7 +3134,12 @@ final class OAChatStore: ObservableObject {
             fileSize: fSize,
             fileType: fType,
             videoDuration: objectName == "FW:attachmentMsg" ? dur : 0,
-            pushType: pushType
+            pushType: pushType,
+            replyMsgId: replyId,
+            notiType: notiType,
+            withdrawId: withdrawId,
+            withdrawUserId: withdrawUserId,
+            withdrawFromUserId: withdrawFromUserId
         )
     }
 
@@ -2926,6 +3160,9 @@ final class OAChatStore: ObservableObject {
         case "RC:LBSMsg": return "[位置]"
         case "FW:LinkMsg": return content.isEmpty ? "[链接]" : content
         case ":withdraw:": return "撤回了一条消息"
+        case "RC:InfoNtf":
+            if str(extra["notiType"]) == "noti_withdraw" { return "撤回了一条消息" }
+            return content.isEmpty ? "[系统提示]" : content
         default:
             return content.isEmpty ? "[消息]" : content
         }

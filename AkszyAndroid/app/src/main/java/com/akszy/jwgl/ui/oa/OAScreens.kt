@@ -563,9 +563,10 @@ private fun PersonRow(p: OAContactPerson, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PersonDetailDialog(
+internal fun PersonDetailDialog(
     p: OAContactPerson,
     onStartChat: () -> Unit = {},
+    showChatButton: Boolean = true,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -584,7 +585,9 @@ private fun PersonDetailDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = onStartChat) { Text("OA 私信") }
+                if (showChatButton) {
+                    TextButton(onClick = onStartChat) { Text("OA 私信") }
+                }
                 if (p.mobile.isNotEmpty()) {
                     TextButton(onClick = {
                         runCatching {

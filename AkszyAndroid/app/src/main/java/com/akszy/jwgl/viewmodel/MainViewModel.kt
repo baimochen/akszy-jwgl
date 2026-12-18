@@ -171,11 +171,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openOrCreateIMConversation(person: OAContactPerson): OAChatConversation =
         OAIMClient.openOrCreateConversation(person)
 
-    fun sendIMText(conversation: OAChatConversation, text: String) {
+    fun sendIMText(conversation: OAChatConversation, text: String, replyToMsgId: String? = null) {
         viewModelScope.launch {
-            OAIMClient.sendTextMessage(conversation, text)
+            OAIMClient.sendTextMessage(conversation, text, replyToMsgId)
         }
     }
+
+    fun withdrawIMMessage(conversation: OAChatConversation, msg: OAChatMessage) {
+        viewModelScope.launch {
+            OAIMClient.withdrawMessage(msg, conversation)
+        }
+    }
+
+    fun deleteIMMessage(conversation: OAChatConversation, msg: OAChatMessage) {
+        viewModelScope.launch {
+            OAIMClient.deleteMessage(msg, conversation)
+        }
+    }
+
+    suspend fun fetchOAContactDetail(
+        userId: String,
+        fallbackTitle: String = "",
+        fallbackPosition: String = ""
+    ): OAContactPerson = OAIMClient.fetchContactDetail(userId, fallbackTitle, fallbackPosition)
 
     fun sendIMImage(conversation: OAChatConversation, uri: Uri) {
         viewModelScope.launch {
