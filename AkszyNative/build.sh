@@ -29,10 +29,11 @@ AMRV="$WORK/Vendor/amrnb"
 mkdir -p "$WORK/amr_obj"
 obj_idx=0
 for f in $(find "$AMRV" -name "*.cpp"); do
-    clang++ "${CLANG_SDK_ARGS[@]}" -O2 -DDISABLE_AMRNB_DECODER -Wno-everything \
+    clang++ "${CLANG_SDK_ARGS[@]}" -O2 -Wno-everything \
         -I"$AMRV" -I"$AMRV/oscl" -I"$AMRV/common_dec_include" \
         -I"$AMRV/common_include" -I"$AMRV/common_src" \
         -I"$AMRV/enc_include" -I"$AMRV/enc_src" \
+        -I"$AMRV/dec_include" -I"$AMRV/dec_src" \
         -c "$f" -o "$WORK/amr_obj/${obj_idx}_$(basename "$f" .cpp).o"
     obj_idx=$((obj_idx + 1))
 done

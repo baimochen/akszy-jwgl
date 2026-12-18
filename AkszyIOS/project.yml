@@ -29,13 +29,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.akszy.jwgl.ios
         PRODUCT_NAME: AkszyJW
-        MARKETING_VERSION: "1.5.6"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "1.5.7"
+        CURRENT_PROJECT_VERSION: "16"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/akszy_amr_helper.h"
-        GCC_PREPROCESSOR_DEFINITIONS:
-          - "DISABLE_AMRNB_DECODER=1"
-          - "$(inherited)"
         HEADER_SEARCH_PATHS:
           - "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb"
           - "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/oscl"
@@ -44,6 +41,8 @@ targets:
           - "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/common_src"
           - "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/enc_include"
           - "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/enc_src"
+          - "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/dec_include"
+          - "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/dec_src"
           - "$(inherited)"
         GENERATE_INFOPLIST_FILE: "NO"
         INFOPLIST_FILE: Info.plist

@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CommonCrypto
 import Foundation
 import SwiftUI
@@ -307,21 +307,38 @@ struct OAEmpUserDetail: Equatable {
     var tenantName: String = ""
 }
 
-/// 跨平台语音录制器（8kHz 16-bit 单声道 PCM 录制后编码为标准 #!AMR\n，兼容官方 E-Mobile 与双端播放）
+/// 跨平台语音录制器（8kHz 16-bit 单声道 PCM 录制后编码为标准 #!AMR\n，同时支持 #!AMR\n -> WAV 解码以实现 iOS/macOS 全平台稳定播放）
 @MainActor
 final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
     @Published var isRecording = false
     @Published var elapsedSeconds: Int = 0
     @Published var lastError: String? = nil
+    @Published var meterLevels: [CGFloat] = Array(repeating: 0.14, count: 24)
 
     private var recorder: AVAudioRecorder?
     private var rawPCMURL: URL?
     private var timer: Timer?
     private var startedAt: Date?
+    private var isStarting = false
+    private var pendingFinishMode: Bool? = nil // nil=none, false=send, true=cancel
+    private var onDeferredFinish: ((URL, Int) -> Void)?
 
-    func startRecording() async -> Bool {
-        lastError = nil
-        let granted: Bool = await withCheckedContinuation { cont in
+    /// 当前是否已同步具备麦克风权限（已授权时避免挂起等待，确保按住即刻响应）
+    static var hasImmediatePermission: Bool {
+        #if os(iOS)
+        if #available(iOS 17.0, *) {
+            return AVAudioApplication.shared.recordPermission == .granted
+        } else {
+            return AVAudioSession.sharedInstance().recordPermission == .granted
+        }
+        #else
+        return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        #endif
+    }
+
+    func requestPermissionIfNeeded() async -> Bool {
+        if Self.hasImmediatePermission { return true }
+        return await withCheckedContinuation { cont in
             #if os(iOS)
             if #available(iOS 17.0, *) {
                 AVAudioApplication.requestRecordPermission { ok in cont.resume(returning: ok) }
@@ -332,17 +349,43 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
             AVCaptureDevice.requestAccess(for: .audio) { ok in cont.resume(returning: ok) }
             #endif
         }
-        guard granted else {
-            lastError = "未授予麦克风权限，请在系统设置中允许访问麦克风"
-            return false
+    }
+
+    @discardableResult
+    func startRecording(onDeferredFinish: ((URL, Int) -> Void)? = nil) async -> Bool {
+        guard !isRecording && !isStarting else { return true }
+        lastError = nil
+        pendingFinishMode = nil
+        self.onDeferredFinish = onDeferredFinish
+        isStarting = true
+
+        if !Self.hasImmediatePermission {
+            let granted = await requestPermissionIfNeeded()
+            guard granted else {
+                isStarting = false
+                pendingFinishMode = nil
+                self.onDeferredFinish = nil
+                lastError = "未授予麦克风权限，请在系统设置中允许访问麦克风"
+                return false
+            }
+        }
+
+        if let cancelled = pendingFinishMode {
+            isStarting = false
+            pendingFinishMode = nil
+            self.onDeferredFinish = nil
+            return !cancelled
         }
 
         #if os(iOS)
         do {
             let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
             try audioSession.setActive(true)
         } catch {
+            isStarting = false
+            pendingFinishMode = nil
+            self.onDeferredFinish = nil
             lastError = "音频会话初始化失败：\(error.localizedDescription)"
             return false
         }
@@ -362,7 +405,11 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
         do {
             let rec = try AVAudioRecorder(url: url, settings: settings)
             rec.delegate = self
+            rec.isMeteringEnabled = true
             guard rec.prepareToRecord(), rec.record() else {
+                isStarting = false
+                pendingFinishMode = nil
+                self.onDeferredFinish = nil
                 lastError = "无法启动麦克风录音"
                 return false
             }
@@ -370,32 +417,71 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
             rawPCMURL = url
             startedAt = Date()
             elapsedSeconds = 0
+            meterLevels = Array(repeating: 0.14, count: 24)
             isRecording = true
+            isStarting = false
+
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, let startedAt = self.startedAt, self.isRecording else { return }
                     self.elapsedSeconds = max(0, Int(Date().timeIntervalSince(startedAt)))
+                    if let r = self.recorder {
+                        r.updateMeters()
+                        let power = r.averagePower(forChannel: 0) // -160...0
+                        let norm = CGFloat(max(0.12, min(1.0, (power + 52.0) / 48.0)))
+                        var next = self.meterLevels
+                        if !next.isEmpty { next.removeFirst() }
+                        next.append(norm)
+                        self.meterLevels = next
+                    }
+                }
+            }
+
+            if let pendingCancel = pendingFinishMode {
+                pendingFinishMode = nil
+                let deferredCb = self.onDeferredFinish
+                self.onDeferredFinish = nil
+                if pendingCancel {
+                    _ = stopRecording(cancel: true)
+                } else {
+                    // 短促点击后若刚刚完成启动，留 0.25s 采样避免空帧
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 220_000_000)
+                        guard let self else { return }
+                        if let res = self.stopRecording(cancel: false) {
+                            deferredCb?(res.url, res.duration)
+                        }
+                    }
                 }
             }
             return true
         } catch {
+            isStarting = false
+            pendingFinishMode = nil
+            self.onDeferredFinish = nil
             lastError = "录音初始化失败：\(error.localizedDescription)"
             return false
         }
     }
 
     func stopRecording(cancel: Bool = false) -> (url: URL, duration: Int)? {
+        if isStarting && !isRecording {
+            pendingFinishMode = cancel
+            return nil
+        }
         timer?.invalidate()
         timer = nil
+        onDeferredFinish = nil
         let dur = max(1, Int(round(Date().timeIntervalSince(startedAt ?? Date()))))
         recorder?.stop()
         recorder = nil
         isRecording = false
         elapsedSeconds = 0
         startedAt = nil
+        meterLevels = Array(repeating: 0.14, count: 24)
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         guard let wavURL = rawPCMURL else { return nil }
@@ -410,6 +496,50 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
             return nil
         }
         return (amrURL, dur)
+    }
+
+    /// 将标准 #!AMR\n 语音数据解码为 8kHz 16-bit 单声道 WAV（保证 iOS / macOS 的 AVAudioPlayer 100% 可播放）
+    static func decodeAMRToWAVData(_ amrData: Data) -> Data? {
+        guard amrData.count > 6, amrData.starts(with: Data("#!AMR\n".utf8)) else { return nil }
+        var pcmPtr: UnsafeMutablePointer<Int16>? = nil
+        var sampleCount: Int = 0
+        let rc = amrData.withUnsafeBytes { rawBuf -> Int32 in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return -1 }
+            return akszy_decode_amrnb_alloc(base, amrData.count, &pcmPtr, &sampleCount)
+        }
+        guard rc == 0, let ptr = pcmPtr, sampleCount > 0 else {
+            if let pcmPtr { akszy_free_buffer(pcmPtr) }
+            return nil
+        }
+        defer { akszy_free_buffer(ptr) }
+
+        let pcmByteCount = UInt32(sampleCount * MemoryLayout<Int16>.size)
+        let chunkSize = UInt32(36) + pcmByteCount
+        var wav = Data(capacity: 44 + Int(pcmByteCount))
+        wav.append(Data("RIFF".utf8))
+        var leChunk = chunkSize.littleEndian
+        wav.append(Data(bytes: &leChunk, count: 4))
+        wav.append(Data("WAVE".utf8))
+        wav.append(Data("fmt ".utf8))
+        var fmtLen = UInt32(16).littleEndian
+        wav.append(Data(bytes: &fmtLen, count: 4))
+        var audioFmt = UInt16(1).littleEndian // PCM
+        wav.append(Data(bytes: &audioFmt, count: 2))
+        var channels = UInt16(1).littleEndian
+        wav.append(Data(bytes: &channels, count: 2))
+        var sampleRate = UInt32(8000).littleEndian
+        wav.append(Data(bytes: &sampleRate, count: 4))
+        var byteRate = UInt32(16000).littleEndian
+        wav.append(Data(bytes: &byteRate, count: 4))
+        var blockAlign = UInt16(2).littleEndian
+        wav.append(Data(bytes: &blockAlign, count: 2))
+        var bitsPerSample = UInt16(16).littleEndian
+        wav.append(Data(bytes: &bitsPerSample, count: 2))
+        wav.append(Data("data".utf8))
+        var leDataLen = pcmByteCount.littleEndian
+        wav.append(Data(bytes: &leDataLen, count: 4))
+        wav.append(UnsafeBufferPointer(start: ptr, count: sampleCount))
+        return wav
     }
 
     private static func encodeWAVToAMR(wavURL: URL) -> URL? {
@@ -1476,33 +1606,62 @@ final class OAChatStore: ObservableObject {
             return
         }
         stopVoicePlayback()
+        errorMessage = nil
         Task { [weak self] in
             guard let self else { return }
             do {
-                let fileURL: URL
+                var rawData: Data? = nil
+                var rawURL: URL? = nil
                 if !message.localFilePath.isEmpty, FileManager.default.fileExists(atPath: message.localFilePath) {
-                    fileURL = URL(fileURLWithPath: message.localFilePath)
-                } else if let raw = Self.decodeBase64Payload(message.voiceBase64), !raw.isEmpty {
-                    let ext = Self.detectAudioExtension(data: raw)
-                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAVoiceCache", isDirectory: true)
-                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    let cached = dir.appendingPathComponent("\(message.id).\(ext)")
-                    if !FileManager.default.fileExists(atPath: cached.path) {
-                        try raw.write(to: cached)
-                    }
-                    fileURL = cached
-                } else if !message.fileId.isEmpty {
-                    fileURL = try await downloadMediaFile(mediaId: message.fileId, groupId: groupId, fileName: "\(message.fileId).amr")
-                } else {
+                    let localURL = URL(fileURLWithPath: message.localFilePath)
+                    rawData = try? Data(contentsOf: localURL)
+                    rawURL = localURL
+                }
+                if (rawData == nil || rawData?.isEmpty == true), let decoded = Self.decodeBase64Payload(message.voiceBase64), !decoded.isEmpty {
+                    rawData = decoded
+                }
+                if (rawData == nil || rawData?.isEmpty == true), !message.fileId.isEmpty {
+                    let dl = try await downloadMediaFile(mediaId: message.fileId, groupId: groupId, fileName: "\(message.fileId).amr")
+                    rawData = try? Data(contentsOf: dl)
+                    rawURL = dl
+                }
+                guard let payload = rawData, !payload.isEmpty else {
                     errorMessage = "语音数据为空或格式不支持"
                     return
                 }
+
+                let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("OAVoiceCache", isDirectory: true)
+                try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+                let playableURL: URL
+                if payload.starts(with: Data("#!AMR\n".utf8)) {
+                    let wavURL = cacheDir.appendingPathComponent("\(message.id).wav")
+                    if !FileManager.default.fileExists(atPath: wavURL.path) {
+                        guard let wavData = OAVoiceRecorder.decodeAMRToWAVData(payload) else {
+                            errorMessage = "AMR 语音解码失败"
+                            return
+                        }
+                        try wavData.write(to: wavURL)
+                    }
+                    playableURL = wavURL
+                } else if let rawURL, rawURL.pathExtension.lowercased() != "amr" {
+                    playableURL = rawURL
+                } else {
+                    let ext = Self.detectAudioExtension(data: payload)
+                    let cached = cacheDir.appendingPathComponent("\(message.id).\(ext)")
+                    if !FileManager.default.fileExists(atPath: cached.path) {
+                        try payload.write(to: cached)
+                    }
+                    playableURL = cached
+                }
+
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
-                try? session.setCategory(.playback, mode: .default)
+                try? session.setCategory(.playback, mode: .default, options: [])
                 try? session.setActive(true)
                 #endif
-                let player = try AVAudioPlayer(contentsOf: fileURL)
+                let player = try AVAudioPlayer(contentsOf: playableURL)
+                player.volume = 1.0
                 player.prepareToPlay()
                 guard player.play() else {
                     errorMessage = "无法播放该语音消息"

@@ -33,7 +33,7 @@ echo "→ 使用 ANDROID_HOME=$ANDROID_HOME"
 $GRADLE_CMD testDebugUnitTest assembleRelease
 
 APK_SRC="app/build/outputs/apk/release/app-release.apk"
-APK_OUT="AkszyJW-Android-v1.5.6.apk"
+APK_OUT="AkszyJW-Android-v1.5.7.apk"
 cp -f "$APK_SRC" "$APK_OUT"
 ls -lh "$APK_OUT"
 echo "✓ 已生成 $(pwd)/$APK_OUT"
