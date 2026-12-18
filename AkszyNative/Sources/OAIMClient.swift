@@ -1,6 +1,69 @@
 import CommonCrypto
 import Foundation
 import SwiftUI
+import UserNotifications
+#if os(macOS)
+import AppKit
+#endif
+
+// MARK: - Apple 系统本地消息通知（macOS / iOS 通用；离线时受限于官方 APNs 服务端证书限制）
+
+final class OANotificationHelper: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = OANotificationHelper()
+    private static var configured = false
+
+    private static var isAppBundle: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    static func configure() {
+        guard isAppBundle, !configured else { return }
+        configured = true
+        let center = UNUserNotificationCenter.current()
+        center.delegate = shared
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    static func postIncomingNotification(title: String, body: String, peerId: String, badge: Int) {
+        updateBadge(count: badge)
+        guard isAppBundle else { return }
+        configure()
+        let content = UNMutableNotificationContent()
+        content.title = title.isEmpty ? "OA 新消息" : title
+        content.body = body
+        content.sound = .default
+        content.userInfo = ["peerId": peerId]
+        let req = UNNotificationRequest(
+            identifier: "oa-im-\(peerId)-\(UUID().uuidString.prefix(8))",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
+    static func updateBadge(count: Int) {
+        let safe = max(0, count)
+        #if os(macOS)
+        DispatchQueue.main.async {
+            if isAppBundle {
+                NSApplication.shared.dockTile.badgeLabel = safe > 0 ? "\(safe)" : nil
+            }
+        }
+        #else
+        if isAppBundle {
+            if #available(iOS 16.0, *) {
+                UNUserNotificationCenter.current().setBadgeCount(safe) { _ in }
+            }
+        }
+        #endif
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .badge, .list])
+    }
+}
 
 // MARK: - E-Mobile 7 / Openfire 即时消息模型
 
@@ -333,6 +396,7 @@ final class OAChatStore: ObservableObject {
 
             parsed.sort { $0.lastTimeMs > $1.lastTimeMs }
             self.conversations = parsed
+            OANotificationHelper.updateBadge(count: totalUnreadCount)
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -380,6 +444,7 @@ final class OAChatStore: ObservableObject {
                     conversations[idx].lastContent = last.content
                     conversations[idx].lastTimeMs = max(conversations[idx].lastTimeMs, last.sendTimeMs)
                 }
+                OANotificationHelper.updateBadge(count: totalUnreadCount)
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -842,6 +907,16 @@ final class OAChatStore: ObservableObject {
             conversations[idx].avatarPath = prof.avatarPath
             conversations[idx].position = prof.position
             conversations[idx].workStatus = prof.workStatus
+        }
+
+        if realSender != session.userId {
+            let senderTitle = conversations.first(where: { $0.id == peerId })?.title ?? "同事 \(peerId)"
+            OANotificationHelper.postIncomingNotification(
+                title: senderTitle,
+                body: content,
+                peerId: peerId,
+                badge: totalUnreadCount
+            )
         }
     }
 

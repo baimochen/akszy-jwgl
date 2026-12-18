@@ -2,6 +2,7 @@ package com.akszy.jwgl.ui.academic
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -237,6 +238,8 @@ fun SettingsScreen(
     auth: AuthUiState,
     vm: MainViewModel
 ) {
+    val context = LocalContext.current
+    val keepAlive by vm.keepAliveEnabled.collectAsState()
     var showAccounts by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -294,6 +297,36 @@ fun SettingsScreen(
                                     Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            item {
+                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("OA 消息后台保活通知", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "保持通知栏常驻服务，息屏或退到后台时也能收到 OA 私信提醒",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = keepAlive, onCheckedChange = vm::setKeepAliveEnabled)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.BatteryChargingFull, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("前往系统电池优化设置（设为无限制）")
                         }
                     }
                 }

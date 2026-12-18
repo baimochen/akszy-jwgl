@@ -183,6 +183,7 @@ struct IOSHomeView: View {
             onOpenPath(sc.target)
         case .oaDest:
             switch OADestination(rawValue: sc.target) ?? .workbench {
+            case .chat: onSelectTab(.oaChat)
             case .contacts, .myDepartment, .orgTree: pushedOA = .contacts
             case .messages: pushedOA = .messages
             default: pushedOA = .workbench
@@ -384,7 +385,11 @@ struct IOSHomeView: View {
             HStack {
                 Text("公告与消息").font(.headline)
                 Spacer()
-                Button("OA") {
+                Button("OA 消息") {
+                    onSelectTab(.oaChat)
+                }
+                .font(.caption.weight(.medium))
+                Button("通知") {
                     pushedOA = .messages
                 }
                 .font(.caption.weight(.medium))
@@ -399,6 +404,21 @@ struct IOSHomeView: View {
             }
 
             VStack(spacing: 0) {
+                ForEach(oaStore.chat.conversations.prefix(2)) { conv in
+                    Button {
+                        onSelectTab(.oaChat)
+                    } label: {
+                        iosNoticeRow(
+                            icon: "bubble.left.and.bubble.right.fill",
+                            tint: conv.unreadCount > 0 ? .red : .blue,
+                            title: "\(conv.title)：\(conv.lastContent)",
+                            date: conv.unreadCount > 0 ? "\(conv.unreadCount) 条未读" : conv.formattedTime
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    Divider()
+                }
+
                 Button {
                     pushedOA = todoCount > 0 ? .workbench : .messages
                 } label: {

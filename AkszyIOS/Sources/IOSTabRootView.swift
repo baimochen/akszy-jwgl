@@ -2,13 +2,18 @@ import SwiftUI
 
 enum IOSTab: Hashable {
     case home
+    case oaChat
     case timetable
-    case lookup
     case modules
     case settings
 }
 
-/// iOS 主框架：底部原生浮层液态玻璃 TabView（整合教务与泛微办公 OA）
+private struct LookupSheetPayload: Identifiable {
+    let id = UUID()
+    let kind: LookupKind
+}
+
+/// iOS 主框架：底部原生浮层液态玻璃 TabView（工作台 · OA 消息 · 课表 · 教务 · 我的）
 struct IOSTabRootView: View {
     @EnvironmentObject var auth: Auth
     @StateObject private var store = AppStore()
@@ -17,7 +22,7 @@ struct IOSTabRootView: View {
     @StateObject private var shortcutStore = CustomShortcutStore()
 
     @State private var tab: IOSTab = .home
-    @State private var requestedLookupKind: LookupKind = .teacher
+    @State private var lookupSheet: LookupSheetPayload?
     @State private var requestedModulePath: String?
 
     var body: some View {
@@ -29,8 +34,7 @@ struct IOSTabRootView: View {
                 shortcutStore: shortcutStore,
                 onSelectTab: { target in tab = target },
                 onOpenLookup: { kind in
-                    requestedLookupKind = kind
-                    tab = .lookup
+                    lookupSheet = LookupSheetPayload(kind: kind)
                 },
                 onOpenPath: { path in
                     if path.contains("jskb_list") {
@@ -46,17 +50,20 @@ struct IOSTabRootView: View {
             }
             .tag(IOSTab.home)
 
+            NavigationStack {
+                OAChatWorkspaceView(store: oaStore)
+            }
+            .tabItem {
+                Label("OA 消息", systemImage: "bubble.left.and.bubble.right.fill")
+            }
+            .badge(oaStore.chat.totalUnreadCount)
+            .tag(IOSTab.oaChat)
+
             IOSTimetableView()
                 .tabItem {
                     Label("课表", systemImage: "calendar")
                 }
                 .tag(IOSTab.timetable)
-
-            IOSLookupView(initialKind: requestedLookupKind)
-                .tabItem {
-                    Label("查课表", systemImage: "magnifyingglass")
-                }
-                .tag(IOSTab.lookup)
 
             IOSModulesHubView(store: store, oaStore: oaStore, xgStore: xgStore, shortcutStore: shortcutStore, deepLinkPath: $requestedModulePath)
                 .tabItem {
@@ -75,12 +82,26 @@ struct IOSTabRootView: View {
             if !store.loadedMenu {
                 await store.loadMenuNatively()
             }
+            await oaStore.loadOverview()
         }
         .onChange(of: auth.activeUsername) { _, _ in
             store.loadedMenu = false
             oaStore.reset()
             xgStore.reset()
-            Task { await store.loadMenuNatively() }
+            Task {
+                await store.loadMenuNatively()
+                await oaStore.loadOverview()
+            }
+        }
+        .sheet(item: $lookupSheet) { item in
+            NavigationStack {
+                IOSLookupView(initialKind: item.kind, embedded: true)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { lookupSheet = nil }
+                        }
+                    }
+            }
         }
     }
 }

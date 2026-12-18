@@ -25,6 +25,7 @@ struct AkszyApp: App {
     var body: some Scene {
         WindowGroup {
             let _ = applyFont()
+            let _ = OANotificationHelper.configure()
             AppRootView()
         }
         #if os(macOS)

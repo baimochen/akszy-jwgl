@@ -18,6 +18,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.akszy.jwgl.data.*
+import com.akszy.jwgl.network.OAChatConversation
+import com.akszy.jwgl.network.OAChatUiState
 import com.akszy.jwgl.ui.components.CustomShortcutsDialog
 import com.akszy.jwgl.ui.components.shortcutIcon
 import com.akszy.jwgl.viewmodel.HomeUiState
@@ -34,6 +36,7 @@ fun HomeScreen(
     username: String,
     home: HomeUiState,
     oa: OAUiState,
+    chat: OAChatUiState,
     xg: XGUiState,
     menuGroups: List<MenuGroup>,
     shortcuts: List<QuickShortcutItem>,
@@ -45,6 +48,7 @@ fun HomeScreen(
     onOpenLookup: (LookupKind) -> Unit,
     onOpenAcademicPath: (String, String) -> Unit,
     onOpenOA: (OADestination) -> Unit,
+    onOpenOAChat: (OAChatConversation?) -> Unit,
     onOpenXG: (XGDestination) -> Unit
 ) {
     var showShortcutEditor by remember { mutableStateOf(false) }
@@ -188,8 +192,18 @@ fun HomeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("最近公告与消息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { onOpenOA(OADestination.MESSAGES) }) { Text("OA") }
+                        TextButton(onClick = { onOpenOAChat(null) }) { Text("私信") }
+                        TextButton(onClick = { onOpenOA(OADestination.MESSAGES) }) { Text("通知") }
                         TextButton(onClick = { onOpenXG(XGDestination.HOME) }) { Text("学工") }
+                    }
+
+                    chat.conversations.take(2).forEach { conv ->
+                        NoticeRow(
+                            icon = Icons.Rounded.Forum,
+                            tint = if (conv.unreadCount > 0) Color(0xFFDC2626) else Color(0xFF1D4ED8),
+                            title = "${conv.title}：${conv.lastContent}",
+                            sub = if (conv.unreadCount > 0) "${conv.unreadCount} 未读" else "OA 私信"
+                        ) { onOpenOAChat(conv) }
                     }
 
                     NoticeRow(

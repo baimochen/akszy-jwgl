@@ -27,12 +27,13 @@ enum class LookupKind(val title: String, val hint: String) {
 // MARK: - 办公 OA 模型
 
 enum class OADestination(val title: String) {
+    CHAT("即时消息"),
+    MESSAGES("待办与通知"),
     WORKBENCH("办公工作台"),
     TODO("待办事宜"),
     CONTACTS("单位通讯录"),
     MY_DEPARTMENT("我的部门"),
-    ORG_TREE("组织结构"),
-    MESSAGES("OA 消息")
+    ORG_TREE("组织结构")
 }
 
 enum class OAWorkflowScope(val title: String, val apiScope: String, val mobileHash: String) {

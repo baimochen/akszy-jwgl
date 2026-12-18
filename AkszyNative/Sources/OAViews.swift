@@ -369,10 +369,28 @@ struct OAChatWorkspaceView: View {
 
     private var iosConversationList: some View {
         List {
+            if let err = chat.errorMessage {
+                Section {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(AppFont.f(12))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("重连") { Task { await chat.ensureConnectedAndRefresh() } }
+                            .font(AppFont.f(12, .semibold))
+                    }
+                }
+            }
+
             if filteredConversations.isEmpty {
-                Text("暂无同事私信会话，可点击右上角发起聊天")
-                    .font(AppFont.f(13))
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("暂无 OA 私信会话", systemImage: "bubble.left.and.bubble.right")
+                } description: {
+                    Text("下拉刷新同步，或点击右上角按钮找同事发起对话")
+                }
+                .listRowBackground(Color.clear)
             } else {
                 ForEach(filteredConversations) { conv in
                     Button {
@@ -384,7 +402,13 @@ struct OAChatWorkspaceView: View {
                 }
             }
         }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
         .searchable(text: $searchText, prompt: "搜索同事 / 消息")
+        .refreshable {
+            await chat.ensureConnectedAndRefresh()
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showPeerPicker = true } label: {

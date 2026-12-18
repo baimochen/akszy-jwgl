@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,7 +30,7 @@ import java.time.temporal.ChronoUnit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER) {
+fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER, onBack: (() -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     var kind by remember { mutableStateOf(initialKind) }
     var keyword by remember { mutableStateOf("") }
@@ -144,7 +145,18 @@ fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER) {
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("查课表", fontWeight = FontWeight.Bold) }) }
+        topBar = {
+            TopAppBar(
+                title = { Text("查课表", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                        }
+                    }
+                }
+            )
+        }
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),

@@ -485,12 +485,13 @@ private fun HubChildRow(
 }
 
 private fun oaDestIcon(d: OADestination): ImageVector = when (d) {
+    OADestination.CHAT -> Icons.Rounded.Forum
+    OADestination.MESSAGES -> Icons.Rounded.Notifications
     OADestination.WORKBENCH -> Icons.Rounded.Work
     OADestination.TODO -> Icons.Rounded.PendingActions
     OADestination.CONTACTS -> Icons.Rounded.Groups
     OADestination.MY_DEPARTMENT -> Icons.Rounded.Badge
     OADestination.ORG_TREE -> Icons.Rounded.AccountTree
-    OADestination.MESSAGES -> Icons.Rounded.Notifications
 }
 
 private fun xgDestIcon(d: XGDestination): ImageVector = when (d) {

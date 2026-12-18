@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.akszy.jwgl.core.SessionStorage
 import com.akszy.jwgl.data.*
 import com.akszy.jwgl.network.*
+import com.akszy.jwgl.service.NotificationHelper
+import com.akszy.jwgl.service.OAKeepAliveService
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -100,10 +102,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _shortcuts = MutableStateFlow<List<QuickShortcutItem>>(QuickShortcutCatalog.defaults)
     val shortcuts: StateFlow<List<QuickShortcutItem>> = _shortcuts.asStateFlow()
 
+    val chat: StateFlow<OAChatUiState> = OAIMClient.state
+
+    private val _keepAliveEnabled = MutableStateFlow(true)
+    val keepAliveEnabled: StateFlow<Boolean> = _keepAliveEnabled.asStateFlow()
+
     init {
         SessionStorage.init(application)
+        NotificationHelper.ensureChannels(application)
+        _keepAliveEnabled.value = SessionStorage.loadKeepAliveEnabled()
         loadCustomShortcuts()
         boot()
+    }
+
+    fun setKeepAliveEnabled(enabled: Boolean) {
+        _keepAliveEnabled.value = enabled
+        SessionStorage.saveKeepAliveEnabled(enabled)
+        if (enabled && _auth.value.phase == AuthPhase.READY) {
+            runCatching { OAKeepAliveService.start(getApplication()) }
+        } else {
+            runCatching { OAKeepAliveService.stop(getApplication()) }
+        }
+    }
+
+    fun ensureIMConnected() {
+        viewModelScope.launch {
+            OAIMClient.ensureConnectedAndRefresh(getApplication())
+            if (_keepAliveEnabled.value && _auth.value.phase == AuthPhase.READY) {
+                runCatching { OAKeepAliveService.start(getApplication()) }
+            }
+        }
+    }
+
+    fun refreshIMConversations() {
+        viewModelScope.launch {
+            OAIMClient.ensureConnectedAndRefresh(getApplication())
+        }
+    }
+
+    fun loadIMHistory(conversation: OAChatConversation) {
+        viewModelScope.launch {
+            OAIMClient.loadHistory(conversation)
+        }
+    }
+
+    fun openOrCreateIMConversation(person: OAContactPerson): OAChatConversation =
+        OAIMClient.openOrCreateConversation(person)
+
+    fun sendIMText(conversation: OAChatConversation, text: String) {
+        viewModelScope.launch {
+            OAIMClient.sendTextMessage(conversation, text)
+        }
     }
 
     private fun loadCustomShortcuts() {
@@ -299,6 +348,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SessionStorage.clearAllAccountFiles(active)
         }
         casClient = CASClient()
+        OAIMClient.reset()
+        runCatching { OAKeepAliveService.stop(getApplication()) }
         activateUser("")
         _menuGroups.value = emptyList()
         _home.value = HomeUiState()
@@ -499,12 +550,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val todosJob = async { runCatching { fetchOAWorkflows(OAWorkflowScope.DOING) }.getOrNull() }
         val newsJob = async { runCatching { fetchOANews() }.getOrNull() }
+        val imJob = async { runCatching { OAIMClient.ensureConnectedAndRefresh(getApplication()) } }
 
         val flows = flowJob.await()
         val msgCnt = msgCntJob.await()
         val msgGrps = msgGrpJob.await()
         val todos = todosJob.await()?.take(5)
         val news = newsJob.await()?.take(5)
+        imJob.await()
 
         _oa.update { cur ->
             cur.copy(

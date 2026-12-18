@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.akszy.jwgl.core.FuzzySearch
 import com.akszy.jwgl.data.*
+import com.akszy.jwgl.network.OAChatConversation
 import com.akszy.jwgl.network.OANet
 import com.akszy.jwgl.ui.components.WebFallbackScreen
 import com.akszy.jwgl.viewmodel.MainViewModel
@@ -37,6 +38,7 @@ fun OAHubScreen(
     initialDest: OADestination = OADestination.WORKBENCH,
     oaState: OAUiState,
     vm: MainViewModel,
+    onOpenChat: (OAChatConversation) -> Unit = {},
     onBack: () -> Unit
 ) {
     var selectedTab by remember(initialDest) {
@@ -80,11 +82,11 @@ fun OAHubScreen(
         return
     }
     if (contactSubMode == 1) {
-        OAMyDepartmentScreen(oaState, vm) { contactSubMode = 0 }
+        OAMyDepartmentScreen(oaState, vm, onOpenChat = onOpenChat) { contactSubMode = 0 }
         return
     }
     if (contactSubMode == 2) {
-        OAOrgTreeScreen(vm) { contactSubMode = 0 }
+        OAOrgTreeScreen(vm, onOpenChat = onOpenChat) { contactSubMode = 0 }
         return
     }
 
@@ -109,7 +111,7 @@ fun OAHubScreen(
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("工作台") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("通讯录") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("消息") })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("待办通知") })
             }
 
             if (oaState.error != null) {
@@ -185,7 +187,8 @@ fun OAHubScreen(
                 1 -> OAContactsTab(
                     vm = vm,
                     onOpenMyDept = { contactSubMode = 1 },
-                    onOpenOrgTree = { contactSubMode = 2 }
+                    onOpenOrgTree = { contactSubMode = 2 },
+                    onStartChat = { person -> onOpenChat(vm.openOrCreateIMConversation(person)) }
                 )
                 else -> OAMessagesTab(oaState) {
                     detailEntry = OAWorkbenchCatalog.allItems.first()
@@ -297,7 +300,8 @@ fun OAModuleDetailScreen(
 private fun OAContactsTab(
     vm: MainViewModel,
     onOpenMyDept: () -> Unit,
-    onOpenOrgTree: () -> Unit
+    onOpenOrgTree: () -> Unit,
+    onStartChat: (OAContactPerson) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var people by remember { mutableStateOf<List<OAContactPerson>>(emptyList()) }
@@ -353,13 +357,26 @@ private fun OAContactsTab(
     }
 
     if (selectedPerson != null) {
-        PersonDetailDialog(selectedPerson!!) { selectedPerson = null }
+        PersonDetailDialog(
+            p = selectedPerson!!,
+            onStartChat = {
+                val p = selectedPerson!!
+                selectedPerson = null
+                onStartChat(p)
+            },
+            onDismiss = { selectedPerson = null }
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OAMyDepartmentScreen(oaState: OAUiState, vm: MainViewModel, onBack: () -> Unit) {
+private fun OAMyDepartmentScreen(
+    oaState: OAUiState,
+    vm: MainViewModel,
+    onOpenChat: (OAChatConversation) -> Unit = {},
+    onBack: () -> Unit
+) {
     var members by remember { mutableStateOf<List<OAContactPerson>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var selected by remember { mutableStateOf<OAContactPerson?>(null) }
@@ -390,12 +407,26 @@ private fun OAMyDepartmentScreen(oaState: OAUiState, vm: MainViewModel, onBack: 
             }
         }
     }
-    if (selected != null) PersonDetailDialog(selected!!) { selected = null }
+    if (selected != null) {
+        PersonDetailDialog(
+            p = selected!!,
+            onStartChat = {
+                val p = selected!!
+                selected = null
+                onOpenChat(vm.openOrCreateIMConversation(p))
+            },
+            onDismiss = { selected = null }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OAOrgTreeScreen(vm: MainViewModel, onBack: () -> Unit) {
+private fun OAOrgTreeScreen(
+    vm: MainViewModel,
+    onOpenChat: (OAChatConversation) -> Unit = {},
+    onBack: () -> Unit
+) {
     var rootName by remember { mutableStateOf("组织结构") }
     var nodes by remember { mutableStateOf<List<OAOrgNode>>(emptyList()) }
     var members by remember { mutableStateOf<List<OAContactPerson>?>(null) }
@@ -478,7 +509,17 @@ private fun OAOrgTreeScreen(vm: MainViewModel, onBack: () -> Unit) {
             }
         }
     }
-    if (selectedPerson != null) PersonDetailDialog(selectedPerson!!) { selectedPerson = null }
+    if (selectedPerson != null) {
+        PersonDetailDialog(
+            p = selectedPerson!!,
+            onStartChat = {
+                val p = selectedPerson!!
+                selectedPerson = null
+                onOpenChat(vm.openOrCreateIMConversation(p))
+            },
+            onDismiss = { selectedPerson = null }
+        )
+    }
 }
 
 @Composable
@@ -535,7 +576,11 @@ private fun PersonRow(p: OAContactPerson, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PersonDetailDialog(p: OAContactPerson, onDismiss: () -> Unit) {
+private fun PersonDetailDialog(
+    p: OAContactPerson,
+    onStartChat: () -> Unit = {},
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -551,12 +596,15 @@ private fun PersonDetailDialog(p: OAContactPerson, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            if (p.mobile.isNotEmpty()) {
-                TextButton(onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${p.mobile}")))
-                    }
-                }) { Text("拨打电话") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onStartChat) { Text("OA 私信") }
+                if (p.mobile.isNotEmpty()) {
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${p.mobile}")))
+                        }
+                    }) { Text("拨号") }
+                }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } }

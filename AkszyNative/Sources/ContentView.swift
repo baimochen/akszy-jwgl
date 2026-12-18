@@ -136,7 +136,7 @@ struct ContentView: View {
 
     private var filteredOADestinations: [OADestination] {
         guard isSearching else {
-            return OADestination.allCases.filter { $0 != .chat && $0 != .workbench }
+            return OADestination.allCases.filter { $0 != .chat }
         }
         return OADestination.allCases.filter {
             FuzzySearch.matches(trimmedQuery, in: [$0.rawValue, "办公 OA", "oa"])
@@ -205,16 +205,6 @@ struct ContentView: View {
                                     .foregroundStyle(.blue)
                             }
                             .tag(SidebarSelection.shortcut(.home))
-
-                            Label {
-                                Text("办公工作台")
-                                    .font(AppFont.f(13, .semibold))
-                            } icon: {
-                                Image(systemName: "briefcase.fill")
-                                    .font(AppFont.f(12.5, .semibold))
-                                    .foregroundStyle(.indigo)
-                            }
-                            .tag(SidebarSelection.oa(.workbench))
 
                             HStack(spacing: 6) {
                                 Label {

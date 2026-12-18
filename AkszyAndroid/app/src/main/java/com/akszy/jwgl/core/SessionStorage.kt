@@ -36,6 +36,7 @@ object SessionStorage {
     private const val KEY_USER_LIST = "saved_usernames"
     private const val KEY_EXPANDED_SECTIONS = "menu_expanded_v1"
     private const val KEY_CUSTOM_SHORTCUTS = "custom_quick_shortcuts_v1"
+    private const val KEY_OA_KEEPALIVE = "oa_im_keepalive_v1"
     private const val KEYSTORE_ALIAS = "akszy_pwd_aes_key"
 
     private lateinit var appContext: Context
@@ -266,6 +267,12 @@ object SessionStorage {
             put("orgId", session.orgId)
         }
         xgFile(username).writeText(obj.toString(), Charsets.UTF_8)
+    }
+
+    fun loadKeepAliveEnabled(): Boolean = prefs().getBoolean(KEY_OA_KEEPALIVE, true)
+
+    fun saveKeepAliveEnabled(enabled: Boolean) {
+        prefs().edit().putBoolean(KEY_OA_KEEPALIVE, enabled).apply()
     }
 
     fun clearActiveSessionOnly() {
