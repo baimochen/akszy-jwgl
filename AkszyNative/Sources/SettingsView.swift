@@ -4,6 +4,7 @@ struct SettingsView: View {
     @Binding var fontScale: Double
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var auth: Auth
+    @AppStorage("oa_send_read_receipts") private var sendReadReceipts = true
     @State private var switchingTo: String?
     @State private var mcpCopied = false
 
@@ -53,6 +54,15 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("外观").font(AppFont.f(12, .semibold))
                         Text("跟随系统：系统切到深色就是一个深色界面（毛玻璃材质自动适配）。")
+                            .font(AppFont.f(10)).foregroundStyle(.secondary)
+                    }
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("OA 消息向对方显示已读状态", isOn: $sendReadReceipts)
+                            .font(AppFont.f(12, .semibold))
+                        Text("开启后，点开同事私信会向对方回传已读状态；关闭后对方始终看到「未读」，但不影响本地和角标消红点。")
                             .font(AppFont.f(10)).foregroundStyle(.secondary)
                     }
 

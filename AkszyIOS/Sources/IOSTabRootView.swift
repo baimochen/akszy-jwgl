@@ -57,7 +57,7 @@ struct IOSTabRootView: View {
             .tabItem {
                 Label("OA 消息", systemImage: "bubble.left.and.bubble.right.fill")
             }
-            .badge(oaStore.chat.totalUnreadCount)
+            .badge(oaStore.unreadChatCount)
             .tag(IOSTab.oaChat)
 
             IOSTimetableView()

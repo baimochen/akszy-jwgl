@@ -92,6 +92,11 @@ object NotificationHelper {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(peerId.hashCode() and 0x7FFFFFFF, notification)
     }
+
+    fun cancelPeerNotification(context: Context, peerId: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(peerId.hashCode() and 0x7FFFFFFF)
+    }
 }
 
 class OAKeepAliveService : Service() {

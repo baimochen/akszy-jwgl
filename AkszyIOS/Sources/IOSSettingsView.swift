@@ -5,6 +5,7 @@ import WebKit
 struct IOSSettingsView: View {
     @EnvironmentObject var auth: Auth
     @AppStorage("fontScale") private var fontScale: Double = 1.0
+    @AppStorage("oa_send_read_receipts") private var sendReadReceipts = true
 
     @State private var savedUsers: [String] = []
     @State private var switchingUser: String?
@@ -92,6 +93,14 @@ struct IOSSettingsView: View {
                             }
                     }
                     LabeledContent("视觉外观", value: glassModeText)
+                }
+
+                Section {
+                    Toggle("向对方显示消息已读状态", isOn: $sendReadReceipts)
+                } header: {
+                    Text("OA 消息隐私")
+                } footer: {
+                    Text("关闭后，你查看同事私信时不会向对方发送已读回执（对方显示未读），但你的本地红点与底栏角标仍会正常消除。")
                 }
 
                 Section {

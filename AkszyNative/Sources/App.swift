@@ -1,4 +1,17 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+
+final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        OANotificationHelper.configure()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        OANotificationHelper.configure()
+    }
+}
+#endif
 
 #if os(macOS)
 @main
@@ -17,6 +30,10 @@ enum AppLauncher {
 @main
 #endif
 struct AkszyApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
+    #endif
+
     private func applyFont() {
         let v = UserDefaults.standard.double(forKey: "fontScale")
         AppFont.scale = v > 0 ? v : 1.0

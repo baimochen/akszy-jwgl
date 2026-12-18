@@ -72,6 +72,7 @@ data class OAChatMessage(
     val content: String,
     val sendTimeMs: Long,
     val read: Boolean = false,
+    val peerHasRead: Boolean = false,
     val isSending: Boolean = false,
     val sendError: String? = null
 ) {
@@ -96,7 +97,9 @@ data class OAChatUiState(
     val loadingHistoryPeerId: String? = null,
     val errorMessage: String? = null,
     val currentUserId: String = "",
-    val currentUserName: String = ""
+    val currentUserName: String = "",
+    val sendReadReceipts: Boolean = true,
+    val activePeerId: String? = null
 ) {
     val totalUnreadCount: Int get() = conversations.sumOf { it.unreadCount.coerceAtLeast(0) }
 }
@@ -158,10 +161,36 @@ object OAIMClient {
     @Volatile private var pendingHeartbeatId: String? = null
     @Volatile private var lastPongMs = 0L
 
+    fun setSendReadReceipts(enabled: Boolean) {
+        _state.update { it.copy(sendReadReceipts = enabled) }
+    }
+
+    fun enterConversation(conversation: OAChatConversation) {
+        val hadUnread = (_state.value.conversations.firstOrNull { it.id == conversation.id }?.unreadCount ?: 0) > 0
+        _state.update { cur ->
+            cur.copy(
+                activePeerId = conversation.id,
+                conversations = cur.conversations.map { c ->
+                    if (c.id == conversation.id && c.unreadCount != 0) c.copy(unreadCount = 0) else c
+                }
+            )
+        }
+        if (hadUnread) {
+            scope.launch { sendClearUnreadCount(conversation.id, conversation.isGroup) }
+        }
+        appContext?.let { NotificationHelper.cancelPeerNotification(it, conversation.id) }
+    }
+
+    fun leaveConversation(peerId: String) {
+        _state.update { cur ->
+            if (cur.activePeerId == peerId) cur.copy(activePeerId = null) else cur
+        }
+    }
+
     fun reset() {
         disconnect()
         empSession = null
-        _state.value = OAChatUiState()
+        _state.update { OAChatUiState(sendReadReceipts = it.sendReadReceipts) }
     }
 
     fun disconnect() {
@@ -317,6 +346,15 @@ object OAIMClient {
                 }
             }
 
+            val activeId = _state.value.activePeerId
+            if (activeId != null) {
+                for (idx in parsed.indices) {
+                    if (parsed[idx].id == activeId) {
+                        parsed[idx] = parsed[idx].copy(unreadCount = 0)
+                    }
+                }
+            }
+
             parsed.sortByDescending { it.lastTimeMs }
             _state.update { it.copy(conversations = parsed) }
         } catch (e: Exception) {
@@ -327,10 +365,22 @@ object OAIMClient {
     }
 
     suspend fun loadHistory(conversation: OAChatConversation) {
-        _state.update { it.copy(loadingHistoryPeerId = conversation.id) }
+        val hadUnread = (_state.value.conversations.firstOrNull { it.id == conversation.id }?.unreadCount ?: 0) > 0
+        _state.update { cur ->
+            cur.copy(
+                activePeerId = conversation.id,
+                loadingHistoryPeerId = conversation.id,
+                conversations = cur.conversations.map { c ->
+                    if (c.id == conversation.id && c.unreadCount != 0) c.copy(unreadCount = 0) else c
+                }
+            )
+        }
         try {
             connectIfNeeded()
             val session = empSession ?: return
+            if (hadUnread) {
+                sendClearUnreadCount(conversation.id, conversation.isGroup)
+            }
             val query = JSONObject()
                 .put("targetId", conversation.id)
                 .put("targetType", conversation.targetType)
@@ -342,12 +392,13 @@ object OAIMClient {
             val obj = runCatching { JSONObject(iq.queryText.ifBlank { "{}" }) }.getOrNull() ?: return
             val arr = obj.optJSONArray("history") ?: JSONArray()
 
-            val list = mutableListOf<OAChatMessage>()
+            val rawList = mutableListOf<OAChatMessage>()
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
-                parseHistoryItem(item, conversation.id)?.let { list.add(it) }
+                parseHistoryItem(item, conversation.id)?.let { rawList.add(it) }
             }
-            list.sortBy { it.sendTimeMs }
+            rawList.sortBy { it.sendTimeMs }
+            val list = if (!conversation.isGroup) applyReadCascade(rawList, session.userId) else rawList
 
             _state.update { cur ->
                 val nextMap = cur.messagesByPeer.toMutableMap()
@@ -363,6 +414,29 @@ object OAIMClient {
                     } else c
                 }
                 cur.copy(messagesByPeer = nextMap, conversations = nextConvs)
+            }
+
+            if (_state.value.sendReadReceipts && !conversation.isGroup) {
+                val unreadIncoming = list.filter { it.fromUserId != session.userId && !it.read }
+                if (unreadIncoming.isNotEmpty()) {
+                    val ids = unreadIncoming.map { it.id }
+                    sendBatchHasRead(ids, conversation.id)
+                    val idSet = ids.toSet()
+                    _state.update { cur ->
+                        val curList = cur.messagesByPeer[conversation.id] ?: return@update cur
+                        val nextMap = cur.messagesByPeer.toMutableMap()
+                        nextMap[conversation.id] = curList.map { m -> if (idSet.contains(m.id)) m.copy(read = true) else m }
+                        cur.copy(messagesByPeer = nextMap)
+                    }
+                    sendClearUnreadCount(conversation.id, false)
+                }
+            }
+
+            if (!conversation.isGroup) {
+                val myMsgIds = list.filter { it.fromUserId == session.userId && !it.peerHasRead }.takeLast(30).map { it.id }
+                if (myMsgIds.isNotEmpty()) {
+                    fetchMsgReadInfo(myMsgIds, conversation.id)
+                }
             }
         } catch (e: Exception) {
             _state.update { it.copy(errorMessage = e.message) }
@@ -811,11 +885,33 @@ object OAIMClient {
         }
         val body = runCatching { JSONObject(stanza.bodyText) }.getOrNull() ?: return
         val objName = body.optString("objectName")
-        if (objName == "FW:CountMsg" || objName == "FW:ClearUnreadCount" || objName == "FW:CMDMsg") return
+        val senderId = fromAttr.substringBefore("@").substringBefore("|")
+        if (objName == "FW:ClearUnreadCount") {
+            val raw = body.optString("content")
+            val clearedPeer = raw.substringBefore("|")
+            if (clearedPeer.isNotEmpty() && raw != "update") {
+                _state.update { cur ->
+                    val nextConvs = if (raw == "clearAll") {
+                        cur.conversations.map { it.copy(unreadCount = 0) }
+                    } else {
+                        cur.conversations.map { c -> if (c.id == clearedPeer) c.copy(unreadCount = 0) else c }
+                    }
+                    cur.copy(conversations = nextConvs)
+                }
+            }
+            return
+        }
+        if (objName == "FW:CountMsg") {
+            val rawIds = body.optString("content").split(",").filter { it.isNotEmpty() }.toSet()
+            if (rawIds.isNotEmpty()) {
+                markPeerRead(rawIds, senderId, session.userId)
+            }
+            return
+        }
+        if (objName == "FW:CMDMsg") return
 
         val isGroup = fromAttr.contains("@group.") || fromAttr.contains("@confirm.group.")
         val isConfirmCopy = fromAttr.contains("@confirm.") || fromAttr.contains("@confirm.group.")
-        val senderId = fromAttr.substringBefore("@").substringBefore("|")
         val extra = runCatching { JSONObject(body.optString("extra")) }.getOrNull() ?: JSONObject()
         val realSender = extra.optString("senderid").ifEmpty { senderId }
 
@@ -847,6 +943,8 @@ object OAIMClient {
         }
         val content = formatPreview(body.optString("content"), objName)
         val nowMs = System.currentTimeMillis()
+        val isViewing = (_state.value.activePeerId == peerId)
+        val allowReceipts = _state.value.sendReadReceipts
         val msg = OAChatMessage(
             id = msgId,
             fromUserId = realSender,
@@ -854,11 +952,18 @@ object OAIMClient {
             objectName = objName,
             content = content,
             sendTimeMs = nowMs,
-            read = realSender == session.userId
+            read = realSender == session.userId || (isViewing && allowReceipts)
         )
 
         val existingTitle = _state.value.conversations.firstOrNull { it.id == peerId }?.title
-        appendMessage(peerId, existingTitle ?: "同事 $peerId", msg, incrementUnread = realSender != session.userId)
+        appendMessage(
+            peerId = peerId,
+            title = existingTitle ?: "同事 $peerId",
+            msg = msg,
+            incrementUnread = realSender != session.userId && !isViewing,
+            cascadeRead = !isGroup && realSender != session.userId,
+            myUserId = session.userId
+        )
 
         if (existingTitle == null && !isGroup) {
             val profs = fetchSimpleProfiles(listOf(peerId), session)
@@ -872,17 +977,118 @@ object OAIMClient {
         }
 
         if (realSender != session.userId) {
-            appContext?.let { ctx ->
-                val title = _state.value.conversations.firstOrNull { it.id == peerId }?.title ?: "同事 $peerId"
-                NotificationHelper.showIncomingMessageNotification(
-                    ctx,
-                    title,
-                    content,
-                    peerId,
-                    _state.value.totalUnreadCount
-                )
+            if (isViewing) {
+                scope.launch {
+                    sendClearUnreadCount(peerId, isGroup)
+                    if (allowReceipts && !isGroup) {
+                        sendBatchHasRead(listOf(msgId), peerId)
+                    }
+                }
+            } else {
+                appContext?.let { ctx ->
+                    val title = _state.value.conversations.firstOrNull { it.id == peerId }?.title ?: "同事 $peerId"
+                    NotificationHelper.showIncomingMessageNotification(
+                        ctx,
+                        title,
+                        content,
+                        peerId,
+                        _state.value.totalUnreadCount
+                    )
+                }
             }
         }
+    }
+
+    private suspend fun sendClearUnreadCount(peerId: String, isGroup: Boolean) {
+        val session = empSession ?: return
+        if (!_state.value.isConnected) return
+        val msgId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val clearTarget = if (isGroup) peerId else "$peerId|${session.udid.lowercase(Locale.ROOT)}"
+        val body = JSONObject()
+            .put("objectName", "FW:ClearUnreadCount")
+            .put("extra", "{}")
+            .put("content", clearTarget)
+        val myBare = "${session.xmppNode}@${session.msgDomain}"
+        val xml = "<message id='$msgId' to='${escapeAttr(myBare)}' from='${escapeAttr(session.fullJID)}' type='chat' xmlns='jabber:client'><body>${escapeText(body.toString())}</body></message>"
+        withContext(Dispatchers.IO) { runCatching { wsSendText(xml) } }
+    }
+
+    private suspend fun sendBatchHasRead(msgIds: List<String>, peerId: String) {
+        val session = empSession ?: return
+        if (!_state.value.isConnected || msgIds.isEmpty()) return
+        val msgId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val body = JSONObject()
+            .put("content", msgIds.joinToString(","))
+            .put("objectName", "FW:CountMsg")
+        val toJID = "$peerId|${session.udid.lowercase(Locale.ROOT)}@${session.msgDomain}"
+        val xml = "<message id='$msgId' to='${escapeAttr(toJID)}' from='${escapeAttr(session.fullJID)}' type='chat' xmlns='jabber:client'><body>${escapeText(body.toString())}</body></message>"
+        withContext(Dispatchers.IO) { runCatching { wsSendText(xml) } }
+    }
+
+    private suspend fun fetchMsgReadInfo(msgIds: List<String>, peerId: String) {
+        val session = empSession ?: return
+        if (msgIds.isEmpty()) return
+        val q = JSONObject().put("msgids", msgIds.joinToString(","))
+        val iq = runCatching { sendIQ("http://weaver.com.cn/getMsgReadInfo", "get", q.toString()) }.getOrNull() ?: return
+        val map = runCatching { JSONObject(iq.queryText.ifBlank { "{}" }) }.getOrNull() ?: return
+        val readIds = mutableSetOf<String>()
+        for (mid in map.keys()) {
+            val info = map.optJSONObject(mid) ?: continue
+            val arr = info.optJSONArray("read") ?: continue
+            for (i in 0 until arr.length()) {
+                if (arr.optString(i) == peerId) {
+                    readIds.add(mid)
+                    break
+                }
+            }
+        }
+        if (readIds.isNotEmpty()) {
+            markPeerRead(readIds, peerId, session.userId)
+        }
+    }
+
+    private fun markPeerRead(msgIds: Set<String>, hintPeerId: String, myUserId: String) {
+        _state.update { cur ->
+            val nextMap = cur.messagesByPeer.toMutableMap()
+            var changed = false
+            for ((peerId, rawList) in cur.messagesByPeer) {
+                if (hintPeerId.isNotEmpty() && peerId != hintPeerId && rawList.none { msgIds.contains(it.id) }) {
+                    continue
+                }
+                var touched = false
+                val updated = rawList.map { m ->
+                    if (msgIds.contains(m.id) && !m.peerHasRead) {
+                        touched = true
+                        m.copy(peerHasRead = true)
+                    } else m
+                }
+                if (touched) {
+                    changed = true
+                    val isGroup = cur.conversations.firstOrNull { it.id == peerId }?.isGroup == true
+                    nextMap[peerId] = if (!isGroup) applyReadCascade(updated, myUserId) else updated
+                }
+            }
+            if (changed) cur.copy(messagesByPeer = nextMap) else cur
+        }
+    }
+
+    private fun applyReadCascade(messages: List<OAChatMessage>, myUserId: String): List<OAChatMessage> {
+        if (messages.isEmpty()) return messages
+        val mutable = messages.toMutableList()
+        var seenPeerReadOrReply = false
+        for (i in mutable.indices.reversed()) {
+            val m = mutable[i]
+            if (m.fromUserId == myUserId) {
+                if (seenPeerReadOrReply && !m.peerHasRead) {
+                    mutable[i] = m.copy(peerHasRead = true)
+                } else if (m.peerHasRead) {
+                    seenPeerReadOrReply = true
+                }
+            } else if (m.fromUserId.isNotEmpty()) {
+                seenPeerReadOrReply = true
+            }
+        }
+        return mutable
     }
 
     private fun parseHistoryItem(item: JSONObject, peerId: String): OAChatMessage? {
@@ -894,16 +1100,33 @@ object OAIMClient {
         val extra = runCatching { JSONObject(opBody.optString("extra")) }.getOrNull() ?: JSONObject()
         val msgId = opBody.optString("msgid").ifEmpty { extra.optString("msg_id") }.ifEmpty { UUID.randomUUID().toString() }
         val content = formatPreview(opBody.optString("content"), objName)
-        return OAChatMessage(msgId, fromId, peerId, objName, content, timeMs, read)
+        val myId = _state.value.currentUserId
+        return OAChatMessage(
+            id = msgId,
+            fromUserId = fromId,
+            targetId = peerId,
+            objectName = objName,
+            content = content,
+            sendTimeMs = timeMs,
+            read = read,
+            peerHasRead = (fromId == myId) && read
+        )
     }
 
-    private fun appendMessage(peerId: String, title: String, msg: OAChatMessage, incrementUnread: Boolean) {
+    private fun appendMessage(
+        peerId: String,
+        title: String,
+        msg: OAChatMessage,
+        incrementUnread: Boolean,
+        cascadeRead: Boolean = false,
+        myUserId: String = _state.value.currentUserId
+    ) {
         _state.update { cur ->
             val nextMap = cur.messagesByPeer.toMutableMap()
             val list = (nextMap[peerId] ?: emptyList()).toMutableList()
             if (list.none { it.id == msg.id }) {
                 list.add(msg)
-                nextMap[peerId] = list
+                nextMap[peerId] = if (cascadeRead) applyReadCascade(list, myUserId) else list
             }
             val convs = cur.conversations.toMutableList()
             val idx = convs.indexOfFirst { it.id == peerId }

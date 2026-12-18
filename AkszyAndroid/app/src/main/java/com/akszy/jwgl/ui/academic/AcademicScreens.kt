@@ -240,6 +240,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val keepAlive by vm.keepAliveEnabled.collectAsState()
+    val chatState by vm.chat.collectAsState()
     var showAccounts by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -315,6 +316,18 @@ fun SettingsScreen(
                                 )
                             }
                             Switch(checked = keepAlive, onCheckedChange = vm::setKeepAliveEnabled)
+                        }
+                        HorizontalDivider()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("向对方显示消息已读状态", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "关闭后，你点开同事私信不会回传已读（对方显示未读），但本地红点与角标仍正常清除",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = chatState.sendReadReceipts, onCheckedChange = vm::setSendReadReceipts)
                         }
                         OutlinedButton(
                             onClick = {

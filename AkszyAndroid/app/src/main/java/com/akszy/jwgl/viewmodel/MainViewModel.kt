@@ -111,8 +111,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SessionStorage.init(application)
         NotificationHelper.ensureChannels(application)
         _keepAliveEnabled.value = SessionStorage.loadKeepAliveEnabled()
+        OAIMClient.setSendReadReceipts(SessionStorage.loadSendReadReceipts())
         loadCustomShortcuts()
         boot()
+    }
+
+    fun setSendReadReceipts(enabled: Boolean) {
+        SessionStorage.saveSendReadReceipts(enabled)
+        OAIMClient.setSendReadReceipts(enabled)
+    }
+
+    fun enterIMConversation(conversation: OAChatConversation) {
+        OAIMClient.enterConversation(conversation)
+    }
+
+    fun leaveIMConversation(peerId: String) {
+        OAIMClient.leaveConversation(peerId)
     }
 
     fun setKeepAliveEnabled(enabled: Boolean) {

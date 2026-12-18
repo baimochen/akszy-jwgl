@@ -212,15 +212,23 @@ final class OAStore: ObservableObject {
     @Published var isLoadingOverview = false
     @Published var loadedOverview = false
     @Published var statusError: String?
+    @Published var unreadChatCount: Int = 0
 
     let chat = OAChatStore()
     private var chatCancellable: AnyCancellable?
+    private var unreadCancellable: AnyCancellable?
     private static let avatarCache = NSCache<NSString, PlatformImage>()
 
     init() {
         chatCancellable = chat.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        unreadCancellable = chat.$conversations
+            .map { $0.reduce(0) { $0 + max(0, $1.unreadCount) } }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] count in
+                self?.unreadChatCount = count
+            }
     }
 
     func reset() {

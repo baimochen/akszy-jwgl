@@ -217,8 +217,8 @@ struct ContentView: View {
                                         .foregroundStyle(.cyan)
                                 }
                                 Spacer()
-                                if oaStore.chat.totalUnreadCount > 0 {
-                                    Text("\(oaStore.chat.totalUnreadCount)")
+                                if oaStore.unreadChatCount > 0 {
+                                    Text("\(oaStore.unreadChatCount)")
                                         .font(AppFont.f(10, .bold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 6)

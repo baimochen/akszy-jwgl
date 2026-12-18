@@ -17,29 +17,96 @@ final class OANotificationHelper: NSObject, UNUserNotificationCenterDelegate {
     }
 
     static func configure() {
-        guard isAppBundle, !configured else { return }
-        configured = true
+        guard isAppBundle else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = shared
+        guard !configured else { return }
+        configured = true
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
     static func postIncomingNotification(title: String, body: String, peerId: String, badge: Int) {
         updateBadge(count: badge)
+        let safeTitle = title.isEmpty ? "OA 新消息" : title
+        #if os(macOS)
+        DispatchQueue.main.async {
+            if isAppBundle && !NSApplication.shared.isActive {
+                NSApplication.shared.requestUserAttention(.informationalRequest)
+            }
+        }
+        #endif
         guard isAppBundle else { return }
         configure()
-        let content = UNMutableNotificationContent()
-        content.title = title.isEmpty ? "OA 新消息" : title
-        content.body = body
-        content.sound = .default
-        content.userInfo = ["peerId": peerId]
-        let req = UNNotificationRequest(
-            identifier: "oa-im-\(peerId)-\(UUID().uuidString.prefix(8))",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+
+        let center = UNUserNotificationCenter.current()
+        center.delegate = shared
+        center.getNotificationSettings { settings in
+            let deliver: () -> Void = {
+                let content = UNMutableNotificationContent()
+                content.title = safeTitle
+                content.body = body
+                content.sound = .default
+                content.userInfo = ["peerId": peerId]
+                let req = UNNotificationRequest(
+                    identifier: "oa-im-\(peerId)-\(UUID().uuidString.prefix(8))",
+                    content: content,
+                    trigger: nil
+                )
+                center.add(req) { err in
+                    #if os(macOS)
+                    if err != nil {
+                        postMacFallbackNotification(title: safeTitle, body: body)
+                    }
+                    #else
+                    _ = err
+                    #endif
+                }
+            }
+
+            switch settings.authorizationStatus {
+            case .authorized, .provisional:
+                deliver()
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
+                    if ok {
+                        deliver()
+                    } else {
+                        #if os(macOS)
+                        postMacFallbackNotification(title: safeTitle, body: body)
+                        #endif
+                    }
+                }
+            default:
+                #if os(macOS)
+                postMacFallbackNotification(title: safeTitle, body: body)
+                #endif
+            }
+        }
     }
+
+    #if os(macOS)
+    private static func postMacFallbackNotification(title: String, body: String) {
+        DispatchQueue.main.async {
+            if let cls = NSClassFromString("NSUserNotification") as? NSObject.Type,
+               let centerCls = NSClassFromString("NSUserNotificationCenter") as? NSObject.Type {
+                let note = cls.init()
+                note.setValue(title, forKey: "title")
+                note.setValue(body, forKey: "informativeText")
+                note.setValue("NSUserNotificationDefaultSoundName", forKey: "soundName")
+                let sel = NSSelectorFromString("defaultUserNotificationCenter")
+                if centerCls.responds(to: sel),
+                   let defCenter = centerCls.perform(sel)?.takeUnretainedValue() as? NSObject {
+                    let deliverSel = NSSelectorFromString("deliverNotification:")
+                    if defCenter.responds(to: deliverSel) {
+                        _ = defCenter.perform(deliverSel, with: note)
+                        return
+                    }
+                }
+            }
+            NSSound(named: NSSound.Name("Glass"))?.play()
+        }
+    }
+    #endif
 
     static func updateBadge(count: Int) {
         let safe = max(0, count)
@@ -107,6 +174,7 @@ struct OAChatMessage: Identifiable, Hashable {
     let content: String
     let sendTimeMs: Int64
     var read: Bool
+    var peerHasRead: Bool = false
     var isSending: Bool = false
     var sendError: String? = nil
 
@@ -264,6 +332,31 @@ final class OAChatStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var currentUserId = ""
     @Published var currentUserName = ""
+    @Published var activePeerId: String? = nil
+    @Published var sendReadReceipts: Bool = {
+        let key = "oa_send_read_receipts"
+        return UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }() {
+        didSet {
+            UserDefaults.standard.set(sendReadReceipts, forKey: "oa_send_read_receipts")
+        }
+    }
+
+    init() {
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let val = UserDefaults.standard.object(forKey: "oa_send_read_receipts") as? Bool ?? true
+                if self.sendReadReceipts != val {
+                    self.sendReadReceipts = val
+                }
+            }
+        }
+    }
 
     var totalUnreadCount: Int {
         conversations.reduce(0) { $0 + max(0, $1.unreadCount) }
@@ -285,6 +378,8 @@ final class OAChatStore: ObservableObject {
     private var isConflictDisconnect = false
     private var pendingHeartbeatId: String?
     private var lastPongAt = Date()
+    private var hasSyncedConversationsOnce = false
+    private var notifiedMsgIds = Set<String>()
 
     private enum HandshakeStage {
         case idle
@@ -306,7 +401,11 @@ final class OAChatStore: ObservableObject {
         errorMessage = nil
         currentUserId = ""
         currentUserName = ""
+        activePeerId = nil
+        hasSyncedConversationsOnce = false
+        notifiedMsgIds.removeAll()
         empSession = nil
+        OANotificationHelper.updateBadge(count: 0)
     }
 
     func disconnect() {
@@ -477,21 +576,75 @@ final class OAChatStore: ObservableObject {
                 parsed.append(existing)
             }
 
+            if let activePeerId {
+                for idx in parsed.indices where parsed[idx].id == activePeerId {
+                    parsed[idx].unreadCount = 0
+                }
+            }
+
             parsed.sort { $0.lastTimeMs > $1.lastTimeMs }
+            let shouldNotify = hasSyncedConversationsOnce
+            hasSyncedConversationsOnce = true
             self.conversations = parsed
             OANotificationHelper.updateBadge(count: totalUnreadCount)
+
+            if shouldNotify {
+                for conv in parsed where conv.unreadCount > 0 && conv.id != activePeerId && conv.lastSendId != myId && !conv.lastMsgId.isEmpty {
+                    if notifiedMsgIds.insert(conv.lastMsgId).inserted {
+                        OANotificationHelper.postIncomingNotification(
+                            title: conv.title,
+                            body: conv.lastContent,
+                            peerId: conv.id,
+                            badge: totalUnreadCount
+                        )
+                    }
+                }
+            } else {
+                for conv in parsed where !conv.lastMsgId.isEmpty {
+                    notifiedMsgIds.insert(conv.lastMsgId)
+                }
+            }
         } catch {
             self.errorMessage = error.localizedDescription
         }
     }
 
+    func enterConversation(_ conversation: OAChatConversation) {
+        activePeerId = conversation.id
+        let hadUnread = conversations.first(where: { $0.id == conversation.id })?.unreadCount ?? 0
+        clearConversationUnreadLocal(peerId: conversation.id)
+        if hadUnread > 0 {
+            Task { await sendClearUnreadCount(peerId: conversation.id, isGroup: conversation.isGroup) }
+        }
+    }
+
+    func leaveConversation(_ peerId: String) {
+        if activePeerId == peerId {
+            activePeerId = nil
+        }
+    }
+
+    private func clearConversationUnreadLocal(peerId: String) {
+        if let idx = conversations.firstIndex(where: { $0.id == peerId }), conversations[idx].unreadCount != 0 {
+            conversations[idx].unreadCount = 0
+        }
+        OANotificationHelper.updateBadge(count: totalUnreadCount)
+    }
+
     func loadHistory(for conversation: OAChatConversation) async {
+        activePeerId = conversation.id
+        let hadUnread = conversations.first(where: { $0.id == conversation.id })?.unreadCount ?? 0
+        clearConversationUnreadLocal(peerId: conversation.id)
         loadingHistoryPeerId = conversation.id
         defer { if loadingHistoryPeerId == conversation.id { loadingHistoryPeerId = nil } }
 
         do {
             try await connectIfNeeded()
             guard let session = empSession else { return }
+            if hadUnread > 0 {
+                await sendClearUnreadCount(peerId: conversation.id, isGroup: conversation.isGroup)
+            }
+
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0) * 2
             let queryObj: [String: Any] = [
                 "targetId": conversation.id,
@@ -519,6 +672,9 @@ final class OAChatStore: ObservableObject {
                 }
             }
             loaded.sort { $0.sendTimeMs < $1.sendTimeMs }
+            if !conversation.isGroup {
+                Self.applyReadCascade(messages: &loaded, myUserId: session.userId)
+            }
             messagesByPeer[conversation.id] = loaded
 
             if let idx = conversations.firstIndex(where: { $0.id == conversation.id }) {
@@ -528,6 +684,31 @@ final class OAChatStore: ObservableObject {
                     conversations[idx].lastTimeMs = max(conversations[idx].lastTimeMs, last.sendTimeMs)
                 }
                 OANotificationHelper.updateBadge(count: totalUnreadCount)
+            }
+
+            // 向对方发送已读回执（仅在允许发送已读状态时）
+            if sendReadReceipts && !conversation.isGroup {
+                let unreadIncoming = loaded.filter { $0.fromUserId != session.userId && !$0.read }
+                if !unreadIncoming.isEmpty {
+                    let ids = unreadIncoming.map(\.id)
+                    await sendBatchHasRead(msgIds: ids, peerId: conversation.id)
+                    if var current = messagesByPeer[conversation.id] {
+                        let idSet = Set(ids)
+                        for i in current.indices where idSet.contains(current[i].id) {
+                            current[i].read = true
+                        }
+                        messagesByPeer[conversation.id] = current
+                    }
+                    await sendClearUnreadCount(peerId: conversation.id, isGroup: false)
+                }
+            }
+
+            // 查询我发出消息的对方已读状态
+            if !conversation.isGroup {
+                let myMsgIds = loaded.filter { $0.fromUserId == session.userId && !$0.peerHasRead }.suffix(30).map(\.id)
+                if !myMsgIds.isEmpty {
+                    await fetchMsgReadInfo(msgIds: myMsgIds, peerId: conversation.id)
+                }
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -1024,13 +1205,33 @@ final class OAChatStore: ObservableObject {
         }
 
         let objectName = Self.str(bodyJSON["objectName"])
-        if objectName == "FW:CountMsg" || objectName == "FW:ClearUnreadCount" || objectName == "FW:CMDMsg" {
+        let senderId = Self.extractUserId(from: fromAttr)
+        if objectName == "FW:ClearUnreadCount" {
+            let raw = Self.str(bodyJSON["content"])
+            let clearedPeer = raw.components(separatedBy: "|").first ?? raw
+            if !clearedPeer.isEmpty && raw != "update" {
+                if raw == "clearAll" {
+                    for idx in conversations.indices { conversations[idx].unreadCount = 0 }
+                    OANotificationHelper.updateBadge(count: 0)
+                } else {
+                    clearConversationUnreadLocal(peerId: clearedPeer)
+                }
+            }
+            return
+        }
+        if objectName == "FW:CountMsg" {
+            let rawIds = Self.str(bodyJSON["content"]).split(separator: ",").map(String.init).filter { !$0.isEmpty }
+            if !rawIds.isEmpty {
+                markPeerRead(msgIds: Set(rawIds), hintPeerId: senderId, myUserId: session.userId)
+            }
+            return
+        }
+        if objectName == "FW:CMDMsg" {
             return
         }
 
         let isGroup = fromAttr.contains("@group.") || fromAttr.contains("@confirm.group.")
         let isConfirmCopy = fromAttr.contains("@confirm.") || fromAttr.contains("@confirm.group.")
-        let senderId = Self.extractUserId(from: fromAttr)
         let extra = Self.decodeJSONObject(bodyJSON["extra"])
         let realSender = Self.str(extra["senderid"]).isEmpty ? senderId : Self.str(extra["senderid"])
 
@@ -1064,6 +1265,7 @@ final class OAChatStore: ObservableObject {
         }
         let content = Self.formatMessageBody(bodyJSON, objectName: objectName)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let isViewing = (activePeerId == peerId)
 
         var list = messagesByPeer[peerId] ?? []
         if !list.contains(where: { $0.id == msgId }) {
@@ -1074,8 +1276,11 @@ final class OAChatStore: ObservableObject {
                 objectName: objectName,
                 content: content,
                 sendTimeMs: nowMs,
-                read: realSender == session.userId
+                read: realSender == session.userId || (isViewing && sendReadReceipts)
             ))
+            if !isGroup {
+                Self.applyReadCascade(messages: &list, myUserId: session.userId)
+            }
             messagesByPeer[peerId] = list
         }
 
@@ -1087,7 +1292,7 @@ final class OAChatStore: ObservableObject {
             timeMs: nowMs,
             senderId: realSender,
             msgId: msgId,
-            incrementUnread: realSender != session.userId
+            incrementUnread: realSender != session.userId && !isViewing
         )
 
         if existingTitle == nil, !isGroup,
@@ -1101,20 +1306,118 @@ final class OAChatStore: ObservableObject {
         }
 
         if realSender != session.userId {
-            let senderTitle = conversations.first(where: { $0.id == peerId })?.title ?? "同事 \(peerId)"
-            OANotificationHelper.postIncomingNotification(
-                title: senderTitle,
-                body: content,
-                peerId: peerId,
-                badge: totalUnreadCount
-            )
+            notifiedMsgIds.insert(msgId)
+            if isViewing {
+                await sendClearUnreadCount(peerId: peerId, isGroup: isGroup)
+                if sendReadReceipts && !isGroup {
+                    await sendBatchHasRead(msgIds: [msgId], peerId: peerId)
+                }
+                OANotificationHelper.updateBadge(count: totalUnreadCount)
+            } else {
+                let senderTitle = conversations.first(where: { $0.id == peerId })?.title ?? "同事 \(peerId)"
+                OANotificationHelper.postIncomingNotification(
+                    title: senderTitle,
+                    body: content,
+                    peerId: peerId,
+                    badge: totalUnreadCount
+                )
+            }
+        }
+    }
+
+    private func sendClearUnreadCount(peerId: String, isGroup: Bool) async {
+        guard isConnected, let task = wsTask, let session = empSession else { return }
+        let msgId = UUID().uuidString.lowercased()
+        let clearTarget = isGroup ? peerId : "\(peerId)|\(session.udid.lowercased())"
+        let bodyObj: [String: Any] = [
+            "objectName": "FW:ClearUnreadCount",
+            "extra": "{}",
+            "content": clearTarget,
+        ]
+        guard let bData = try? JSONSerialization.data(withJSONObject: bodyObj) else { return }
+        let bodyStr = String(decoding: bData, as: UTF8.self)
+        let myBare = "\(session.xmppNode)@\(session.msgDomain)"
+        let xml = "<message id='\(msgId)' to='\(Self.escapeXMLAttr(myBare))' from='\(Self.escapeXMLAttr(session.fullJID))' type='chat' xmlns='jabber:client'><body>\(Self.escapeXMLText(bodyStr))</body></message>"
+        try? await task.send(.string(xml))
+    }
+
+    private func sendBatchHasRead(msgIds: [String], peerId: String) async {
+        guard isConnected, let task = wsTask, let session = empSession, !msgIds.isEmpty else { return }
+        let msgId = UUID().uuidString.lowercased()
+        let bodyObj: [String: Any] = [
+            "content": msgIds.joined(separator: ","),
+            "objectName": "FW:CountMsg",
+        ]
+        guard let bData = try? JSONSerialization.data(withJSONObject: bodyObj) else { return }
+        let bodyStr = String(decoding: bData, as: UTF8.self)
+        let toJID = "\(peerId)|\(session.udid.lowercased())@\(session.msgDomain)"
+        let xml = "<message id='\(msgId)' to='\(Self.escapeXMLAttr(toJID))' from='\(Self.escapeXMLAttr(session.fullJID))' type='chat' xmlns='jabber:client'><body>\(Self.escapeXMLText(bodyStr))</body></message>"
+        try? await task.send(.string(xml))
+    }
+
+    private func fetchMsgReadInfo(msgIds: [String], peerId: String) async {
+        guard !msgIds.isEmpty, let session = empSession else { return }
+        let qObj: [String: Any] = ["msgids": msgIds.joined(separator: ",")]
+        guard let qData = try? JSONSerialization.data(withJSONObject: qObj),
+              let iq = try? await sendIQ(xmlns: "http://weaver.com.cn/getMsgReadInfo", type: "get", jsonBody: String(decoding: qData, as: UTF8.self)),
+              let rawText = iq.firstChild(named: "query")?.text,
+              let data = rawText.data(using: .utf8),
+              let map = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+
+        var readMsgIds = Set<String>()
+        for (mid, val) in map {
+            if let info = val as? [String: Any], let reads = info["read"] as? [Any] {
+                let ids = reads.map { Self.str($0) }
+                if ids.contains(peerId) {
+                    readMsgIds.insert(mid)
+                }
+            }
+        }
+        guard !readMsgIds.isEmpty else { return }
+        markPeerRead(msgIds: readMsgIds, hintPeerId: peerId, myUserId: session.userId)
+    }
+
+    private func markPeerRead(msgIds: Set<String>, hintPeerId: String, myUserId: String) {
+        for (peerId, var list) in messagesByPeer {
+            if !hintPeerId.isEmpty && peerId != hintPeerId && !list.contains(where: { msgIds.contains($0.id) }) {
+                continue
+            }
+            var touched = false
+            for idx in list.indices where msgIds.contains(list[idx].id) {
+                if !list[idx].peerHasRead {
+                    list[idx].peerHasRead = true
+                    touched = true
+                }
+            }
+            if touched {
+                let isGroup = conversations.first(where: { $0.id == peerId })?.isGroup ?? false
+                if !isGroup {
+                    Self.applyReadCascade(messages: &list, myUserId: myUserId)
+                }
+                messagesByPeer[peerId] = list
+            }
+        }
+    }
+
+    private static func applyReadCascade(messages: inout [OAChatMessage], myUserId: String) {
+        var seenPeerReadOrReply = false
+        for idx in messages.indices.reversed() {
+            if messages[idx].fromUserId == myUserId {
+                if seenPeerReadOrReply && !messages[idx].peerHasRead {
+                    messages[idx].peerHasRead = true
+                } else if messages[idx].peerHasRead {
+                    seenPeerReadOrReply = true
+                }
+            } else if !messages[idx].fromUserId.isEmpty {
+                seenPeerReadOrReply = true
+            }
         }
     }
 
     private func parseHistoryItem(_ item: [String: Any], peerId: String) -> OAChatMessage? {
         let fromId = Self.str(item["fromUserId"])
         let sendTimeMs = Int64(Self.str(item["sendTime"])) ?? 0
-        let isRead = (item["read"] as? Int ?? 0) == 1
+        let isRead = (item["read"] as? Int ?? Int(Self.str(item["read"])) ?? 0) == 1
         let opBodyStr = Self.str(item["opBody"])
         guard let data = opBodyStr.data(using: .utf8),
               let opBody = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -1131,7 +1434,8 @@ final class OAChatStore: ObservableObject {
             objectName: objectName,
             content: content,
             sendTimeMs: sendTimeMs,
-            read: isRead
+            read: isRead,
+            peerHasRead: (fromId == currentUserId) ? isRead : false
         )
     }
 

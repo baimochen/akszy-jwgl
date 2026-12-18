@@ -723,6 +723,21 @@ struct OAChatThreadPane: View {
                 if chat.loadingHistoryPeerId == conversation.id {
                     ProgressView().scaleEffect(0.75)
                 }
+                if !conversation.isGroup {
+                    Button {
+                        chat.sendReadReceipts.toggle()
+                    } label: {
+                        Label(
+                            chat.sendReadReceipts ? "回执开" : "回执关",
+                            systemImage: chat.sendReadReceipts ? "eye.fill" : "eye.slash.fill"
+                        )
+                        .font(AppFont.f(11))
+                        .foregroundStyle(chat.sendReadReceipts ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(chat.sendReadReceipts ? "当前允许对方看到你已读，点击切换为隐私免回执" : "当前对方看你为未读（不影响本地消红点），点击恢复发送已读回执")
+                }
                 Button {
                     Task { await chat.loadHistory(for: conversation) }
                 } label: {
@@ -770,6 +785,9 @@ struct OAChatThreadPane: View {
                                             Text("发送中…")
                                         } else if let err = msg.sendError {
                                             Text(err).foregroundStyle(.red)
+                                        } else if isMine && !conversation.isGroup {
+                                            Text(msg.peerHasRead ? "已读" : "未读")
+                                                .foregroundStyle(msg.peerHasRead ? Color.teal : Color.secondary)
                                         }
                                         Text(msg.formattedTime)
                                     }
@@ -817,10 +835,14 @@ struct OAChatThreadPane: View {
             .background(.bar)
         }
         .task(id: conversation.id) {
+            chat.enterConversation(conversation)
             if !conversation.avatarPath.isEmpty {
                 peerAvatar = await store.loadAvatarImage(path: conversation.avatarPath)
             }
             await chat.loadHistory(for: conversation)
+        }
+        .onDisappear {
+            chat.leaveConversation(conversation.id)
         }
     }
 

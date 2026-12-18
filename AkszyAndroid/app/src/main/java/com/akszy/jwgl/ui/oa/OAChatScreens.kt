@@ -289,7 +289,11 @@ fun OAChatThreadScreen(
     val listState = rememberLazyListState()
 
     LaunchedEffect(conversation.id) {
+        vm.enterIMConversation(conversation)
         vm.loadIMHistory(conversation)
+    }
+    DisposableEffect(conversation.id) {
+        onDispose { vm.leaveIMConversation(conversation.id) }
     }
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -322,6 +326,17 @@ fun OAChatThreadScreen(
                     }
                 },
                 actions = {
+                    if (!conversation.isGroup) {
+                        TextButton(onClick = { vm.setSendReadReceipts(!chat.sendReadReceipts) }) {
+                            Icon(
+                                if (chat.sendReadReceipts) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (chat.sendReadReceipts) "回执开" else "回执关", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                     IconButton(onClick = { vm.loadIMHistory(conversation) }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "刷新记录")
                     }
@@ -396,12 +411,17 @@ fun OAChatThreadScreen(
                         val status = when {
                             msg.isSending -> "发送中… · ${msg.formattedTime()}"
                             msg.sendError != null -> "${msg.sendError} · ${msg.formattedTime()}"
+                            isMine && !conversation.isGroup -> "${if (msg.peerHasRead) "已读" else "未读"} · ${msg.formattedTime()}"
                             else -> msg.formattedTime()
                         }
                         Text(
                             status,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (msg.sendError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = when {
+                                msg.sendError != null -> MaterialTheme.colorScheme.error
+                                isMine && !conversation.isGroup && msg.peerHasRead -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                 }
