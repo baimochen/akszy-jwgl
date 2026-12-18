@@ -320,8 +320,8 @@ enum FuzzySearch {
 
 /// 跨端同步的折叠分组持久化工具
 enum MenuSectionFold {
-    static let storageKey = "menu_expanded_sections_v2"
-    static let defaultExpanded: Set<String> = ["常用功能", "办公 OA", "移动学工"]
+    static let storageKey = "menu_expanded_sections_v3"
+    static let defaultExpanded: Set<String> = []
 
     static func decode(_ raw: String) -> Set<String> {
         guard !raw.isEmpty else { return defaultExpanded }
@@ -331,5 +331,276 @@ enum MenuSectionFold {
 
     static func encode(_ set: Set<String>) -> String {
         set.isEmpty ? "__NONE__" : set.sorted().joined(separator: "\u{1F}")
+    }
+}
+
+/// 跨端共享的自定义「常用功能」快捷入口（教务 + 办公 OA + 移动学工全量可选，支持任意数量）
+struct CustomShortcutItem: Identifiable, Codable, Hashable {
+    enum Kind: String, Codable, Hashable {
+        case timetable
+        case lookup
+        case academicPath
+        case oaDest
+        case oaItem
+        case xgDest
+        case xgApp
+    }
+
+    let id: String
+    let title: String
+    let category: String
+    let icon: String
+    let tintName: String
+    let kind: Kind
+    let target: String
+
+    var color: Color {
+        switch tintName {
+        case "blue": return .blue
+        case "indigo": return .indigo
+        case "teal": return .teal
+        case "purple": return .purple
+        case "orange": return .orange
+        case "green": return .green
+        case "pink": return .pink
+        case "red": return .red
+        case "cyan": return .cyan
+        case "mint": return .mint
+        default: return .gray
+        }
+    }
+
+    static func colorName(_ tint: Color) -> String {
+        if tint == .blue { return "blue" }
+        if tint == .indigo { return "indigo" }
+        if tint == .teal { return "teal" }
+        if tint == .purple { return "purple" }
+        if tint == .orange { return "orange" }
+        if tint == .green { return "green" }
+        if tint == .pink { return "pink" }
+        if tint == .red { return "red" }
+        if tint == .cyan { return "cyan" }
+        if tint == .mint { return "mint" }
+        return "blue"
+    }
+}
+
+@MainActor
+final class CustomShortcutStore: ObservableObject {
+    private static let storageKey = "custom_quick_shortcuts_v1"
+
+    static let defaults: [CustomShortcutItem] = [
+        .init(id: "jw:timetable", title: "我的课表", category: "教务", icon: "calendar", tintName: "blue", kind: .timetable, target: ""),
+        .init(id: "oa:workbench", title: "办公 OA", category: "办公 OA", icon: "briefcase.fill", tintName: "indigo", kind: .oaDest, target: OADestination.workbench.rawValue),
+        .init(id: "oa:contacts", title: "单位通讯录", category: "办公 OA", icon: "person.2.fill", tintName: "teal", kind: .oaDest, target: OADestination.contacts.rawValue),
+        .init(id: "xg:home", title: "移动学工", category: "移动学工", icon: "graduationcap.fill", tintName: "purple", kind: .xgDest, target: XGDestination.home.rawValue),
+        .init(id: "jw:lookup_teacher", title: "查教师课表", category: "教务", icon: "person.text.rectangle", tintName: "teal", kind: .lookup, target: LookupKind.teacher.rawValue),
+        .init(id: "jw:reschedule", title: "个人调课", category: "教务", icon: "arrow.left.arrow.right.square", tintName: "orange", kind: .academicPath, target: "/jsxsd/kbxx/jstksqcx_sd"),
+        .init(id: "jw:weeks", title: "教学周历", category: "教务", icon: "calendar.badge.clock", tintName: "purple", kind: .academicPath, target: "/jsxsd/jxzl/jxzl_query"),
+        .init(id: "jw:attendance", title: "考勤管理", category: "教务", icon: "checkmark.seal", tintName: "green", kind: .academicPath, target: "/jsxsd/kqgl/kqglfind.do"),
+    ]
+
+    @Published var items: [CustomShortcutItem]
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode([CustomShortcutItem].self, from: data) {
+            self.items = decoded
+        } else {
+            self.items = Self.defaults
+        }
+    }
+
+    func save(_ next: [CustomShortcutItem]) {
+        items = next
+        if let data = try? JSONEncoder().encode(next) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+    }
+
+    func resetDefaults() {
+        items = Self.defaults
+        UserDefaults.standard.removeObject(forKey: Self.storageKey)
+    }
+
+    static func allCandidates(groups: [MenuGroup], xgCategories: [XGAppCategory]) -> [CustomShortcutItem] {
+        var out: [CustomShortcutItem] = []
+        var seen = Set<String>()
+        func add(_ item: CustomShortcutItem) {
+            if seen.insert(item.id).inserted { out.append(item) }
+        }
+        defaults.forEach(add)
+        add(.init(id: "jw:lookup_klass", title: "查班级课表", category: "教务", icon: "person.3", tintName: "indigo", kind: .lookup, target: LookupKind.klass.rawValue))
+        add(.init(id: "jw:lookup_room", title: "查教室课表", category: "教务", icon: "building.2.fill", tintName: "cyan", kind: .lookup, target: LookupKind.classroom.rawValue))
+        add(.init(id: "jw:lookup_course", title: "查课程课表", category: "教务", icon: "book.closed.fill", tintName: "purple", kind: .lookup, target: LookupKind.course.rawValue))
+        add(.init(id: "jw:scorebook", title: "成绩登分册", category: "教务", icon: "list.bullet.clipboard", tintName: "pink", kind: .academicPath, target: "/jsxsd/kbxx/cjdfccx"))
+        add(.init(id: "jw:profile", title: "个人信息", category: "教务", icon: "person.crop.circle", tintName: "gray", kind: .academicPath, target: "/jsxsd/grsz/grsz_xggrxx.do"))
+        add(.init(id: "jw:borrow", title: "教室借用", category: "教务", icon: "key.fill", tintName: "green", kind: .academicPath, target: "/jsxsd/jsjy/jsjy_query"))
+        add(.init(id: "jw:notices", title: "教务公告", category: "教务", icon: "megaphone.fill", tintName: "teal", kind: .academicPath, target: "/jsxsd/ggly/ysgg_query"))
+
+        for d in OADestination.allCases {
+            add(.init(id: "oa_dest:\(d.rawValue)", title: d.rawValue, category: "办公 OA", icon: d.icon, tintName: CustomShortcutItem.colorName(d.tint), kind: .oaDest, target: d.rawValue))
+        }
+        for e in OAWorkbenchItem.allItems {
+            add(.init(id: "oa_item:\(e.id)", title: e.title, category: "办公 OA", icon: e.icon, tintName: CustomShortcutItem.colorName(e.tint), kind: .oaItem, target: e.id))
+        }
+        for d in XGDestination.allCases {
+            add(.init(id: "xg_dest:\(d.rawValue)", title: d.rawValue, category: "移动学工", icon: d.icon, tintName: CustomShortcutItem.colorName(d.tint), kind: .xgDest, target: d.rawValue))
+        }
+        let xgDefaults: [(String, String)] = [
+            ("请假统计", "#/sm-holiday/teacher/index"),
+            ("学生信息采集", "#/studentInfoCollect/record"),
+            ("公寓管理", "#/apartment"),
+            ("通知公告", "notices"),
+        ]
+        for (name, route) in xgDefaults {
+            add(.init(id: "xg_app:\(name)", title: name, category: "移动学工", icon: XGIconMapper.icon(for: name, route: route), tintName: CustomShortcutItem.colorName(XGIconMapper.tint(for: name)), kind: .xgApp, target: "\(name)|\(route)"))
+        }
+        for cat in xgCategories {
+            for app in cat.items {
+                add(.init(id: "xg_app:\(app.name)", title: app.name, category: cat.name.isEmpty ? "移动学工" : cat.name, icon: XGIconMapper.icon(for: app.name, route: app.route), tintName: CustomShortcutItem.colorName(XGIconMapper.tint(for: app.name)), kind: .xgApp, target: "\(app.name)|\(app.route)"))
+            }
+        }
+        for grp in groups {
+            for item in grp.items {
+                let p = item.path.hasPrefix("/jsxsd") || item.path.hasPrefix("http") ? item.path : "/jsxsd\(item.path)"
+                add(.init(id: "jw_item:\(p)", title: item.name, category: grp.name, icon: ModuleRoute.itemIcon(for: item), tintName: CustomShortcutItem.colorName(ModuleRoute.groupTint(for: grp.name)), kind: .academicPath, target: p))
+            }
+        }
+        return out
+    }
+}
+
+struct QuickShortcutsEditorSheet: View {
+    @ObservedObject var shortcutStore: CustomShortcutStore
+    let groups: [MenuGroup]
+    let xgCategories: [XGAppCategory]
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var draft: [CustomShortcutItem] = []
+    @State private var query = ""
+
+    private var candidates: [CustomShortcutItem] {
+        CustomShortcutStore.allCandidates(groups: groups, xgCategories: xgCategories)
+    }
+
+    private var filteredCandidates: [CustomShortcutItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return candidates }
+        return candidates.filter { FuzzySearch.matches(q, in: [$0.title, $0.category]) }
+    }
+
+    private var selectedIds: Set<String> {
+        Set(draft.map(\.id))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section {
+                        if draft.isEmpty {
+                            Text("当前暂无常用功能，可从下方任意勾选添加")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(Array(draft.enumerated()), id: \.element.id) { idx, item in
+                                HStack(spacing: 10) {
+                                    Image(systemName: item.icon)
+                                        .foregroundStyle(item.color)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.title).font(.body)
+                                        Text(item.category).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if idx > 0 {
+                                        Button {
+                                            draft.swapAt(idx, idx - 1)
+                                        } label: {
+                                            Image(systemName: "arrow.up.circle")
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
+                                    if idx < draft.count - 1 {
+                                        Button {
+                                            draft.swapAt(idx, idx + 1)
+                                        } label: {
+                                            Image(systemName: "arrow.down.circle")
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
+                                    Button {
+                                        draft.removeAll { $0.id == item.id }
+                                    } label: {
+                                        Image(systemName: "minus.circle.fill")
+                                            .foregroundStyle(.red)
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("已选入口（\(draft.count) 项，可放任意数量）")
+                    }
+                }
+
+                Section {
+                    ForEach(filteredCandidates) { item in
+                        let added = selectedIds.contains(item.id)
+                        Button {
+                            if added {
+                                draft.removeAll { $0.id == item.id }
+                            } else {
+                                draft.append(item)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: item.icon)
+                                    .foregroundStyle(item.color)
+                                    .frame(width: 24)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(item.title).foregroundStyle(.primary)
+                                    Text(item.category).font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: added ? "checkmark.circle.fill" : "plus.circle")
+                                    .foregroundStyle(added ? Color.accentColor : Color.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("全部可选功能（\(filteredCandidates.count) 项）")
+                }
+            }
+            .searchable(text: $query, prompt: "搜索教务 / OA / 学工功能（支持拼音）")
+            .navigationTitle("自定义常用功能")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .confirmationAction) {
+                    Button("恢复默认") {
+                        draft = CustomShortcutStore.defaults
+                    }
+                    Button("保存") {
+                        shortcutStore.save(draft)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 540)
+            #endif
+            .onAppear {
+                draft = shortcutStore.items
+            }
+        }
     }
 }

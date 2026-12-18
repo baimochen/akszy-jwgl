@@ -53,10 +53,12 @@ final class Auth: ObservableObject {
     }
 
     // MARK: 验证码
-    func refreshCaptcha() async {
+    func refreshCaptcha(preserveMessage: Bool = false) async {
         diag("refreshCaptcha 开始")
         let debugCode = ProcessInfo.processInfo.environment["AKSZY_CAPTCHA"] ?? ""
-        message = ""
+        if !preserveMessage {
+            message = ""
+        }
         captcha = nil
         do {
             let page = try await client.loadLoginPage()
@@ -74,7 +76,9 @@ final class Auth: ObservableObject {
             }
             diag("原生取验证码 OK (\(page.captcha.count) 字节, execution=\(page.execution))")
         } catch {
-            message = "验证码加载失败：\(error.localizedDescription)"
+            if !preserveMessage || message.isEmpty {
+                message = "验证码加载失败：\(error.localizedDescription)"
+            }
             diag("refreshCaptcha 失败: \(error)")
         }
     }
@@ -118,9 +122,10 @@ final class Auth: ObservableObject {
             diagnostic = ""
             diag("原生登录被拒：\(failure)")
             code = ""
-            await refreshCaptcha()
+            await refreshCaptcha(preserveMessage: true)
         } catch {
-            message = "登录出错：\(error.localizedDescription)"
+            let desc = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = desc.isEmpty ? "登录失败：网络异常或服务暂不可用" : "登录出错：\(desc)"
             diagnostic = ""
         }
     }

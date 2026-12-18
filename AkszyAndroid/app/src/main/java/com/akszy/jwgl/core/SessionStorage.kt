@@ -35,6 +35,7 @@ object SessionStorage {
     private const val KEY_ACTIVE_USER = "active_username"
     private const val KEY_USER_LIST = "saved_usernames"
     private const val KEY_EXPANDED_SECTIONS = "menu_expanded_v1"
+    private const val KEY_CUSTOM_SHORTCUTS = "custom_quick_shortcuts_v1"
     private const val KEYSTORE_ALIAS = "akszy_pwd_aes_key"
 
     private lateinit var appContext: Context
@@ -90,6 +91,16 @@ object SessionStorage {
 
     fun saveExpandedSections(sections: Set<String>) {
         prefs().edit().putStringSet(KEY_EXPANDED_SECTIONS, sections.toSet()).apply()
+    }
+
+    fun loadCustomShortcutsJson(): String? = prefs().getString(KEY_CUSTOM_SHORTCUTS, null)
+
+    fun saveCustomShortcutsJson(json: String?) {
+        if (json == null) {
+            prefs().edit().remove(KEY_CUSTOM_SHORTCUTS).apply()
+        } else {
+            prefs().edit().putString(KEY_CUSTOM_SHORTCUTS, json).apply()
+        }
     }
 
     // MARK: - Android KeyStore AES-GCM 密码保护

@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -48,7 +49,20 @@ fun LoginScreen(
     var showPassword by remember { mutableStateOf(false) }
     var showSavedMenu by remember { mutableStateOf(false) }
     var showWebLogin by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
+    LaunchedEffect(state.message) {
+        val m = state.message
+        if (m.isNotEmpty() && !m.contains("正在")) {
+            snackbarHostState.showSnackbar(m, duration = SnackbarDuration.Short)
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = androidx.compose.ui.graphics.Color.Transparent
+    ) { innerPadding ->
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -60,6 +74,7 @@ fun LoginScreen(
                     )
                 )
             )
+            .padding(innerPadding)
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
         Column(
@@ -142,7 +157,10 @@ fun LoginScreen(
                             leadingIcon = { Icon(Icons.Rounded.VerifiedUser, null) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { onLogin() }),
+                            keyboardActions = KeyboardActions(onDone = {
+                                focusManager.clearFocus()
+                                onLogin()
+                            }),
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(14.dp)
                         )
@@ -222,7 +240,10 @@ fun LoginScreen(
                     }
 
                     Button(
-                        onClick = onLogin,
+                        onClick = {
+                            focusManager.clearFocus()
+                            onLogin()
+                        },
                         enabled = !state.busy && state.captchaBitmap != null,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         shape = RoundedCornerShape(25.dp)
@@ -294,5 +315,6 @@ fun LoginScreen(
             },
             onDismiss = { showWebLogin = false }
         )
+    }
     }
 }

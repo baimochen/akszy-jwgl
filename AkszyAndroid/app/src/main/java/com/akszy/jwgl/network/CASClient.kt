@@ -265,14 +265,23 @@ class CASClient(initialCookies: Map<String, String> = emptyMap()) {
             lastFailureStatus = resp.status
             lastFailureHtml = resp.text()
             val loc = resp.location()
-            if (resp.status !in 300..399 || loc == null) {
+            if (resp.status !in 300..399 || loc == null || loc.contains("sso.akszy.com/cas/login")) {
                 throw IllegalArgumentException(parseFailureMessage())
             }
             val ticket = Regex("""ticket=(ST-[^&]+)""").find(loc)?.groupValues?.getOrNull(1)
             val landing = URL(resp.url, loc)
             val finalReply = follow(landing)
+            val finalHtml = finalReply.text()
+            if (finalHtml.contains("sso.akszy.com/cas/login")) {
+                lastFailureStatus = finalReply.status
+                lastFailureHtml = finalHtml
+                throw IllegalArgumentException(parseFailureMessage())
+            }
             if (finalReply.status !in 200..399 && !cookies.containsKey("JSESSIONID")) {
                 throw IllegalStateException("票据换取教务会话失败 (HTTP ${finalReply.status})")
+            }
+            if (!cookies.containsKey("JSESSIONID") && !cookies.containsKey("TGC")) {
+                throw IllegalStateException("登录未获取到有效会话 Cookie，请核对后重试")
             }
             LoginSuccess(ticket, cookies.toMap())
         }

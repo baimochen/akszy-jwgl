@@ -429,16 +429,29 @@ public final class AkszyCASClient {
         lastFailureHTML = String(decoding: data, as: UTF8.self)
         guard (300..<400).contains(resp.statusCode),
               let loc = resp.value(forHTTPHeaderField: "Location"),
+              !loc.contains("sso.akszy.com/cas/login"),
               let landing = URL(string: loc, relativeTo: resp.url)?.absoluteURL else {
-            // 失败: HTTP 200 重新渲染登录页, 且不返回任何错误文字
+            // 失败: HTTP 200 重新渲染登录页，或跳转回 CAS 登录页
             throw AkszyError.loginRejected
         }
         let ticket = Self.firstMatch(#"ticket=(ST-[^&]+)"#, in: loc)
 
         // 带着 ticket 回业务系统完成校验, 这里会下发 jwgl 的 JSESSIONID
-        let (_, final) = try await followChain(landing)
+        let (finalData, final) = try await followChain(landing)
+        let finalHTML = String(decoding: finalData, as: UTF8.self)
+        if final.url?.absoluteString.contains("sso.akszy.com/cas/login") == true
+            || finalHTML.contains("sso.akszy.com/cas/login") {
+            lastFailureStatus = final.statusCode
+            lastFailureHTML = finalHTML
+            throw AkszyError.loginRejected
+        }
         guard final.statusCode == 200 else {
             throw AkszyError.badResponse("ticket 换会话失败 HTTP \(final.statusCode)")
+        }
+        guard jar.cookies["JSESSIONID"] != nil || jar.cookies["TGC"] != nil || ticket != nil else {
+            lastFailureStatus = final.statusCode
+            lastFailureHTML = finalHTML
+            throw AkszyError.loginRejected
         }
         return LoginSuccess(ticket: ticket,
                             landingURL: final.url ?? landing,

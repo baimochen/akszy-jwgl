@@ -3,14 +3,17 @@ import SwiftUI
 /// iOS 工作台（Apple HIG 卡片布局 + iOS 26 液态玻璃快捷芯片）
 struct IOSHomeView: View {
     @EnvironmentObject var auth: Auth
+    @ObservedObject var store: AppStore
     @ObservedObject var oaStore: OAStore
     @ObservedObject var xgStore: XGStore
+    @ObservedObject var shortcutStore: CustomShortcutStore
     var onSelectTab: (IOSTab) -> Void
     var onOpenLookup: (LookupKind) -> Void
     var onOpenPath: (String) -> Void
 
     @State private var pushedOA: IOSOAHubView.Segment?
     @State private var pushedXG: IOSXGHubView.Segment?
+    @State private var showShortcutEditor = false
 
     @State private var userName = ""
     @State private var termName = ""
@@ -100,6 +103,13 @@ struct IOSHomeView: View {
             .navigationDestination(item: $pushedXG) { seg in
                 IOSXGHubView(store: xgStore, initialSegment: seg)
             }
+            .sheet(isPresented: $showShortcutEditor) {
+                QuickShortcutsEditorSheet(
+                    shortcutStore: shortcutStore,
+                    groups: store.groups,
+                    xgCategories: xgStore.appCategories
+                )
+            }
         }
     }
 
@@ -143,44 +153,50 @@ struct IOSHomeView: View {
         .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: - 液态玻璃快捷入口芯片栏
+    // MARK: - 液态玻璃快捷入口芯片栏（支持自定义）
     private var quickActionStrip: some View {
         LiquidGlassContainer(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    quickChip("我的课表", icon: "calendar", tint: .blue) {
-                        onSelectTab(.timetable)
+                    ForEach(shortcutStore.items) { sc in
+                        quickChip(sc.title, icon: sc.icon, tint: sc.color) {
+                            openCustomShortcut(sc)
+                        }
                     }
-                    quickChip("办公 OA", icon: "briefcase.fill", tint: .indigo) {
-                        pushedOA = .workbench
-                    }
-                    quickChip("单位通讯录", icon: "person.2.fill", tint: .teal) {
-                        pushedOA = .contacts
-                    }
-                    quickChip("移动学工", icon: "graduationcap.fill", tint: .purple) {
-                        pushedXG = .home
-                    }
-                    quickChip("查教师", icon: "person.text.rectangle", tint: .indigo) {
-                        onOpenLookup(.teacher)
-                    }
-                    quickChip("查班级", icon: "person.3.fill", tint: .teal) {
-                        onOpenLookup(.klass)
-                    }
-                    quickChip("查教室", icon: "building.2.fill", tint: .cyan) {
-                        onOpenLookup(.classroom)
-                    }
-                    quickChip("个人调课", icon: "arrow.triangle.2.circlepath", tint: .orange) {
-                        onOpenPath("/jsxsd/kbxx/jstksqcx_sd")
-                    }
-                    quickChip("教室借用", icon: "key.fill", tint: .green) {
-                        onOpenPath("/jsxsd/jsjy/jsjy_query")
-                    }
-                    quickChip("教学周历", icon: "calendar.badge.clock", tint: .purple) {
-                        onOpenPath("/jsxsd/jxzl/jxzl_query")
+                    quickChip("自定义", icon: "slider.horizontal.3", tint: .secondary) {
+                        showShortcutEditor = true
                     }
                 }
                 .padding(.vertical, 2)
             }
+        }
+    }
+
+    private func openCustomShortcut(_ sc: CustomShortcutItem) {
+        switch sc.kind {
+        case .timetable:
+            onSelectTab(.timetable)
+        case .lookup:
+            let kind = LookupKind(rawValue: sc.target) ?? .teacher
+            onOpenLookup(kind)
+        case .academicPath:
+            onOpenPath(sc.target)
+        case .oaDest:
+            switch OADestination(rawValue: sc.target) ?? .workbench {
+            case .contacts, .myDepartment, .orgTree: pushedOA = .contacts
+            case .messages: pushedOA = .messages
+            default: pushedOA = .workbench
+            }
+        case .oaItem:
+            pushedOA = .workbench
+        case .xgDest:
+            switch XGDestination(rawValue: sc.target) ?? .home {
+            case .affairs: pushedXG = .affairs
+            case .contacts: pushedXG = .contacts
+            default: pushedXG = .home
+            }
+        case .xgApp:
+            pushedXG = .affairs
         }
     }
 

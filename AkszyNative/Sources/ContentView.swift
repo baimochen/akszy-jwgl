@@ -58,6 +58,7 @@ struct ContentView: View {
     @StateObject private var store = AppStore()
     @StateObject private var oaStore = OAStore()
     @StateObject private var xgStore = XGStore()
+    @StateObject private var shortcutStore = CustomShortcutStore()
 
     @State private var selection: SidebarSelection? = .shortcut(.home)
     @State private var query = ""
@@ -270,6 +271,8 @@ struct ContentView: View {
                     HomeView(
                         oaStore: oaStore,
                         xgStore: xgStore,
+                        shortcutStore: shortcutStore,
+                        groups: store.groups,
                         onNavigatePath: { path in navigateByPath(path) },
                         onOpenLookup: { kind in
                             if kind == .teacher {

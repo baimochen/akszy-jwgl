@@ -8,27 +8,52 @@ struct IOSLoginView: View {
     @State private var showPassword = false
     @State private var enlargeCaptcha = false
     @State private var webLogin = false
+    @State private var showErrorAlert = false
+    @State private var wasBusy = false
 
     enum Field { case user, pass, code }
 
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
-                ScrollView {
-                    VStack(spacing: 18) {
-                        heroSection
-                        loginCard
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            heroSection
+                            loginCard
+                        }
+                        .frame(maxWidth: 420)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 20)
+                        .frame(minHeight: geo.size.height)
                     }
-                    .frame(maxWidth: 420)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 20)
-                    .frame(minHeight: geo.size.height)
+                    .scrollIndicators(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
+                    .onChange(of: auth.busy) { _, nowBusy in
+                        if nowBusy {
+                            wasBusy = true
+                        } else if wasBusy {
+                            wasBusy = false
+                            if auth.phase != .ready,
+                               !auth.message.isEmpty,
+                               !auth.message.contains("成功") {
+                                focus = nil
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    proxy.scrollTo("loginErrorBanner", anchor: .center)
+                                }
+                                showErrorAlert = true
+                            }
+                        }
+                    }
                 }
-                .scrollIndicators(.hidden)
-                .scrollDismissesKeyboard(.interactively)
             }
             .background { IOSAuroraBackdrop() }
+            .alert("登录失败", isPresented: $showErrorAlert) {
+                Button("确定", role: .cancel) {}
+            } message: {
+                Text(auth.message)
+            }
             .toolbar(.hidden, for: .navigationBar)
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -268,6 +293,7 @@ struct IOSLoginView: View {
                 .padding(11)
                 .background((auth.message.contains("成功") ? Color.green : Color.red).opacity(0.12),
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .id("loginErrorBanner")
             }
 
             if !auth.diagnostic.isEmpty {

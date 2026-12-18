@@ -14,6 +14,7 @@ struct IOSTabRootView: View {
     @StateObject private var store = AppStore()
     @StateObject private var oaStore = OAStore()
     @StateObject private var xgStore = XGStore()
+    @StateObject private var shortcutStore = CustomShortcutStore()
 
     @State private var tab: IOSTab = .home
     @State private var requestedLookupKind: LookupKind = .teacher
@@ -22,8 +23,10 @@ struct IOSTabRootView: View {
     var body: some View {
         TabView(selection: $tab) {
             IOSHomeView(
+                store: store,
                 oaStore: oaStore,
                 xgStore: xgStore,
+                shortcutStore: shortcutStore,
                 onSelectTab: { target in tab = target },
                 onOpenLookup: { kind in
                     requestedLookupKind = kind
@@ -55,7 +58,7 @@ struct IOSTabRootView: View {
                 }
                 .tag(IOSTab.lookup)
 
-            IOSModulesHubView(store: store, oaStore: oaStore, xgStore: xgStore, deepLinkPath: $requestedModulePath)
+            IOSModulesHubView(store: store, oaStore: oaStore, xgStore: xgStore, shortcutStore: shortcutStore, deepLinkPath: $requestedModulePath)
                 .tabItem {
                     Label("教务", systemImage: "square.grid.2x2.fill")
                 }

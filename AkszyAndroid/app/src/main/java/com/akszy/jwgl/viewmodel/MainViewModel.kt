@@ -97,9 +97,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _xg = MutableStateFlow(XGUiState())
     val xg: StateFlow<XGUiState> = _xg.asStateFlow()
 
+    private val _shortcuts = MutableStateFlow<List<QuickShortcutItem>>(QuickShortcutCatalog.defaults)
+    val shortcuts: StateFlow<List<QuickShortcutItem>> = _shortcuts.asStateFlow()
+
     init {
         SessionStorage.init(application)
+        loadCustomShortcuts()
         boot()
+    }
+
+    private fun loadCustomShortcuts() {
+        val raw = SessionStorage.loadCustomShortcutsJson()
+        if (raw == null) {
+            _shortcuts.value = QuickShortcutCatalog.defaults
+            return
+        }
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        val parsed = (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { QuickShortcutItem.fromJson(it) }
+        }
+        _shortcuts.value = parsed
+    }
+
+    fun updateCustomShortcuts(list: List<QuickShortcutItem>) {
+        _shortcuts.value = list
+        val arr = JSONArray()
+        list.forEach { arr.put(it.toJson()) }
+        SessionStorage.saveCustomShortcutsJson(arr.toString())
+    }
+
+    fun resetCustomShortcuts() {
+        _shortcuts.value = QuickShortcutCatalog.defaults
+        SessionStorage.saveCustomShortcutsJson(null)
     }
 
     private fun boot() {
@@ -194,11 +223,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 loadDashboard()
                 loadMenuNatively()
             }.onFailure { err ->
+                val cleanMsg = err.message?.takeIf { it.isNotBlank() }
+                    ?: "登录失败：账号、密码或验证码有误，请核对后重试"
                 _auth.update {
                     it.copy(
                         busy = false,
                         captchaCode = "",
-                        message = err.message ?: "登录失败，请核对账号、密码或验证码"
+                        message = cleanMsg
                     )
                 }
                 refreshCaptcha(clearMessage = false)

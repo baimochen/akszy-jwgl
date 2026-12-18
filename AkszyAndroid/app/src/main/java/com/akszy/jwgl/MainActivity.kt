@@ -15,10 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.akszy.jwgl.data.LookupKind
-import com.akszy.jwgl.data.OADestination
-import com.akszy.jwgl.data.OAWorkbenchEntry
-import com.akszy.jwgl.data.XGDestination
+import com.akszy.jwgl.data.*
 import com.akszy.jwgl.ui.academic.GenericAcademicScreen
 import com.akszy.jwgl.ui.academic.SettingsScreen
 import com.akszy.jwgl.ui.home.HomeScreen
@@ -60,6 +57,7 @@ fun AkszyAppRoot(vm: MainViewModel = viewModel()) {
     val home by vm.home.collectAsState()
     val oa by vm.oa.collectAsState()
     val xg by vm.xg.collectAsState()
+    val shortcuts by vm.shortcuts.collectAsState()
 
     when (auth.phase) {
         AuthPhase.BOOTING -> {
@@ -85,6 +83,39 @@ fun AkszyAppRoot(vm: MainViewModel = viewModel()) {
             var currentTab by remember { mutableIntStateOf(0) }
             var lookupKind by remember { mutableStateOf(LookupKind.TEACHER) }
             var overlay by remember { mutableStateOf<AppOverlayRoute?>(null) }
+
+            fun openShortcut(sc: QuickShortcutItem) {
+                when (sc.kind) {
+                    ShortcutTargetKind.TIMETABLE -> currentTab = 1
+                    ShortcutTargetKind.LOOKUP -> {
+                        lookupKind = runCatching { LookupKind.valueOf(sc.target) }.getOrDefault(LookupKind.TEACHER)
+                        currentTab = 2
+                    }
+                    ShortcutTargetKind.ACADEMIC_PATH -> {
+                        if (sc.target.contains("jskb_list")) currentTab = 1
+                        else overlay = AppOverlayRoute.Academic(sc.title, sc.target)
+                    }
+                    ShortcutTargetKind.OA_DEST -> {
+                        val dest = runCatching { OADestination.valueOf(sc.target) }.getOrDefault(OADestination.WORKBENCH)
+                        overlay = AppOverlayRoute.OA(dest)
+                    }
+                    ShortcutTargetKind.OA_ENTRY -> {
+                        val entry = OAWorkbenchCatalog.allItems.firstOrNull { it.id == sc.target }
+                            ?: OAWorkbenchCatalog.allItems.first()
+                        overlay = AppOverlayRoute.OAEntry(entry)
+                    }
+                    ShortcutTargetKind.XG_DEST -> {
+                        val dest = runCatching { XGDestination.valueOf(sc.target) }.getOrDefault(XGDestination.HOME)
+                        overlay = AppOverlayRoute.XG(dest)
+                    }
+                    ShortcutTargetKind.XG_APP -> {
+                        val parts = sc.target.split("|", limit = 2)
+                        val title = parts.getOrNull(0)?.ifEmpty { sc.title } ?: sc.title
+                        val route = parts.getOrNull(1) ?: "#/index"
+                        overlay = AppOverlayRoute.XGApp(title, route)
+                    }
+                }
+            }
 
             BackHandler(enabled = overlay != null) {
                 overlay = null
@@ -154,6 +185,11 @@ fun AkszyAppRoot(vm: MainViewModel = viewModel()) {
                             home = home,
                             oa = oa,
                             xg = xg,
+                            menuGroups = menuGroups,
+                            shortcuts = shortcuts,
+                            onSaveShortcuts = vm::updateCustomShortcuts,
+                            onResetShortcuts = vm::resetCustomShortcuts,
+                            onOpenShortcut = ::openShortcut,
                             onRefresh = vm::loadDashboard,
                             onOpenTimetable = { currentTab = 1 },
                             onOpenLookup = { k ->
@@ -168,8 +204,13 @@ fun AkszyAppRoot(vm: MainViewModel = viewModel()) {
                         2 -> LookupScreen(lookupKind)
                         3 -> ModulesHubScreen(
                             menuGroups = menuGroups,
+                            shortcuts = shortcuts,
+                            oaState = oa,
                             xgState = xg,
                             onRefreshMenus = vm::loadMenuNatively,
+                            onSaveShortcuts = vm::updateCustomShortcuts,
+                            onResetShortcuts = vm::resetCustomShortcuts,
+                            onOpenShortcut = ::openShortcut,
                             onOpenAcademicItem = { item ->
                                 if (item.path.contains("jskb_list")) {
                                     currentTab = 1

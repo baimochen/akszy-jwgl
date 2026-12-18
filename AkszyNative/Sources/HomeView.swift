@@ -5,10 +5,14 @@ struct HomeView: View {
     @EnvironmentObject var auth: Auth
     @ObservedObject var oaStore: OAStore
     @ObservedObject var xgStore: XGStore
+    @ObservedObject var shortcutStore: CustomShortcutStore
+    var groups: [MenuGroup]
     var onNavigatePath: (String) -> Void
     var onOpenLookup: (LookupView.Kind) -> Void
     var onOpenOA: (OADestination) -> Void = { _ in }
     var onOpenXG: (XGDestination) -> Void = { _ in }
+
+    @State private var showShortcutEditor = false
 
     @State private var realName = ""
     @State private var table = KBTable()
@@ -164,6 +168,13 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { await loadDashboard() }
+        .sheet(isPresented: $showShortcutEditor) {
+            QuickShortcutsEditorSheet(
+                shortcutStore: shortcutStore,
+                groups: groups,
+                xgCategories: xgStore.appCategories
+            )
+        }
     }
 
     private func heroBanner(compact: Bool) -> some View {
@@ -342,40 +353,23 @@ struct HomeView: View {
 
     private var quickActionsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("常用功能").font(AppFont.f(14, .bold))
+            HStack {
+                Text("常用功能").font(AppFont.f(14, .bold))
+                Spacer()
+                Button {
+                    showShortcutEditor = true
+                } label: {
+                    Label("自定义", systemImage: "slider.horizontal.3")
+                        .font(AppFont.f(11, .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 118, maximum: 180), spacing: 8)], spacing: 8) {
-                quickBtn("我的课表", icon: "calendar", tint: .blue) {
-                    onNavigatePath("/jskb/jskb_list.do")
-                }
-                quickBtn("查教师课表", icon: "person.text.rectangle", tint: .teal) {
-                    onOpenLookup(.teacher)
-                }
-                quickBtn("查班级课表", icon: "person.3", tint: .indigo) {
-                    onOpenLookup(.klass)
-                }
-                quickBtn("教学周历", icon: "calendar.badge.clock", tint: .purple) {
-                    onNavigatePath("/jxzl/jxzl_query")
-                }
-                quickBtn("个人调课", icon: "arrow.left.arrow.right.square", tint: .orange) {
-                    onNavigatePath("/kbxx/jstksqcx_sd")
-                }
-                quickBtn("考勤管理", icon: "checkmark.seal", tint: .green) {
-                    onNavigatePath("/kqgl/kqglfind.do")
-                }
-                quickBtn("成绩登分册", icon: "list.bullet.clipboard", tint: .pink) {
-                    onNavigatePath("/kbxx/cjdfccx")
-                }
-                quickBtn("个人信息", icon: "person.crop.circle", tint: .gray) {
-                    onNavigatePath("/grsz/grsz_xggrxx.do")
-                }
-                quickBtn("办公工作台", icon: "briefcase.fill", tint: .blue) {
-                    onOpenOA(.workbench)
-                }
-                quickBtn("单位通讯录", icon: "person.2.fill", tint: .teal) {
-                    onOpenOA(.contacts)
-                }
-                quickBtn("移动学工", icon: "graduationcap.fill", tint: .indigo) {
-                    onOpenXG(.home)
+                ForEach(shortcutStore.items) { sc in
+                    quickBtn(sc.title, icon: sc.icon, tint: sc.color) {
+                        openShortcut(sc)
+                    }
                 }
             }
         }
@@ -384,6 +378,25 @@ struct HomeView: View {
         .background(PlatformColor.cardBg.opacity(0.65),
                     in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08)))
+    }
+
+    private func openShortcut(_ sc: CustomShortcutItem) {
+        switch sc.kind {
+        case .timetable:
+            onNavigatePath("/jskb/jskb_list.do")
+        case .lookup:
+            onOpenLookup(sc.target == "klass" ? .klass : .teacher)
+        case .academicPath:
+            onNavigatePath(sc.target)
+        case .oaDest:
+            onOpenOA(OADestination(rawValue: sc.target) ?? .workbench)
+        case .oaItem:
+            onOpenOA(.workbench)
+        case .xgDest:
+            onOpenXG(XGDestination(rawValue: sc.target) ?? .home)
+        case .xgApp:
+            onOpenXG(.affairs)
+        }
     }
 
     private func quickBtn(_ title: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {

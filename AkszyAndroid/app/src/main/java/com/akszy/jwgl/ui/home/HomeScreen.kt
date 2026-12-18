@@ -9,7 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -17,10 +17,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.akszy.jwgl.data.KBCourse
-import com.akszy.jwgl.data.LookupKind
-import com.akszy.jwgl.data.OADestination
-import com.akszy.jwgl.data.XGDestination
+import com.akszy.jwgl.data.*
+import com.akszy.jwgl.ui.components.CustomShortcutsDialog
+import com.akszy.jwgl.ui.components.shortcutIcon
 import com.akszy.jwgl.viewmodel.HomeUiState
 import com.akszy.jwgl.viewmodel.OAUiState
 import com.akszy.jwgl.viewmodel.XGUiState
@@ -36,6 +35,11 @@ fun HomeScreen(
     home: HomeUiState,
     oa: OAUiState,
     xg: XGUiState,
+    menuGroups: List<MenuGroup>,
+    shortcuts: List<QuickShortcutItem>,
+    onSaveShortcuts: (List<QuickShortcutItem>) -> Unit,
+    onResetShortcuts: () -> Unit,
+    onOpenShortcut: (QuickShortcutItem) -> Unit,
     onRefresh: () -> Unit,
     onOpenTimetable: () -> Unit,
     onOpenLookup: (LookupKind) -> Unit,
@@ -43,6 +47,7 @@ fun HomeScreen(
     onOpenOA: (OADestination) -> Unit,
     onOpenXG: (XGDestination) -> Unit
 ) {
+    var showShortcutEditor by remember { mutableStateOf(false) }
     val todayDayOfWeek = LocalDate.now().dayOfWeek.value // 1..7
     val tomorrowDayOfWeek = if (todayDayOfWeek == 7) 1 else todayDayOfWeek + 1
     val cw = home.currentWeek
@@ -115,19 +120,20 @@ fun HomeScreen(
                 }
             }
 
-            // 快捷芯片栏
+            // 自定义快捷芯片栏
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                QuickChip("我的课表", Icons.Rounded.CalendarMonth, onOpenTimetable)
-                QuickChip("办公 OA", Icons.Rounded.Work) { onOpenOA(OADestination.WORKBENCH) }
-                QuickChip("单位通讯录", Icons.Rounded.Groups) { onOpenOA(OADestination.CONTACTS) }
-                QuickChip("移动学工", Icons.Rounded.School) { onOpenXG(XGDestination.HOME) }
-                QuickChip("查教师", Icons.Rounded.Badge) { onOpenLookup(LookupKind.TEACHER) }
-                QuickChip("查班级", Icons.Rounded.People) { onOpenLookup(LookupKind.CLASS) }
-                QuickChip("个人调课", Icons.Rounded.SwapHoriz) { onOpenAcademicPath("个人调课", "/jsxsd/kbxx/jstksqcx_sd") }
-                QuickChip("教学周历", Icons.Rounded.EventNote) { onOpenAcademicPath("教学周历", "/jsxsd/jxzl/jxzl_query") }
+                shortcuts.forEach { sc ->
+                    QuickChip(sc.title, shortcutIcon(sc)) { onOpenShortcut(sc) }
+                }
+                AssistChip(
+                    onClick = { showShortcutEditor = true },
+                    label = { Text("自定义") },
+                    leadingIcon = { Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(16.dp)) }
+                )
             }
 
             // 四宫格概览
@@ -242,6 +248,17 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (showShortcutEditor) {
+        CustomShortcutsDialog(
+            selected = shortcuts,
+            menuGroups = menuGroups,
+            xgCategories = xg.appCategories,
+            onSave = onSaveShortcuts,
+            onResetDefaults = onResetShortcuts,
+            onDismiss = { showShortcutEditor = false }
+        )
     }
 }
 

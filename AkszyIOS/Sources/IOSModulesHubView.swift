@@ -5,6 +5,7 @@ struct IOSModulesHubView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var oaStore: OAStore
     @ObservedObject var xgStore: XGStore
+    @ObservedObject var shortcutStore: CustomShortcutStore
     @Binding var deepLinkPath: String?
 
     enum Destination: Hashable {
@@ -20,6 +21,8 @@ struct IOSModulesHubView: View {
     @State private var searchText = ""
     @AppStorage(MenuSectionFold.storageKey) private var expandedRaw = ""
     @State private var nativePageSheet: NativeSheetPayload?
+    @State private var selectedGroupSheet: MenuGroup?
+    @State private var showShortcutEditor = false
     @State private var loadingGeneric = false
 
     struct NativeSheetPayload: Identifiable {
@@ -130,6 +133,47 @@ struct IOSModulesHubView: View {
                     ContentUnavailableView.search(text: searchText)
                 } else {
                     List {
+                        if !isSearching {
+                            Section {
+                                hubShortcutsBento
+                                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                                    .listRowBackground(Color.clear)
+                            } header: {
+                                HStack {
+                                    Text("常用功能")
+                                        .font(.footnote.weight(.semibold))
+                                    Spacer()
+                                    Button {
+                                        showShortcutEditor = true
+                                    } label: {
+                                        Label("自定义 (\(shortcutStore.items.count))", systemImage: "slider.horizontal.3")
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    .textCase(nil)
+                                }
+                            }
+
+                            Section {
+                                hubPlatformBento
+                                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                                    .listRowBackground(Color.clear)
+                            } header: {
+                                Text("校务平台")
+                                    .font(.footnote.weight(.semibold))
+                            }
+
+                            if !store.groups.isEmpty {
+                                Section {
+                                    hubAcademicBentoGrid
+                                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                                        .listRowBackground(Color.clear)
+                                } header: {
+                                    Text("教务板块概览")
+                                        .font(.footnote.weight(.semibold))
+                                }
+                            }
+                        }
+
                         let oaCount = filteredOADestinations.count + filteredOAExtraItems.count
                         if oaCount > 0 {
                             Section {
@@ -257,6 +301,36 @@ struct IOSModulesHubView: View {
                     }
                 }
             }
+            .sheet(item: $selectedGroupSheet) { grp in
+                NavigationStack {
+                    List {
+                        ForEach(grp.items) { item in
+                            Button {
+                                selectedGroupSheet = nil
+                                openItem(title: item.name, path: item.path)
+                            } label: {
+                                moduleRow(item: item, groupName: grp.name)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .navigationTitle(grp.name)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("关闭") { selectedGroupSheet = nil }
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showShortcutEditor) {
+                QuickShortcutsEditorSheet(
+                    shortcutStore: shortcutStore,
+                    groups: store.groups,
+                    xgCategories: xgStore.appCategories
+                )
+            }
             .onChange(of: deepLinkPath) { _, path in
                 guard let path else { return }
                 deepLinkPath = nil
@@ -266,6 +340,185 @@ struct IOSModulesHubView: View {
                     .name ?? "教务功能"
                 openItem(title: title, path: path)
             }
+        }
+    }
+
+    private var hubShortcutsBento: some View {
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+        return Group {
+            if shortcutStore.items.isEmpty {
+                Button {
+                    showShortcutEditor = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text("点击自定义常用功能入口（可放任意数量）")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(14)
+                    .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else {
+                LazyVGrid(columns: cols, spacing: 10) {
+                    ForEach(shortcutStore.items) { sc in
+                        Button {
+                            openCustomShortcut(sc)
+                        } label: {
+                            VStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(sc.color.opacity(0.14))
+                                    .frame(width: 40, height: 40)
+                                    .overlay {
+                                        Image(systemName: sc.icon)
+                                            .font(.system(size: 17, weight: .semibold))
+                                            .foregroundStyle(sc.color)
+                                    }
+                                Text(sc.title)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .padding(.horizontal, 4)
+                            .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var hubPlatformBento: some View {
+        let oaTodo = oaStore.flowCounts["1"] ?? 0
+        let xgTodo = xgStore.audit.todoCount
+        return HStack(spacing: 10) {
+            Button {
+                navPath.append(.oa(.workbench))
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: "briefcase.fill")
+                            .foregroundStyle(.blue)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Text("办公 OA")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text(oaTodo > 0 ? "待办 \(oaTodo) 项" : "工作台 · 通讯录 · 消息")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                navPath.append(.xg(.home))
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Image(systemName: "graduationcap.fill")
+                            .foregroundStyle(.indigo)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Text("移动学工")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text(xgTodo > 0 ? "待办 \(xgTodo) 项" : "学工首页 · 请假 · 统计")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.indigo.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var hubAcademicBentoGrid: some View {
+        let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+        return LazyVGrid(columns: cols, spacing: 10) {
+            ForEach(store.groups) { grp in
+                let tint = ModuleRoute.groupTint(for: grp.name)
+                let preview = grp.items.prefix(3).map(\.name).joined(separator: " · ")
+                Button {
+                    selectedGroupSheet = grp
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Image(systemName: ModuleRoute.groupIcon(for: grp.name))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(tint)
+                                .frame(width: 28, height: 28)
+                                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            Spacer()
+                            Text("\(grp.items.count)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(tint.opacity(0.12), in: Capsule())
+                        }
+                        Text(grp.name)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(preview)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
+                    .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func openCustomShortcut(_ sc: CustomShortcutItem) {
+        switch sc.kind {
+        case .timetable:
+            openItem(title: "我的课表", path: "/jsxsd/jskb/jskb_list.do")
+        case .lookup:
+            let kind = LookupKind(rawValue: sc.target) ?? .teacher
+            navPath.append(.dedicated(title: sc.title, route: .lookup(kind), path: ""))
+        case .academicPath:
+            openItem(title: sc.title, path: sc.target)
+        case .oaDest:
+            navPath.append(.oa(OADestination(rawValue: sc.target) ?? .workbench))
+        case .oaItem:
+            if let item = OAWorkbenchItem.allItems.first(where: { $0.id == sc.target }) {
+                navPath.append(.oaItem(item))
+            } else {
+                navPath.append(.oa(.workbench))
+            }
+        case .xgDest:
+            navPath.append(.xg(XGDestination(rawValue: sc.target) ?? .home))
+        case .xgApp:
+            let parts = sc.target.split(separator: "|", maxSplits: 1).map(String.init)
+            let name = parts.first ?? sc.title
+            let route = parts.count > 1 ? parts[1] : "#/index"
+            navPath.append(.xgApp(title: name, module: XGIconMapper.resolveModule(name: name, route: route)))
         }
     }
 
