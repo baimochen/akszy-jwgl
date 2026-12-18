@@ -13,6 +13,11 @@ struct HomeView: View {
     var onOpenXG: (XGDestination) -> Void = { _ in }
 
     @State private var showShortcutEditor = false
+    @State private var secretTapCount = 0
+    @State private var lastSecretTapAt = Date.distantPast
+    @State private var showSecretDialog = false
+    @State private var secretPassword = ""
+    @State private var secretFeedback: String? = nil
 
     @State private var realName = ""
     @State private var table = KBTable()
@@ -175,6 +180,81 @@ struct HomeView: View {
                 xgCategories: xgStore.appCategories
             )
         }
+        .sheet(isPresented: $showSecretDialog) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(oaStore.chat.secretRecallUnlocked ? "实验室模式" : "验证口令")
+                    .font(AppFont.f(16, .bold))
+                if oaStore.chat.secretRecallUnlocked {
+                    Text("当前已开启隐藏功能，可点击下方按钮立即重新隐藏。")
+                        .font(AppFont.f(12.5))
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Spacer()
+                        Button("取消") { showSecretDialog = false }
+                        Button("重新隐藏") {
+                            oaStore.chat.lockSecretRecall()
+                            showSecretDialog = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    SecureField("请输入口令", text: $secretPassword)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { submitSecretUnlock() }
+                    if let fb = secretFeedback, !fb.isEmpty {
+                        Text(fb)
+                            .font(AppFont.f(11.5))
+                            .foregroundStyle(.red)
+                    }
+                    HStack {
+                        Spacer()
+                        Button("取消") {
+                            secretPassword = ""
+                            secretFeedback = nil
+                            showSecretDialog = false
+                        }
+                        Button("确认") { submitSecretUnlock() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(width: 300)
+        }
+    }
+
+    private func handleSecretTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastSecretTapAt) > 1.5 {
+            secretTapCount = 1
+        } else {
+            secretTapCount += 1
+        }
+        lastSecretTapAt = now
+        if secretTapCount >= 5 {
+            secretTapCount = 0
+            secretPassword = ""
+            secretFeedback = nil
+            showSecretDialog = true
+        }
+    }
+
+    private func submitSecretUnlock() {
+        let ok = oaStore.chat.verifyAndUnlockSecretRecall(
+            input: secretPassword,
+            candidateWorkCodes: [
+                auth.activeUsername,
+                oaStore.user.loginId,
+                oaStore.chat.myEmpProfile?.workCode ?? "",
+            ]
+        )
+        if ok {
+            secretPassword = ""
+            secretFeedback = nil
+            showSecretDialog = false
+        } else {
+            secretFeedback = "口令不正确"
+        }
     }
 
     private func heroBanner(compact: Bool) -> some View {
@@ -190,6 +270,8 @@ struct HomeView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { handleSecretTap() }
 
                 Spacer(minLength: 8)
 

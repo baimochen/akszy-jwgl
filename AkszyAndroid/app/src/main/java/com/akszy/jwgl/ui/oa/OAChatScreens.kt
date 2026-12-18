@@ -1352,17 +1352,19 @@ fun OAChatThreadScreen(
                                 actionMenuMessage = null
                             }
                     )
-                    ListItem(
-                        headlineContent = { Text(if (isFromMe) "撤回" else "撤回对方消息") },
-                        leadingContent = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null) },
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                vm.withdrawIMMessage(conversation, target)
-                                if (replyingToMessage?.id == target.id) replyingToMessage = null
-                                actionMenuMessage = null
-                            }
-                    )
+                    if (isFromMe || chat.secretRecallUnlocked) {
+                        ListItem(
+                            headlineContent = { Text(if (isFromMe) "撤回" else "撤回对方消息") },
+                            leadingContent = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null) },
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    vm.withdrawIMMessage(conversation, target)
+                                    if (replyingToMessage?.id == target.id) replyingToMessage = null
+                                    actionMenuMessage = null
+                                }
+                        )
+                    }
                     ListItem(
                         headlineContent = { Text("删除", color = MaterialTheme.colorScheme.error) },
                         leadingContent = {

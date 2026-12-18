@@ -1264,44 +1264,73 @@ struct OAChatThreadPane: View {
 
     #if os(macOS)
     private var macThreadHeader: some View {
+        let isAutoWithdrawOn = chat.secretRecallUnlocked && !conversation.isGroup && chat.isAutoWithdrawEnabled(for: conversation.id)
         return HStack(spacing: 10) {
             threadHeaderStack(alignment: .leading)
             Spacer()
-            if chat.loadingHistoryPeerId == conversation.id {
+            if chat.loadingHistoryPeerId == conversation.id || loadingPeerContact {
                 ProgressView().scaleEffect(0.75)
             }
-            if !conversation.isGroup {
+            if isAutoWithdrawOn {
                 Button {
-                    openPeerContactProfile()
+                    chat.toggleAutoWithdraw(for: conversation.id)
                 } label: {
-                    Label("个人信息", systemImage: "person.crop.circle")
-                        .font(AppFont.f(11))
+                    HStack(spacing: 4) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("鬼畜撤回中")
+                            .font(AppFont.f(11, .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Color.orange, in: Capsule())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .help("已对 \(liveConversation.title) 开启鬼畜撤回模式（对方每发消息自动撤回），点击立即关闭")
+            }
+            Menu {
+                if !conversation.isGroup {
+                    Button {
+                        openPeerContactProfile()
+                    } label: {
+                        Label("查看个人信息", systemImage: "person.crop.circle")
+                    }
 
-                Button {
-                    chat.sendReadReceipts.toggle()
-                } label: {
-                    Label(
-                        chat.sendReadReceipts ? "回执开" : "回执关",
-                        systemImage: chat.sendReadReceipts ? "eye.fill" : "eye.slash.fill"
-                    )
-                    .font(AppFont.f(11))
-                    .foregroundStyle(chat.sendReadReceipts ? Color.blue : .secondary)
+                    if chat.secretRecallUnlocked {
+                        Button {
+                            chat.toggleAutoWithdraw(for: conversation.id)
+                        } label: {
+                            Label(
+                                isAutoWithdrawOn ? "关闭鬼畜撤回模式" : "开启鬼畜撤回模式（仅对此人）",
+                                systemImage: isAutoWithdrawOn ? "bolt.slash.fill" : "bolt.fill"
+                            )
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        chat.sendReadReceipts.toggle()
+                    } label: {
+                        Label(
+                            chat.sendReadReceipts ? "已读回执：开启（点击关闭）" : "已读回执：关闭（点击开启）",
+                            systemImage: chat.sendReadReceipts ? "eye.fill" : "eye.slash.fill"
+                        )
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(chat.sendReadReceipts ? "当前允许对方看到你已读，点击切换为隐私免回执" : "当前对方看你为未读（不影响本地消红点），点击恢复发送已读回执")
-            }
-            Button {
-                Task { await chat.loadHistory(for: conversation) }
+                Button {
+                    Task { await chat.loadHistory(for: conversation) }
+                } label: {
+                    Label("刷新历史记录", systemImage: "arrow.clockwise")
+                }
             } label: {
-                Label("拉取记录", systemImage: "arrow.clockwise")
-                    .font(AppFont.f(11.5))
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 15, weight: .medium))
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("聊天菜单")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -1930,10 +1959,13 @@ struct OAChatThreadPane: View {
             Label("引用", systemImage: "arrowshape.turn.up.left")
         }
 
-        Button {
-            Task { await chat.withdrawMessage(msg, in: liveConversation) }
-        } label: {
-            Label("撤回", systemImage: "arrow.uturn.backward")
+        let isMine = msg.fromUserId == chat.currentUserId
+        if isMine || chat.secretRecallUnlocked {
+            Button {
+                Task { await chat.withdrawMessage(msg, in: liveConversation) }
+            } label: {
+                Label(isMine ? "撤回" : "撤回对方消息", systemImage: "arrow.uturn.backward")
+            }
         }
 
         Divider()

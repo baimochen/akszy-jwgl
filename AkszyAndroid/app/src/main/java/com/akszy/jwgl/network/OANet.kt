@@ -2,7 +2,10 @@ package com.akszy.jwgl.network
 
 import com.akszy.jwgl.core.OACookieRecord
 import com.akszy.jwgl.core.SessionStorage
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
@@ -33,6 +36,11 @@ object OANet {
     const val PORTAL_BASE = "https://portal.akszy.com"
     const val OA_BASE = "http://oa.akszy.com"
     private const val PORTAL_BASIC_AUTH = "Basic cGMtc2VydmljZS1wb3J0YWwtdWk6MTIzNDU2"
+
+    private val bootstrapMutex = Mutex()
+    private var inflightBootstrap: CompletableDeferred<Unit>? = null
+    @Volatile
+    private var bootstrapGeneration: Int = 0
 
     val jar = DomainCookieJar(SessionStorage.loadOACookies())
 
@@ -81,35 +89,91 @@ object OANet {
         return cur
     }
 
-    suspend fun bootstrapFromCAS(forceRefreshPortal: Boolean = false) {
-        if (forceRefreshPortal || jar.value("Authorization") == null) {
-            val resp = follow(URL(AUTH_ENTRY))
-            val body = resp.text()
-            if (resp.url.host == "portal.akszy.com") {
-                exchangePortalToken(resp.url)
-            } else if (resp.url.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login")) {
+    /**
+     * 串行化 / 合并并发的 CAS -> Portal OAuth 换票，避免 auth.akszy.com 一次性的 password 票据被并发请求覆盖而返回 HTTP 400
+     */
+    suspend fun bootstrapFromCAS(forceRefreshPortal: Boolean = false, sinceGeneration: Int? = null) {
+        while (true) {
+            val existing: CompletableDeferred<Unit>?
+            val mine: CompletableDeferred<Unit>?
+            bootstrapMutex.withLock {
+                val cur = inflightBootstrap
+                if (cur != null) {
+                    existing = cur
+                    mine = null
+                } else if (sinceGeneration != null && bootstrapGeneration > sinceGeneration) {
+                    return
+                } else {
+                    val created = CompletableDeferred<Unit>()
+                    inflightBootstrap = created
+                    existing = null
+                    mine = created
+                }
+            }
+            if (existing != null) {
+                existing.await()
+                if (!forceRefreshPortal) return
+                if (sinceGeneration != null && bootstrapGeneration > sinceGeneration) return
+                continue
+            }
+            val deferred = mine!!
+            try {
+                performBootstrap(forceRefreshPortal)
+                bootstrapMutex.withLock {
+                    bootstrapGeneration += 1
+                    inflightBootstrap = null
+                }
+                deferred.complete(Unit)
+                return
+            } catch (t: Throwable) {
+                bootstrapMutex.withLock {
+                    inflightBootstrap = null
+                }
+                deferred.completeExceptionally(t)
+                throw t
+            }
+        }
+    }
+
+    private suspend fun performBootstrap(forceRefreshPortal: Boolean) {
+        var force = forceRefreshPortal
+        for (attempt in 0 until 2) {
+            if (force || jar.value("Authorization") == null) {
+                if (force) {
+                    jar.removeAll { rec ->
+                        rec.domain.contains("auth.akszy.com") ||
+                            (rec.domain.contains("portal.akszy.com") && rec.name == "Authorization")
+                    }
+                }
+                val resp = follow(URL(AUTH_ENTRY))
+                val body = resp.text()
+                if (resp.url.host == "portal.akszy.com") {
+                    exchangePortalToken(resp.url)
+                } else if (resp.url.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login")) {
+                    throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
+                }
+            }
+            if (jar.value("Authorization") == null) {
                 throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
             }
-        }
-        if (jar.value("Authorization") == null) {
-            throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
-        }
-        val tokResp = follow(URL("$PORTAL_BASE/api/portal/fanwei/getTokenPC?type=1"))
-        if (tokResp.status == 401 && !forceRefreshPortal) {
-            bootstrapFromCAS(forceRefreshPortal = true)
+            val tokResp = follow(URL("$PORTAL_BASE/api/portal/fanwei/getTokenPC?type=1"))
+            if (tokResp.status == 401 && attempt == 0 && !force) {
+                force = true
+                continue
+            }
+            val tokObj = runCatching { JSONObject(tokResp.text()) }.getOrNull()
+            val ssoUrlStr = tokObj?.optString("data")?.takeIf { it.startsWith("http") }
+            if (tokResp.status != 200 || ssoUrlStr == null) {
+                if (attempt == 0 && !force) {
+                    force = true
+                    continue
+                }
+                throw OANetException("OA 单点换票失败，请重新登录教务账号")
+            }
+            follow(URL(ssoUrlStr))
+            SessionStorage.saveOACookies(jar.snapshot(), SessionStorage.activeUsername.takeIf { it.isNotEmpty() })
             return
         }
-        val tokObj = runCatching { JSONObject(tokResp.text()) }.getOrNull()
-        val ssoUrlStr = tokObj?.optString("data")?.takeIf { it.startsWith("http") }
-        if (tokResp.status != 200 || ssoUrlStr == null) {
-            if (!forceRefreshPortal) {
-                bootstrapFromCAS(forceRefreshPortal = true)
-                return
-            }
-            throw OANetException("OA 单点换票失败，请重新登录教务账号")
-        }
-        follow(URL(ssoUrlStr))
-        SessionStorage.saveOACookies(jar.snapshot(), SessionStorage.activeUsername.takeIf { it.isNotEmpty() })
     }
 
     private suspend fun exchangePortalToken(callbackUrl: URL) {
@@ -117,7 +181,11 @@ object OANet {
         val params = query.split("&").mapNotNull { pair ->
             val eq = pair.indexOf('=')
             if (eq <= 0) null
-            else URLDecoder.decode(pair.substring(0, eq), "UTF-8") to URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+            else {
+                val rawKey = pair.substring(0, eq).replace("+", "%2B")
+                val rawVal = pair.substring(eq + 1).replace("+", "%2B")
+                URLDecoder.decode(rawKey, "UTF-8") to URLDecoder.decode(rawVal, "UTF-8")
+            }
         }.toMap()
         val uname = params["username"]
         val rawToken = params["password"]
@@ -140,17 +208,27 @@ object OANet {
         )
         val obj = runCatching { JSONObject(resp.text()) }.getOrNull()
         val accessToken = obj?.optString("access_token")?.takeIf { it.isNotEmpty() }
-            ?: throw OANetException("Portal OAuth 换票失败 (HTTP ${resp.status})")
+        if (resp.status != 200 || accessToken.isNullOrEmpty()) {
+            val detail = obj?.optString("message")?.trim().orEmpty()
+                .ifEmpty { obj?.optString("error_description")?.trim().orEmpty() }
+            val msg = if (detail.isNotEmpty()) {
+                "Portal OAuth 换票失败 (HTTP ${resp.status}：$detail)"
+            } else {
+                "Portal OAuth 换票失败 (HTTP ${resp.status})"
+            }
+            throw OANetException(msg)
+        }
         jar.set(OACookieRecord("Authorization", "Bearer $accessToken", "portal.akszy.com", "/"))
         SessionStorage.saveOACookies(jar.snapshot(), SessionStorage.activeUsername.takeIf { it.isNotEmpty() })
     }
 
     suspend fun getPortalJSON(path: String): JSONObject {
         if (jar.value("Authorization") == null) bootstrapFromCAS()
+        val genBefore = bootstrapGeneration
         val url = URL(URL(PORTAL_BASE), path)
         val resp = follow(url)
         if (resp.status == 401) {
-            bootstrapFromCAS(forceRefreshPortal = true)
+            bootstrapFromCAS(forceRefreshPortal = true, sinceGeneration = genBefore)
             val retry = follow(url)
             if (retry.status != 200) throw OANetException("Portal 认证失效")
             return runCatching { JSONObject(retry.text()) }.getOrNull() ?: throw OANetException("Portal 返回非 JSON")
@@ -172,11 +250,12 @@ object OANet {
         if (jar.value("ecology_JSessionid") == null && !retried) {
             bootstrapFromCAS()
         }
+        val genBefore = bootstrapGeneration
         val resp = follow(URL(URL(OA_BASE), path), method = method, form = form)
         val obj = runCatching { JSONObject(resp.text()) }.getOrNull()
         if (obj == null) {
             if (!retried) {
-                bootstrapFromCAS(forceRefreshPortal = true)
+                bootstrapFromCAS(forceRefreshPortal = true, sinceGeneration = genBefore)
                 return requestOAJSON(path, method, form, retried = true)
             }
             throw OANetException("OA 接口 $path 返回非 JSON")
@@ -185,7 +264,7 @@ object OANet {
         val msg = obj.optString("msg")
         if (errCode == "002" || msg.contains("超时")) {
             if (!retried) {
-                bootstrapFromCAS(forceRefreshPortal = true)
+                bootstrapFromCAS(forceRefreshPortal = true, sinceGeneration = genBefore)
                 return requestOAJSON(path, method, form, retried = true)
             }
             throw OANetException("OA 会话超时，请重新登录")

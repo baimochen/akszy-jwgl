@@ -2,6 +2,7 @@ package com.akszy.jwgl.ui.home
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.akszy.jwgl.data.*
@@ -49,9 +51,28 @@ fun HomeScreen(
     onOpenAcademicPath: (String, String) -> Unit,
     onOpenOA: (OADestination) -> Unit,
     onOpenOAChat: (OAChatConversation?) -> Unit,
-    onOpenXG: (XGDestination) -> Unit
+    onOpenXG: (XGDestination) -> Unit,
+    onVerifySecretRecall: (String) -> Boolean = { false },
+    onLockSecretRecall: () -> Unit = {}
 ) {
     var showShortcutEditor by remember { mutableStateOf(false) }
+    var secretTapCount by remember { mutableStateOf(0) }
+    var lastSecretTapMs by remember { mutableStateOf(0L) }
+    var showSecretDialog by remember { mutableStateOf(false) }
+    var secretPassword by remember { mutableStateOf("") }
+    var secretError by remember { mutableStateOf<String?>(null) }
+
+    fun handleSecretTap() {
+        val now = System.currentTimeMillis()
+        secretTapCount = if (now - lastSecretTapMs > 1500L) 1 else secretTapCount + 1
+        lastSecretTapMs = now
+        if (secretTapCount >= 5) {
+            secretTapCount = 0
+            secretPassword = ""
+            secretError = null
+            showSecretDialog = true
+        }
+    }
     val todayDayOfWeek = LocalDate.now().dayOfWeek.value // 1..7
     val tomorrowDayOfWeek = if (todayDayOfWeek == 7) 1 else todayDayOfWeek + 1
     val cw = home.currentWeek
@@ -76,7 +97,16 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("工作台", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        "工作台",
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() }
+                        ) { handleSecretTap() }
+                    )
+                },
                 actions = {
                     if (home.loading) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -106,7 +136,15 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth().padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() }
+                            ) { handleSecretTap() },
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         val display = home.realName.ifEmpty { username.ifEmpty { "老师" } }
                         Text("$greeting，$display", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
@@ -272,6 +310,64 @@ fun HomeScreen(
             onSave = onSaveShortcuts,
             onResetDefaults = onResetShortcuts,
             onDismiss = { showShortcutEditor = false }
+        )
+    }
+
+    if (showSecretDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showSecretDialog = false
+                secretPassword = ""
+                secretError = null
+            },
+            title = { Text(if (chat.secretRecallUnlocked) "实验室模式" else "验证口令", fontWeight = FontWeight.Bold) },
+            text = {
+                if (chat.secretRecallUnlocked) {
+                    Text("当前已开启隐藏功能，是否立即重新隐藏？")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = secretPassword,
+                            onValueChange = {
+                                secretPassword = it
+                                secretError = null
+                            },
+                            placeholder = { Text("请输入口令") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        secretError?.let { err ->
+                            Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (chat.secretRecallUnlocked) {
+                    TextButton(onClick = {
+                        onLockSecretRecall()
+                        showSecretDialog = false
+                    }) { Text("重新隐藏") }
+                } else {
+                    TextButton(onClick = {
+                        if (onVerifySecretRecall(secretPassword)) {
+                            secretPassword = ""
+                            secretError = null
+                            showSecretDialog = false
+                        } else {
+                            secretError = "口令不正确"
+                        }
+                    }) { Text("确认") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showSecretDialog = false
+                    secretPassword = ""
+                    secretError = null
+                }) { Text("取消") }
+            }
         )
     }
 }

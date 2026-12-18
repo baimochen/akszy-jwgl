@@ -223,7 +223,8 @@ data class OAChatUiState(
     val onlineStatusByUser: Map<String, OAOnlineState> = emptyMap(),
     val myEmpProfile: OAEmpUserDetail? = null,
     val workCondPresets: List<OAWorkCondPreset> = emptyList(),
-    val withdrawingMsgIds: Set<String> = emptySet()
+    val withdrawingMsgIds: Set<String> = emptySet(),
+    val secretRecallUnlocked: Boolean = false
 ) {
     val totalUnreadCount: Int get() = conversations.sumOf { it.unreadCount.coerceAtLeast(0) }
     fun onlineState(userId: String): OAOnlineState = onlineStatusByUser[userId] ?: OAOnlineState.OFFLINE
@@ -311,6 +312,23 @@ object OAIMClient {
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
+    }
+
+    fun verifyAndUnlockSecretRecall(input: String, candidateWorkCodes: List<String>): Boolean {
+        val entered = input.trim()
+        if (entered.isEmpty()) return false
+        val matched = candidateWorkCodes
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .any { code -> code.reversed().equals(entered, ignoreCase = true) }
+        if (matched) {
+            _state.update { it.copy(secretRecallUnlocked = true) }
+        }
+        return matched
+    }
+
+    fun lockSecretRecall() {
+        _state.update { it.copy(secretRecallUnlocked = false) }
     }
 
     fun enterConversation(conversation: OAChatConversation) {
@@ -701,6 +719,9 @@ object OAIMClient {
             connectIfNeeded()
             val session = empSession ?: throw IllegalStateException("未登录 OA IM")
             val isFromMe = msg.fromUserId == session.userId
+            if (!isFromMe && !_state.value.secretRecallUnlocked) {
+                return
+            }
             val extraObj = JSONObject()
                 .put("msg_id", msg.id)
                 .put("withdrawId", msg.id)

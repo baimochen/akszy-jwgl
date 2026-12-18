@@ -14,6 +14,12 @@ struct IOSHomeView: View {
     @State private var pushedOA: IOSOAHubView.Segment?
     @State private var pushedXG: IOSXGHubView.Segment?
     @State private var showShortcutEditor = false
+    @State private var secretTapCount = 0
+    @State private var lastSecretTapAt = Date.distantPast
+    @State private var showSecretAlert = false
+    @State private var secretPassword = ""
+    @State private var showSecretResultAlert = false
+    @State private var secretResultMessage = ""
 
     @State private var userName = ""
     @State private var termName = ""
@@ -110,6 +116,52 @@ struct IOSHomeView: View {
                     xgCategories: xgStore.appCategories
                 )
             }
+            .alert(oaStore.chat.secretRecallUnlocked ? "实验室模式" : "验证口令", isPresented: $showSecretAlert) {
+                if oaStore.chat.secretRecallUnlocked {
+                    Button("重新隐藏", role: .destructive) {
+                        oaStore.chat.lockSecretRecall()
+                    }
+                    Button("取消", role: .cancel) {}
+                } else {
+                    SecureField("请输入口令", text: $secretPassword)
+                    Button("确认") {
+                        let ok = oaStore.chat.verifyAndUnlockSecretRecall(
+                            input: secretPassword,
+                            candidateWorkCodes: [
+                                auth.activeUsername,
+                                oaStore.user.loginId,
+                                oaStore.chat.myEmpProfile?.workCode ?? "",
+                            ]
+                        )
+                        secretPassword = ""
+                        secretResultMessage = ok ? "已开启" : "口令不正确"
+                        showSecretResultAlert = true
+                    }
+                    Button("取消", role: .cancel) {
+                        secretPassword = ""
+                    }
+                }
+            } message: {
+                Text(oaStore.chat.secretRecallUnlocked ? "当前已开启隐藏功能，是否重新隐藏？" : "请输入验证口令")
+            }
+            .alert(secretResultMessage, isPresented: $showSecretResultAlert) {
+                Button("好", role: .cancel) {}
+            }
+        }
+    }
+
+    private func handleSecretTap() {
+        let now = Date()
+        if now.timeIntervalSince(lastSecretTapAt) > 1.5 {
+            secretTapCount = 1
+        } else {
+            secretTapCount += 1
+        }
+        lastSecretTapAt = now
+        if secretTapCount >= 5 {
+            secretTapCount = 0
+            secretPassword = ""
+            showSecretAlert = true
         }
     }
 
@@ -124,6 +176,8 @@ struct IOSHomeView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { handleSecretTap() }
                 Spacer()
                 if let wk = currentWeek {
                     VStack(alignment: .trailing, spacing: 2) {

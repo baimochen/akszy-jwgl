@@ -56,18 +56,26 @@ class DomainCookieJar(initial: List<OACookieRecord> = emptyList()) {
     }
 
     @Synchronized
+    fun removeAll(predicate: (OACookieRecord) -> Boolean) {
+        records.removeAll(predicate)
+    }
+
+    @Synchronized
     fun headerFor(url: URL): String? {
         val host = url.host?.lowercase() ?: return null
+        val savedTgc = if (host.contains("sso.akszy.com")) SessionStorage.loadJwglCookies()["TGC"] else null
         val seen = HashSet<String>()
         val pairs = mutableListOf<String>()
         for (r in records) {
+            if (host.contains("sso.akszy.com") && r.name == "TGC" && !savedTgc.isNullOrEmpty()) {
+                continue
+            }
             if (domainMatches(r.domain, host) && r.value.isNotEmpty() && seen.add(r.name)) {
                 pairs.add("${r.name}=${r.value}")
             }
         }
-        if (host.contains("sso.akszy.com") && !seen.contains("TGC")) {
-            val tgc = SessionStorage.loadJwglCookies()["TGC"]
-            if (!tgc.isNullOrEmpty()) pairs.add("TGC=$tgc")
+        if (host.contains("sso.akszy.com") && !seen.contains("TGC") && !savedTgc.isNullOrEmpty()) {
+            pairs.add("TGC=$savedTgc")
         }
         return if (pairs.isEmpty()) null else pairs.joinToString("; ")
     }

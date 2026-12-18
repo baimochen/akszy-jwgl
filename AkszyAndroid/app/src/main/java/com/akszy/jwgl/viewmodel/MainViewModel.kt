@@ -193,6 +193,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         OAIMClient.clearError()
     }
 
+    fun verifyAndUnlockSecretRecall(input: String): Boolean {
+        val candidates = listOf(
+            _auth.value.activeUsername,
+            _auth.value.username,
+            _oa.value.user.loginId,
+            chat.value.myEmpProfile?.workCode.orEmpty()
+        )
+        return OAIMClient.verifyAndUnlockSecretRecall(input, candidates)
+    }
+
+    fun lockSecretRecall() {
+        OAIMClient.lockSecretRecall()
+    }
+
     suspend fun fetchOAContactDetail(
         userId: String,
         fallbackTitle: String = "",

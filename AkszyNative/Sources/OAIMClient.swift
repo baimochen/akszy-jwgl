@@ -829,6 +829,12 @@ final class OAChatStore: ObservableObject {
     @Published var myEmpProfile: OAEmpUserDetail? = nil
     @Published var workCondPresets: [OAWorkCondPreset] = []
     @Published var withdrawingMsgIds: Set<String> = []
+    /// 隐藏高级撤回开关（默认关闭；需在工作台连续点击 5 次并输入倒写工号解锁）
+    @Published var secretRecallUnlocked: Bool = false
+    #if os(macOS)
+    /// macOS 专属：鬼畜撤回模式当前生效的单个对方 userId（仅对该单聊对方生效，对方每发一条消息立即自动撤回）
+    @Published var autoWithdrawPeerId: String? = nil
+    #endif
     @Published var sendReadReceipts: Bool = {
         let key = "oa_send_read_receipts"
         return UserDefaults.standard.object(forKey: key) as? Bool ?? true
@@ -913,6 +919,10 @@ final class OAChatStore: ObservableObject {
         hasSyncedConversationsOnce = false
         notifiedMsgIds.removeAll()
         lastShakeSentAt.removeAll()
+        secretRecallUnlocked = false
+        #if os(macOS)
+        autoWithdrawPeerId = nil
+        #endif
         stopVoicePlayback()
         empSession = nil
         OANotificationHelper.updateBadge(count: 0)
@@ -1338,6 +1348,46 @@ final class OAChatStore: ObservableObject {
         }
     }
 
+    func verifyAndUnlockSecretRecall(input: String, candidateWorkCodes: [String]) -> Bool {
+        let entered = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !entered.isEmpty else { return false }
+        let codes = candidateWorkCodes
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let matched = codes.contains { code in
+            String(code.reversed()).caseInsensitiveCompare(entered) == .orderedSame
+        }
+        if matched {
+            secretRecallUnlocked = true
+        }
+        return matched
+    }
+
+    func lockSecretRecall() {
+        secretRecallUnlocked = false
+        #if os(macOS)
+        autoWithdrawPeerId = nil
+        #endif
+    }
+
+    #if os(macOS)
+    func isAutoWithdrawEnabled(for peerId: String) -> Bool {
+        secretRecallUnlocked && autoWithdrawPeerId == peerId
+    }
+
+    func toggleAutoWithdraw(for peerId: String) {
+        guard secretRecallUnlocked else {
+            autoWithdrawPeerId = nil
+            return
+        }
+        if autoWithdrawPeerId == peerId {
+            autoWithdrawPeerId = nil
+        } else {
+            autoWithdrawPeerId = peerId
+        }
+    }
+    #endif
+
     /// 撤回消息（先发服务端并等待真实回执与历史库二次验证，确认成功后再改为已撤回，绝不假撤回）
     func withdrawMessage(_ message: OAChatMessage, in conversation: OAChatConversation) async {
         guard !message.isWithdrawMessage && !message.isDeletedMessage else { return }
@@ -1353,6 +1403,9 @@ final class OAChatStore: ObservableObject {
             try await connectIfNeeded()
             guard let session = empSession, let wsTask else { throw OAIMError.disconnected }
             let isFromMe = (message.fromUserId == session.userId)
+            if !isFromMe && !secretRecallUnlocked {
+                return
+            }
             var u: [String: Any] = [
                 "msg_id": message.id,
                 "withdrawId": message.id,
@@ -3118,6 +3171,20 @@ final class OAChatStore: ObservableObject {
                     badge: totalUnreadCount
                 )
             }
+            #if os(macOS)
+            if secretRecallUnlocked,
+               !isGroup,
+               !isConfirmCopy,
+               !parsedMsg.isSystemBannerMessage,
+               autoWithdrawPeerId == peerId,
+               let conv = conversations.first(where: { $0.id == peerId }) {
+                let targetMsg = parsedMsg
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    await self?.withdrawMessage(targetMsg, in: conv)
+                }
+            }
+            #endif
         }
     }
 

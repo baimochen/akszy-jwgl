@@ -309,7 +309,9 @@ fun AkszyAppRoot(
                             onOpenOAChat = { conv ->
                                 if (conv != null) overlay = AppOverlayRoute.OAChat(conv) else currentTab = 1
                             },
-                            onOpenXG = { d -> overlay = AppOverlayRoute.XG(d) }
+                            onOpenXG = { d -> overlay = AppOverlayRoute.XG(d) },
+                            onVerifySecretRecall = vm::verifyAndUnlockSecretRecall,
+                            onLockSecretRecall = vm::lockSecretRecall
                         )
                         1 -> OAChatTabScreen(
                             chat = chat,
