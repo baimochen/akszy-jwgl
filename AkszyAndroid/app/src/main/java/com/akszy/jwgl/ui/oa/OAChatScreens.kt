@@ -143,7 +143,7 @@ fun OAChatTabScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(if (segment == 0) "OA 消息" else "通讯录", fontWeight = FontWeight.Bold)
+                        Text(if (segment == 0) "信息" else "通讯录", fontWeight = FontWeight.Bold)
                         Surface(
                             shape = CircleShape,
                             color = if (chat.isConnected) Color(0xFF16A34A)

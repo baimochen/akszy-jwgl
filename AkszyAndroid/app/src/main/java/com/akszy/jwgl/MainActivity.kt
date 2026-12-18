@@ -259,7 +259,7 @@ fun AkszyAppRoot(
                                     Icon(Icons.Rounded.Forum, null)
                                 }
                             },
-                            label = { Text("OA 消息") }
+                            label = { Text("信息") }
                         )
                         NavigationBarItem(
                             selected = currentTab == 2,

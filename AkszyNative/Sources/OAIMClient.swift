@@ -1600,6 +1600,56 @@ final class OAChatStore: ObservableObject {
         return Self.decodeBase64Payload(msg.imageBase64)
     }
 
+    func togglePlayPreviewAudio(url: URL) {
+        if playingVoiceMsgId == "__preview__" {
+            stopVoicePlayback()
+            return
+        }
+        stopVoicePlayback()
+        errorMessage = nil
+        do {
+            let rawData = try Data(contentsOf: url)
+            let playableURL: URL
+            if rawData.starts(with: Data("#!AMR\n".utf8)),
+               let wavData = OAVoiceRecorder.decodeAMRToWAVData(rawData) {
+                let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("OAVoiceCache", isDirectory: true)
+                try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+                let wavURL = cacheDir.appendingPathComponent("preview_\(url.deletingPathExtension().lastPathComponent).wav")
+                try wavData.write(to: wavURL)
+                playableURL = wavURL
+            } else {
+                playableURL = url
+            }
+            #if os(iOS)
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .default, options: [])
+            try? session.setActive(true)
+            #endif
+            let player = try AVAudioPlayer(contentsOf: playableURL)
+            player.volume = 1.0
+            player.prepareToPlay()
+            guard player.play() else {
+                errorMessage = "无法试听已录制的语音"
+                return
+            }
+            voicePlayer = player
+            playingVoiceMsgId = "__preview__"
+            voicePlayCheckTask = Task { [weak self] in
+                while !Task.isCancelled, let self, let p = self.voicePlayer {
+                    if !p.isPlaying {
+                        self.playingVoiceMsgId = nil
+                        self.voicePlayer = nil
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 160_000_000)
+                }
+            }
+        } catch {
+            errorMessage = "试听失败：\(error.localizedDescription)"
+            playingVoiceMsgId = nil
+        }
+    }
+
     func togglePlayVoice(message: OAChatMessage, groupId: String? = nil) {
         if playingVoiceMsgId == message.id {
             stopVoicePlayback()

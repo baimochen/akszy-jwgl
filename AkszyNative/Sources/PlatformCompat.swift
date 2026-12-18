@@ -160,4 +160,32 @@ extension View {
         self
         #endif
     }
+
+    @ViewBuilder
+    func adaptiveFloatingGlass<S: Shape>(in shape: S, tint: Color? = nil, interactive: Bool = true) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            let base = tint.map { Glass.regular.tint($0) } ?? Glass.regular
+            let styled = interactive ? base.interactive() : base
+            self.glassEffect(styled, in: shape)
+        } else {
+            self
+                .background(.regularMaterial, in: shape)
+                .overlay(shape.stroke(Color.primary.opacity(0.12), lineWidth: 0.7))
+        }
+    }
+}
+
+struct AdaptiveGlassContainer<Content: View>: View {
+    var spacing: CGFloat = 10
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
 }

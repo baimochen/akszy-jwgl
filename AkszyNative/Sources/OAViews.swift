@@ -171,7 +171,7 @@ extension EnvironmentValues {
 
 struct OAChatWorkspaceView: View {
     private enum MobileSegment: String, CaseIterable, Identifiable {
-        case chat = "消息"
+        case chat = "信息"
         case contacts = "通讯录"
         var id: String { rawValue }
     }
@@ -231,16 +231,15 @@ struct OAChatWorkspaceView: View {
                     Button {
                         Task { await chat.ensureConnectedAndRefresh() }
                     } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(chat.isConnected ? Color.green : (chat.isConnecting ? Color.orange : Color.red))
-                                .frame(width: 7, height: 7)
-                            Text(chat.isConnected ? "在线" : (chat.isConnecting ? "连接中" : "重连"))
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                        }
+                        Image(systemName: chat.isConnected ? "checkmark" : "exclamationmark")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(
+                                chat.isConnected
+                                    ? Color.green
+                                    : (chat.isConnecting ? Color.yellow : Color.red)
+                            )
                     }
-                    .buttonStyle(.plain)
+                    .accessibilityLabel(chat.isConnected ? "已连接" : (chat.isConnecting ? "连接中" : "未连接，点击重连"))
                 }
                 ToolbarItem(placement: .principal) {
                     Picker("OA 消息切换", selection: $mobileSegment) {
@@ -264,7 +263,7 @@ struct OAChatWorkspaceView: View {
             }
             #endif
         }
-        .navigationTitle(mobileSegment == .chat ? "OA 消息" : "通讯录")
+        .navigationTitle(mobileSegment == .chat ? "信息" : "通讯录")
         .task {
             await chat.ensureConnectedAndRefresh()
             if selectedConvId == nil {
@@ -726,6 +725,7 @@ struct OAChatThreadPane: View {
     @State private var isTapRecordingSticky = false
     @State private var touchDownAt: Date? = nil
     @State private var isCancelVoiceDrag = false
+    @State private var recordedPreview: (url: URL, duration: Int, bars: [CGFloat])? = nil
 
     private var messages: [OAChatMessage] {
         chat.messagesByPeer[conversation.id] ?? []
@@ -925,6 +925,10 @@ struct OAChatThreadPane: View {
             if voiceRecorder.isRecording {
                 _ = voiceRecorder.stopRecording(cancel: true)
             }
+            if let preview = recordedPreview {
+                try? FileManager.default.removeItem(at: preview.url)
+                recordedPreview = nil
+            }
             chat.stopVoicePlayback()
             chat.leaveConversation(conversation.id)
         }
@@ -1119,101 +1123,146 @@ struct OAChatThreadPane: View {
     }
     #endif
 
-    // MARK: - 仿 Apple Messages (iMessage) 底部输入栏
+    // MARK: - 仿 iOS 26 Apple Messages (iMessage) 悬浮液态玻璃底部栏与三态语音录制流
     private var appleMessagesComposerBar: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             if let recErr = voiceRecorder.lastError, !recErr.isEmpty {
                 Text(recErr)
                     .font(AppFont.f(11.5))
                     .foregroundStyle(.red)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .adaptiveFloatingGlass(in: Capsule(), tint: Color.red.opacity(0.12), interactive: false)
             }
 
             if showMorePanel {
                 appleMessagesPlusDrawer
+                    .adaptiveFloatingGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: false)
+                    .padding(.horizontal, 12)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                Divider().opacity(0.6)
             }
 
-            HStack(alignment: .bottom, spacing: 10) {
-                // 左：Apple 短信风格圆形「+」附件按钮
-                Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        showMorePanel.toggle()
-                    }
-                } label: {
-                    Circle()
-                        .fill(Color.primary.opacity(0.085))
-                        .frame(width: 34, height: 34)
-                        .overlay {
+            AdaptiveGlassContainer(spacing: 10) {
+                HStack(alignment: .bottom, spacing: 10) {
+                    if let preview = recordedPreview {
+                        // State 3: 已录待发试听态（✕ 取消 · 播放+波形+时长 · 蓝箭头发送）
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                if chat.playingVoiceMsgId == "__preview__" {
+                                    chat.stopVoicePlayback()
+                                }
+                                try? FileManager.default.removeItem(at: preview.url)
+                                recordedPreview = nil
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 38)
+                                .adaptiveFloatingGlass(in: Circle(), interactive: true)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.scale.combined(with: .opacity))
+
+                        appleMessagesPreviewPill(preview)
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
+
+                        Button {
+                            let url = preview.url
+                            let dur = preview.duration
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                if chat.playingVoiceMsgId == "__preview__" {
+                                    chat.stopVoicePlayback()
+                                }
+                                recordedPreview = nil
+                            }
+                            Task { await chat.sendVoiceMessage(to: conversation, audioURL: url, durationSec: dur) }
+                        } label: {
+                            Circle()
+                                .fill(Color.blue)
+                                .frame(width: 38, height: 38)
+                                .overlay {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 16, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.scale.combined(with: .opacity))
+                    } else if isAudioRecordingUI {
+                        // State 2: 实时录音态（淡红液态玻璃长胶囊 · 波形跳动 + 0:03 + 红色停止方块）
+                        appleMessagesRecordingPill
+                            .transition(.scale(scale: 0.97).combined(with: .opacity))
+                    } else {
+                        // State 1: 默认输入态（左悬浮 + 圆钮 · 右悬浮输入胶囊）
+                        Button {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                                showMorePanel.toggle()
+                            }
+                        } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(.primary.opacity(0.78))
+                                .foregroundStyle(.primary)
                                 .rotationEffect(.degrees(showMorePanel ? 45 : 0))
+                                .frame(width: 38, height: 38)
+                                .adaptiveFloatingGlass(in: Circle(), interactive: true)
+                                .contentShape(Circle())
                         }
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 1)
+                        .buttonStyle(.plain)
+                        .transition(.scale.combined(with: .opacity))
 
-                // 右：Apple 短信风格圆角边框输入胶囊（内置录音波形态 / 发送蓝箭头 / 语音按钮）
-                if isAudioRecordingUI {
-                    appleMessagesRecordingPill
-                } else {
-                    HStack(alignment: .bottom, spacing: 6) {
-                        TextField("信息", text: $draft, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(AppFont.f(15))
-                            .lineLimit(1...5)
-                            .padding(.leading, 14)
-                            .padding(.vertical, 7)
-                            .onSubmit {
-                                #if os(macOS)
-                                submit()
-                                #endif
-                            }
-                            .onTapGesture {
-                                if showMorePanel {
-                                    withAnimation(.easeOut(duration: 0.16)) { showMorePanel = false }
+                        HStack(alignment: .bottom, spacing: 6) {
+                            TextField("信息", text: $draft, axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .font(AppFont.f(15))
+                                .lineLimit(1...5)
+                                .padding(.leading, 15)
+                                .padding(.vertical, 8)
+                                .onSubmit {
+                                    #if os(macOS)
+                                    submit()
+                                    #endif
                                 }
-                            }
+                                .onTapGesture {
+                                    if showMorePanel {
+                                        withAnimation(.easeOut(duration: 0.16)) { showMorePanel = false }
+                                    }
+                                }
 
-                        if !trimmedDraft.isEmpty {
-                            Button {
-                                submit()
-                            } label: {
-                                Image(systemName: "arrow.up.circle.fill")
-                                    .font(.system(size: 28))
-                                    .foregroundStyle(.blue)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.trailing, 4)
-                            .padding(.bottom, 4)
-                            .transition(.scale.combined(with: .opacity))
-                        } else {
-                            appleMessagesAudioTrigger
+                            if !trimmedDraft.isEmpty {
+                                Button {
+                                    submit()
+                                } label: {
+                                    Circle()
+                                        .fill(Color.blue)
+                                        .frame(width: 28, height: 28)
+                                        .overlay {
+                                            Image(systemName: "arrow.up")
+                                                .font(.system(size: 14, weight: .bold))
+                                                .foregroundStyle(.white)
+                                        }
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
                                 .padding(.trailing, 5)
-                                .padding(.bottom, 4)
+                                .padding(.bottom, 5)
+                                .transition(.scale.combined(with: .opacity))
+                            } else {
+                                appleMessagesAudioTrigger
+                                    .padding(.trailing, 5)
+                                    .padding(.bottom, 5)
+                            }
                         }
+                        .frame(minHeight: 38)
+                        .adaptiveFloatingGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
                     }
-                    .frame(minHeight: 36)
-                    .background(iMessageCanvasBackground.opacity(0.85), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 19, style: .continuous)
-                            .stroke(Color.primary.opacity(0.18), lineWidth: 0.8)
-                    )
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.08))
-                .frame(height: 0.5)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
         }
     }
 
@@ -1221,8 +1270,10 @@ struct OAChatThreadPane: View {
     private var appleMessagesAudioTrigger: some View {
         #if os(macOS)
         Button {
-            showMorePanel = false
-            isTapRecordingSticky = true
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                showMorePanel = false
+                isTapRecordingSticky = true
+            }
             Task { _ = await voiceRecorder.startRecording() }
         } label: {
             Image(systemName: "waveform")
@@ -1243,10 +1294,12 @@ struct OAChatThreadPane: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         if !isTouchDownRecording {
-                            showMorePanel = false
                             touchDownAt = Date()
-                            isTouchDownRecording = true
-                            isCancelVoiceDrag = false
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                                showMorePanel = false
+                                isTouchDownRecording = true
+                                isCancelVoiceDrag = false
+                            }
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             Task { @MainActor in
                                 _ = await voiceRecorder.startRecording { url, dur in
@@ -1268,15 +1321,21 @@ struct OAChatThreadPane: View {
                         touchDownAt = nil
 
                         if shouldCancel {
-                            isTapRecordingSticky = false
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                isTapRecordingSticky = false
+                            }
                             _ = voiceRecorder.stopRecording(cancel: true)
                             UINotificationFeedbackGenerator().notificationOccurred(.warning)
                         } else if elapsedHold < 0.28 {
-                            // 轻点即进入 iMessage 录音条模式，点击蓝箭头发送 / 点 ✕ 取消
-                            isTapRecordingSticky = true
+                            // 轻点即进入 iOS 26 短信录音态（点击右侧红方块可进入试听确认态）
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.85)) {
+                                isTapRecordingSticky = true
+                            }
                         } else {
                             // 长按松手直接发送
-                            isTapRecordingSticky = false
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                isTapRecordingSticky = false
+                            }
                             if let res = voiceRecorder.stopRecording(cancel: false) {
                                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                                 Task { await chat.sendVoiceMessage(to: conversation, audioURL: res.url, durationSec: res.duration) }
@@ -1289,66 +1348,98 @@ struct OAChatThreadPane: View {
 
     private var appleMessagesRecordingPill: some View {
         HStack(spacing: 8) {
-            Button {
-                isTouchDownRecording = false
-                isTapRecordingSticky = false
-                isCancelVoiceDrag = false
-                _ = voiceRecorder.stopRecording(cancel: true)
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(isCancelVoiceDrag ? .red : .secondary)
-            }
-            .buttonStyle(.plain)
-
             if isCancelVoiceDrag {
                 Spacer()
                 Text("松开取消录音")
-                    .font(AppFont.f(13, .semibold))
+                    .font(AppFont.f(13.5, .semibold))
                     .foregroundStyle(.red)
                 Spacer()
             } else {
-                HStack(spacing: 2.5) {
+                HStack(spacing: 3) {
                     ForEach(Array(voiceRecorder.meterLevels.enumerated()), id: \.offset) { _, lvl in
                         Capsule()
-                            .fill(Color.red.opacity(0.85))
+                            .fill(Color.red.opacity(0.65))
                             .frame(width: 2.5, height: max(4, lvl * 20))
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .trailing)
                 .frame(height: 22)
                 .clipped()
 
                 Text(formatVoiceDuration(voiceRecorder.elapsedSeconds))
-                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.red)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .monospacedDigit()
             }
 
             Button {
-                isTouchDownRecording = false
-                isTapRecordingSticky = false
-                isCancelVoiceDrag = false
+                let capturedBars = voiceRecorder.meterLevels
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    isTouchDownRecording = false
+                    isTapRecordingSticky = false
+                    isCancelVoiceDrag = false
+                }
                 if let res = voiceRecorder.stopRecording(cancel: false) {
-                    Task { await chat.sendVoiceMessage(to: conversation, audioURL: res.url, durationSec: res.duration) }
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        recordedPreview = (res.url, res.duration, capturedBars)
+                    }
                 }
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.blue)
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 30, height: 30)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.white)
+                            .frame(width: 10, height: 10)
+                    }
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 6)
+        .padding(.leading, 14)
+        .padding(.trailing, 5)
         .padding(.vertical, 4)
-        .frame(minHeight: 36)
-        .background(
-            isCancelVoiceDrag ? Color.red.opacity(0.12) : Color.red.opacity(0.08),
-            in: RoundedRectangle(cornerRadius: 19, style: .continuous)
+        .frame(maxWidth: .infinity, minHeight: 38)
+        .adaptiveFloatingGlass(
+            in: Capsule(),
+            tint: isCancelVoiceDrag ? Color.red.opacity(0.28) : Color.red.opacity(0.14),
+            interactive: true
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .stroke(isCancelVoiceDrag ? Color.red.opacity(0.55) : Color.red.opacity(0.28), lineWidth: 0.9)
-        )
+    }
+
+    private func appleMessagesPreviewPill(_ preview: (url: URL, duration: Int, bars: [CGFloat])) -> some View {
+        let isPlayingPreview = chat.playingVoiceMsgId == "__preview__"
+        return HStack(spacing: 8) {
+            Button {
+                chat.togglePlayPreviewAudio(url: preview.url)
+            } label: {
+                Image(systemName: isPlayingPreview ? "pause.fill" : "play.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 2.5) {
+                ForEach(Array(preview.bars.prefix(20).enumerated()), id: \.offset) { _, lvl in
+                    Capsule()
+                        .fill(Color.primary.opacity(isPlayingPreview ? 0.85 : 0.45))
+                        .frame(width: 2.5, height: max(4, lvl * 18))
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 20)
+
+            Text("+\(formatVoiceDuration(preview.duration))")
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 38)
+        .adaptiveFloatingGlass(in: Capsule(), interactive: true)
     }
 
     private var appleMessagesPlusDrawer: some View {
@@ -1477,25 +1568,34 @@ struct OAChatThreadPane: View {
             Button {
                 chat.togglePlayVoice(message: msg, groupId: groupId)
             } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 20))
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(isMine ? Color.white.opacity(0.25) : Color.blue.opacity(0.14))
+                        .frame(width: 28, height: 28)
+                        .overlay {
+                            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(isMine ? Color.white : Color.blue)
+                        }
+
                     HStack(spacing: 2.5) {
-                        ForEach(0..<10, id: \.self) { i in
-                            let h: CGFloat = [6, 12, 16, 9, 15, 18, 11, 14, 8, 10][i]
+                        ForEach(0..<14, id: \.self) { i in
+                            let h: CGFloat = [5, 10, 14, 8, 16, 12, 18, 9, 15, 7, 13, 10, 6, 9][i]
                             Capsule()
                                 .fill((isMine ? Color.white : Color.primary).opacity(isPlaying ? 0.95 : 0.55))
                                 .frame(width: 2.5, height: h)
                         }
                     }
                     .symbolEffect(.pulse, isActive: isPlaying)
-                    Text(formatVoiceDuration(dur))
-                        .font(.system(size: 12.5, weight: .medium, design: .monospaced))
+
+                    Text(String(format: "%02d:%02d", dur / 60, dur % 60))
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
                 }
                 .foregroundStyle(isMine ? .white : .primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .frame(minWidth: CGFloat(min(220, 132 + min(20, dur) * 3)), alignment: isMine ? .trailing : .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(minWidth: CGFloat(min(240, 158 + min(20, dur) * 3)), alignment: isMine ? .trailing : .leading)
                 .background(
                     isMine ? Color.blue : iMessageReceivedBubbleColor,
                     in: shape
@@ -1503,6 +1603,13 @@ struct OAChatThreadPane: View {
                 .contentShape(shape)
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button {
+                    chat.togglePlayVoice(message: msg, groupId: groupId)
+                } label: {
+                    Label(isPlaying ? "暂停播放" : "播放语音", systemImage: isPlaying ? "pause.circle" : "play.circle")
+                }
+            }
         } else {
             Text(msg.content)
                 .font(AppFont.f(15))
@@ -1514,6 +1621,13 @@ struct OAChatThreadPane: View {
                     isMine ? Color.blue : iMessageReceivedBubbleColor,
                     in: shape
                 )
+                .contextMenu {
+                    Button {
+                        PlatformPasteboard.copy(msg.content)
+                    } label: {
+                        Label("复制消息", systemImage: "doc.on.doc")
+                    }
+                }
         }
     }
 
