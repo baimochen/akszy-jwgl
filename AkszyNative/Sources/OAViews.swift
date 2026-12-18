@@ -762,6 +762,66 @@ private struct iMessageBubbleShape: Shape {
     }
 }
 
+/// 边缘对齐横向填满整条容器宽度的 GPU 声波轨道（零留白，精确还原 iOS 26 短信音轨）
+private struct AudioWaveformTrackView: View {
+    enum Mode {
+        case liveScrolling      // 录音中：取末尾 barCount 个样本，静默为红点，说话时实时右向左滚动
+        case resampledProgress  // 试听/气泡：整段波形重采样铺满整条宽度，按 progress 从左向右点亮
+    }
+
+    let samples: [CGFloat]
+    let mode: Mode
+    let progress: Double
+    let isPlaying: Bool
+    let activeColor: Color
+    let inactiveColor: Color
+    var barWidth: CGFloat = 2.0
+    var gap: CGFloat = 2.5
+    var minBarHeight: CGFloat = 2.5
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 4, size.height > 4 else { return }
+            let pitch = barWidth + gap
+            let barCount = max(10, Int(floor((size.width + gap) / pitch)))
+            let totalW = CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * gap
+            let startX = (size.width - totalW) / 2.0
+            let maxH = max(minBarHeight, size.height - 2)
+
+            let levels: [CGFloat]
+            switch mode {
+            case .liveScrolling:
+                if samples.count >= barCount {
+                    levels = Array(samples.suffix(barCount))
+                } else {
+                    levels = Array(repeating: CGFloat(0.06), count: barCount - samples.count) + samples
+                }
+            case .resampledProgress:
+                levels = OAVoiceRecorder.resampleBars(samples, targetCount: barCount)
+            }
+
+            for i in 0..<barCount {
+                let lvl = max(0.06, min(1.0, levels[i]))
+                let h = max(minBarHeight, lvl * maxH)
+                let x = startX + CGFloat(i) * pitch
+                let y = (size.height - h) / 2.0
+                let rect = CGRect(x: x, y: y, width: barWidth, height: h)
+                let path = Path(roundedRect: rect, cornerRadius: barWidth / 2.0)
+
+                let color: Color
+                switch mode {
+                case .liveScrolling:
+                    color = lvl > 0.11 ? activeColor : inactiveColor
+                case .resampledProgress:
+                    let pos = Double(i + 1) / Double(barCount)
+                    color = (isPlaying && pos <= progress) ? activeColor : inactiveColor
+                }
+                context.fill(path, with: .color(color))
+            }
+        }
+    }
+}
+
 struct OAChatThreadPane: View {
     @ObservedObject var store: OAStore
     @ObservedObject var chat: OAChatStore
@@ -779,16 +839,24 @@ struct OAChatThreadPane: View {
     @State private var selectedVideoItem: PhotosPickerItem? = nil
     @State private var showMorePanel = false
     @State private var isRecordingSession = false
+    @State private var isHoldingAudioTouch = false
+    @State private var audioTouchDownAt: Date? = nil
+    @State private var isCancelVoiceDrag = false
     @State private var recordedPreview: (url: URL, duration: Int, bars: [CGFloat])? = nil
 
     private static let iMessageBlue = Color(red: 0.0, green: 0.478, blue: 1.0)
+
+    /// 实时同步最新会话元数据（保证在线状态、工作状态「学习中」、头像变化即时刷新）
+    private var liveConversation: OAChatConversation {
+        chat.conversations.first(where: { $0.id == conversation.id }) ?? conversation
+    }
 
     private var messages: [OAChatMessage] {
         chat.messagesByPeer[conversation.id] ?? []
     }
 
     private var isAudioRecordingUI: Bool {
-        isRecordingSession || voiceRecorder.isRecording
+        isRecordingSession || isHoldingAudioTouch || voiceRecorder.isRecording
     }
 
     private var trimmedDraft: String {
@@ -826,18 +894,11 @@ struct OAChatThreadPane: View {
                         .padding(.bottom, 10)
                     }
 
-                    // 顶部居中联系人名片（对标 iOS 26 iMessage 顶部大头像 + 名字胶囊 + OA 信息提示）
-                    #if os(iOS)
-                    iosConversationBanner
-                        .padding(.top, 4)
-                        .padding(.bottom, 12)
-                    #endif
-
                     if messages.isEmpty && chat.loadingHistoryPeerId != conversation.id {
-                        Text("OA 即时消息 · 给 \(conversation.title) 发条信息吧")
+                        Text("OA 即时消息 · 给 \(liveConversation.title) 发条信息吧")
                             .font(AppFont.f(12))
                             .foregroundStyle(.secondary)
-                            .padding(.top, 12)
+                            .padding(.top, 32)
                     }
 
                     ForEach(Array(messages.enumerated()), id: \.element.id) { idx, msg in
@@ -998,6 +1059,9 @@ struct OAChatThreadPane: View {
         }
         .onDisappear {
             isRecordingSession = false
+            isHoldingAudioTouch = false
+            isCancelVoiceDrag = false
+            audioTouchDownAt = nil
             if voiceRecorder.isRecording {
                 _ = voiceRecorder.stopRecording(cancel: true)
             }
@@ -1074,109 +1138,81 @@ struct OAChatThreadPane: View {
     }
 
     #if os(iOS)
-    private var iosConversationBanner: some View {
-        let online = conversation.isGroup ? OAOnlineState.offline : chat.onlineState(for: conversation.id)
-        return VStack(spacing: 4) {
-            ZStack(alignment: .bottomTrailing) {
-                Group {
-                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conversation.avatarPath) {
-                        Image(platformImage: img).resizable().scaledToFill()
-                    } else {
-                        Circle()
-                            .fill(Color(UIColor.systemGray4))
-                            .overlay {
-                                Text(conversation.shortTitle)
-                                    .font(AppFont.f(18, .semibold))
-                                    .foregroundStyle(.white)
-                            }
-                    }
-                }
-                .frame(width: 52, height: 52)
-                .clipShape(Circle())
-
-                if !conversation.isGroup && online.isOnline {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 13, height: 13)
-                        .overlay(Circle().stroke(Color(UIColor.systemBackground), lineWidth: 2))
-                }
-            }
-
-            HStack(spacing: 4) {
-                Text(conversation.title)
-                    .font(AppFont.f(14, .semibold))
-                    .foregroundStyle(.primary)
-                if !conversation.position.isEmpty {
-                    Text(conversation.position)
-                        .font(AppFont.f(12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .adaptiveFloatingGlass(in: Capsule(), interactive: false)
-
-            let sub = [
-                "OA 信息",
-                conversation.isGroup ? "" : online.badgeText,
-                conversation.workStatus,
-            ].filter { !$0.isEmpty }.joined(separator: " · ")
-            Text(sub)
-                .font(AppFont.f(11))
-                .foregroundStyle(online.isOnline ? Color.green : .secondary)
-                .padding(.top, 2)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
+    /// 固定在顶部导航栏中：始终展示头像、姓名、在线状态（手机在线/电脑在线/双端在线/离线）与个人工作状态（学习中 等）
     private var iosThreadHeaderPrincipal: some View {
-        let online = conversation.isGroup ? OAOnlineState.offline : chat.onlineState(for: conversation.id)
-        return HStack(spacing: 7) {
+        let conv = liveConversation
+        let online = conv.isGroup ? OAOnlineState.offline : chat.onlineState(for: conv.id)
+        let statusParts = [
+            conv.isGroup ? "" : online.badgeText,
+            conv.workStatus,
+            conv.workStatus.isEmpty ? conv.position : "",
+        ].filter { !$0.isEmpty }
+
+        return HStack(spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
                 Group {
-                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conversation.avatarPath) {
+                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conv.avatarPath) {
                         Image(platformImage: img).resizable().scaledToFill()
                     } else {
                         Circle()
                             .fill(Self.iMessageBlue.opacity(0.16))
                             .overlay {
-                                Text(conversation.shortTitle)
+                                Text(conv.shortTitle)
                                     .font(AppFont.f(11, .semibold))
                                     .foregroundStyle(Self.iMessageBlue)
                             }
                     }
                 }
-                .frame(width: 26, height: 26)
+                .frame(width: 30, height: 30)
                 .clipShape(Circle())
 
-                if !conversation.isGroup && online.isOnline {
+                if !conv.isGroup && online.isOnline {
                     Circle()
                         .fill(Color.green)
-                        .frame(width: 7.5, height: 7.5)
+                        .frame(width: 8.5, height: 8.5)
                         .overlay(Circle().stroke(Color(UIColor.systemBackground), lineWidth: 1.5))
                 }
             }
 
-            Text(conversation.title)
-                .font(AppFont.f(14.5, .semibold))
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(conv.title)
+                    .font(AppFont.f(14.5, .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                if !statusParts.isEmpty {
+                    HStack(spacing: 4) {
+                        if !conv.isGroup {
+                            Circle()
+                                .fill(online.isOnline ? Color.green : Color.secondary.opacity(0.45))
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(statusParts.joined(separator: " · "))
+                            .font(AppFont.f(11))
+                            .foregroundStyle(online.isOnline ? Color.green : .secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+            }
         }
     }
     #endif
 
     #if os(macOS)
     private var macThreadHeader: some View {
-        let online = conversation.isGroup ? OAOnlineState.offline : chat.onlineState(for: conversation.id)
+        let conv = liveConversation
+        let online = conv.isGroup ? OAOnlineState.offline : chat.onlineState(for: conv.id)
         return HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
                 Group {
-                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conversation.avatarPath) {
+                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conv.avatarPath) {
                         Image(platformImage: img).resizable().scaledToFill()
                     } else {
                         Circle()
                             .fill(Color.blue.opacity(0.15))
                             .overlay {
-                                Text(conversation.shortTitle)
+                                Text(conv.shortTitle)
                                     .font(AppFont.f(12, .semibold))
                                     .foregroundStyle(.blue)
                             }
@@ -1185,7 +1221,7 @@ struct OAChatThreadPane: View {
                 .frame(width: 30, height: 30)
                 .clipShape(Circle())
 
-                if !conversation.isGroup && online.isOnline {
+                if !conv.isGroup && online.isOnline {
                     Circle()
                         .fill(Color.green)
                         .frame(width: 8.5, height: 8.5)
@@ -1194,17 +1230,24 @@ struct OAChatThreadPane: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(conversation.title)
+                Text(conv.title)
                     .font(AppFont.f(14, .bold))
                 let metaParts = [
-                    conversation.isGroup ? "" : online.badgeText,
-                    conversation.position,
-                    conversation.workStatus,
+                    conv.isGroup ? "" : online.badgeText,
+                    conv.workStatus,
+                    conv.position,
                 ].filter { !$0.isEmpty }
                 if !metaParts.isEmpty {
-                    Text(metaParts.joined(separator: " · "))
-                        .font(AppFont.f(11))
-                        .foregroundStyle(online.isOnline ? Color.green : .secondary)
+                    HStack(spacing: 4) {
+                        if !conv.isGroup {
+                            Circle()
+                                .fill(online.isOnline ? Color.green : Color.secondary.opacity(0.45))
+                                .frame(width: 6, height: 6)
+                        }
+                        Text(metaParts.joined(separator: " · "))
+                            .font(AppFont.f(11))
+                            .foregroundStyle(online.isOnline ? Color.green : .secondary)
+                    }
                 }
             }
             Spacer()
@@ -1261,104 +1304,112 @@ struct OAChatThreadPane: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            AdaptiveGlassContainer(spacing: 10) {
-                HStack(alignment: .bottom, spacing: 10) {
-                    if let preview = recordedPreview {
-                        // State 3（对标录屏 00:05-00:10）：左侧独立 ✕ 圆钮 + 右侧一体化试听胶囊（播放 / 进度扫过波形 / 时长 / 内嵌蓝箭头发送）
-                        Button {
-                            #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            #endif
-                            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                                if chat.playingVoiceMsgId == "__preview__" {
-                                    chat.stopVoicePlayback()
-                                }
-                                try? FileManager.default.removeItem(at: preview.url)
-                                recordedPreview = nil
-                            }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(.primary)
-                                .frame(width: 40, height: 40)
-                                .adaptiveFloatingGlass(in: Circle(), interactive: true)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.scale(scale: 0.7).combined(with: .opacity))
-
-                        appleMessagesPreviewPill(preview)
-                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    } else if isAudioRecordingUI {
-                        // State 2（对标录屏 00:01-00:04）：纯净白/液态玻璃全宽胶囊 · 细腻红色滚动声波 + 红色计时 + 浅粉底红方块停止钮
-                        appleMessagesRecordingPill
-                            .transition(.scale(scale: 0.97).combined(with: .opacity))
-                    } else {
-                        // State 1（对标录屏 00:00）：左侧悬浮 + 圆钮 · 右侧悬浮输入胶囊（空内容点波形秒录，有字现蓝箭头）
-                        Button {
-                            #if os(iOS)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            #endif
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-                                showMorePanel.toggle()
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 18, weight: .regular))
-                                .foregroundStyle(.primary)
-                                .rotationEffect(.degrees(showMorePanel ? 45 : 0))
-                                .frame(width: 40, height: 40)
-                                .adaptiveFloatingGlass(in: Circle(), interactive: true)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.scale(scale: 0.7).combined(with: .opacity))
-
-                        HStack(alignment: .bottom, spacing: 6) {
-                            TextField("信息", text: $draft, axis: .vertical)
-                                .textFieldStyle(.plain)
-                                .font(AppFont.f(16))
-                                .lineLimit(1...5)
-                                .padding(.leading, 16)
-                                .padding(.vertical, 9)
-                                .onSubmit {
-                                    #if os(macOS)
-                                    submit()
-                                    #endif
-                                }
-                                .onTapGesture {
-                                    if showMorePanel {
-                                        withAnimation(.easeOut(duration: 0.16)) { showMorePanel = false }
+            // ZStack 保持右侧手势宿主在长按期间永不销毁，确保长按/轻点都能零延迟平滑变粗进入录音
+            ZStack(alignment: .trailing) {
+                AdaptiveGlassContainer(spacing: 10) {
+                    HStack(alignment: .center, spacing: 10) {
+                        if let preview = recordedPreview {
+                            // State 3（未发送前保持 54pt 粗胶囊）：左侧独立 ✕ 圆钮 + 右侧一体化 54pt 粗试听胶囊（播放 / 铺满横向音轨 / 时长 / 内嵌蓝箭头）
+                            Button {
+                                #if os(iOS)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                    if chat.playingVoiceMsgId == "__preview__" {
+                                        chat.stopVoicePlayback()
                                     }
+                                    try? FileManager.default.removeItem(at: preview.url)
+                                    recordedPreview = nil
                                 }
-
-                            if !trimmedDraft.isEmpty {
-                                Button {
-                                    submit()
-                                } label: {
-                                    Circle()
-                                        .fill(Self.iMessageBlue)
-                                        .frame(width: 30, height: 30)
-                                        .overlay {
-                                            Image(systemName: "arrow.up")
-                                                .font(.system(size: 14.5, weight: .bold))
-                                                .foregroundStyle(.white)
-                                        }
-                                        .contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .padding(.trailing, 5)
-                                .padding(.bottom, 5)
-                                .transition(.scale.combined(with: .opacity))
-                            } else {
-                                appleMessagesAudioTrigger
-                                    .padding(.trailing, 6)
-                                    .padding(.bottom, 5)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 44, height: 44)
+                                    .adaptiveFloatingGlass(in: Circle(), interactive: true)
+                                    .contentShape(Circle())
                             }
+                            .buttonStyle(.plain)
+                            .transition(.scale(scale: 0.7).combined(with: .opacity))
+
+                            appleMessagesPreviewPill(preview)
+                                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        } else if isAudioRecordingUI {
+                            // State 2（录音中变粗至 54pt）：纯净液态玻璃粗胶囊 · 100% 横向铺满红色声波 + 红计时 + 浅粉圆底红方块停止钮
+                            appleMessagesRecordingPill
+                                .transition(.scale(scale: 0.97).combined(with: .opacity))
+                        } else {
+                            // State 1（默认输入态 40pt 细胶囊）：左悬浮 + 圆钮 · 右悬浮输入胶囊
+                            Button {
+                                #if os(iOS)
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                #endif
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                    showMorePanel.toggle()
+                                }
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 18, weight: .regular))
+                                    .foregroundStyle(.primary)
+                                    .rotationEffect(.degrees(showMorePanel ? 45 : 0))
+                                    .frame(width: 40, height: 40)
+                                    .adaptiveFloatingGlass(in: Circle(), interactive: true)
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .transition(.scale(scale: 0.7).combined(with: .opacity))
+
+                            HStack(alignment: .bottom, spacing: 6) {
+                                TextField("信息", text: $draft, axis: .vertical)
+                                    .textFieldStyle(.plain)
+                                    .font(AppFont.f(16))
+                                    .lineLimit(1...5)
+                                    .padding(.leading, 16)
+                                    .padding(.vertical, 9)
+                                    .onSubmit {
+                                        #if os(macOS)
+                                        submit()
+                                        #endif
+                                    }
+                                    .onTapGesture {
+                                        if showMorePanel {
+                                            withAnimation(.easeOut(duration: 0.16)) { showMorePanel = false }
+                                        }
+                                    }
+
+                                if !trimmedDraft.isEmpty {
+                                    Button {
+                                        submit()
+                                    } label: {
+                                        Circle()
+                                            .fill(Self.iMessageBlue)
+                                            .frame(width: 30, height: 30)
+                                            .overlay {
+                                                Image(systemName: "arrow.up")
+                                                    .font(.system(size: 14.5, weight: .bold))
+                                                    .foregroundStyle(.white)
+                                            }
+                                            .contentShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.trailing, 5)
+                                    .padding(.bottom, 5)
+                                    .transition(.scale.combined(with: .opacity))
+                                } else {
+                                    appleMessagesAudioIconVisual
+                                        .padding(.trailing, 6)
+                                        .padding(.bottom, 5)
+                                }
+                            }
+                            .frame(minHeight: 40)
+                            .adaptiveFloatingGlass(in: RoundedRectangle(cornerRadius: 21, style: .continuous), interactive: true)
                         }
-                        .frame(minHeight: 40)
-                        .adaptiveFloatingGlass(in: RoundedRectangle(cornerRadius: 21, style: .continuous), interactive: true)
                     }
+                }
+
+                // 持久手势热区：在空闲态覆盖右侧波形符号，长按开始后继续驻留视图树直到松手，彻底解决长按被中断问题
+                if trimmedDraft.isEmpty && recordedPreview == nil && (!isAudioRecordingUI || isHoldingAudioTouch) {
+                    persistentAudioGestureHitTarget
                 }
             }
             .padding(.horizontal, 12)
@@ -1367,135 +1418,205 @@ struct OAChatThreadPane: View {
         }
     }
 
-    /// 零延迟一键开录按钮（完全对标 iOS 26 短信轻点波形秒切录音胶囊，彻底消除手势销毁卡顿）
-    private var appleMessagesAudioTrigger: some View {
+    private var appleMessagesAudioIconVisual: some View {
+        Image(systemName: "waveform")
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 34, height: 30)
+            .contentShape(Rectangle())
+    }
+
+    /// 持久驻留的语音触发热区（iOS 同时支持长按变粗录音松手进入粗试听态 + 轻点进入粗录音态；macOS 点击开录）
+    @ViewBuilder
+    private var persistentAudioGestureHitTarget: some View {
+        #if os(macOS)
         Button {
-            #if os(iOS)
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            #endif
-            if chat.playingVoiceMsgId != nil {
-                chat.stopVoicePlayback()
-            }
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                showMorePanel = false
-                isRecordingSession = true
-            }
-            Task { @MainActor in
-                let ok = await voiceRecorder.startRecording { url, dur, bars in
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                        isRecordingSession = false
-                        recordedPreview = (url, dur, bars)
-                    }
-                }
-                if !ok {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
-                        isRecordingSession = false
-                    }
-                }
-            }
+            startVoiceRecordingSession()
         } label: {
-            Image(systemName: "waveform")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 32, height: 30)
+            Color.clear
+                .frame(width: 44, height: 40)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .desktopHelp("点击开始录制语音消息")
+        .help("点击开始录制语音消息")
+        #else
+        Color.clear
+            .frame(width: 46, height: isAudioRecordingUI ? 54 : 40)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if !isHoldingAudioTouch {
+                            isHoldingAudioTouch = true
+                            audioTouchDownAt = Date()
+                            isCancelVoiceDrag = false
+                            startVoiceRecordingSession()
+                        }
+                        let shouldCancel = value.translation.width < -72 || value.translation.height < -60
+                        if shouldCancel != isCancelVoiceDrag {
+                            isCancelVoiceDrag = shouldCancel
+                            UISelectionFeedbackGenerator().selectionChanged()
+                        }
+                    }
+                    .onEnded { value in
+                        let holdDuration = Date().timeIntervalSince(audioTouchDownAt ?? Date())
+                        let shouldCancel = isCancelVoiceDrag || value.translation.width < -72 || value.translation.height < -60
+                        isHoldingAudioTouch = false
+                        isCancelVoiceDrag = false
+                        audioTouchDownAt = nil
+
+                        if shouldCancel {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                isRecordingSession = false
+                            }
+                            _ = voiceRecorder.stopRecording(cancel: true)
+                            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                        } else if holdDuration >= 0.30 {
+                            // 长按松手：停录并直接进入 54pt 粗试听确认态（未发送前保持粗胶囊，点蓝箭头发送 / ✕ 取消）
+                            finishRecordingIntoPreview()
+                        }
+                        // 轻点（< 0.30s）：保持在 54pt 粗录音态，等待点击右侧红方块停止钮
+                    }
+            )
+        #endif
+    }
+
+    private func startVoiceRecordingSession() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
+        if chat.playingVoiceMsgId != nil {
+            chat.stopVoicePlayback()
+        }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+            showMorePanel = false
+            isRecordingSession = true
+        }
+        Task { @MainActor in
+            let ok = await voiceRecorder.startRecording { url, dur, bars in
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                    isRecordingSession = false
+                    recordedPreview = (url, dur, bars)
+                }
+            }
+            if !ok {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                    isRecordingSession = false
+                    isHoldingAudioTouch = false
+                }
+            }
+        }
+    }
+
+    private func finishRecordingIntoPreview() {
+        #if os(iOS)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #endif
+        let res = voiceRecorder.stopRecording(cancel: false)
+        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+            isRecordingSession = false
+            if let res {
+                recordedPreview = (res.url, res.duration, res.bars)
+            }
+        }
     }
 
     private var appleMessagesRecordingPill: some View {
         HStack(spacing: 10) {
-            // 44 根细腻红色滚动声波（静默时呈现柔和淡红细点，说话时上下对称跃动）
-            HStack(spacing: 2) {
-                ForEach(Array(voiceRecorder.meterLevels.suffix(44).enumerated()), id: \.offset) { _, lvl in
-                    let isActive = lvl > 0.11
-                    Capsule()
-                        .fill(Color.red.opacity(isActive ? 0.92 : 0.34))
-                        .frame(width: 2, height: max(2.5, lvl * 22))
-                }
+            if isCancelVoiceDrag {
+                Spacer()
+                Text("松开取消录音")
+                    .font(AppFont.f(14, .semibold))
+                    .foregroundStyle(.red)
+                Spacer()
+            } else {
+                // 100% 横向铺满整条轨道宽度的细腻红色滚动声波（静默淡红点，说话上下对称跃动）
+                AudioWaveformTrackView(
+                    samples: voiceRecorder.meterLevels,
+                    mode: .liveScrolling,
+                    progress: 0,
+                    isPlaying: false,
+                    activeColor: Color.red.opacity(0.92),
+                    inactiveColor: Color.red.opacity(0.32),
+                    barWidth: 2.0,
+                    gap: 2.5,
+                    minBarHeight: 2.5
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+
+                Text(formatVoiceDuration(voiceRecorder.elapsedSeconds))
+                    .font(.system(size: 14, weight: .medium, design: .rounded))
+                    .foregroundStyle(.red)
+                    .monospacedDigit()
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .frame(height: 24)
-            .clipped()
 
-            Text(formatVoiceDuration(voiceRecorder.elapsedSeconds))
-                .font(.system(size: 13.5, weight: .medium, design: .rounded))
-                .foregroundStyle(.red)
-                .monospacedDigit()
-
-            // 右侧：淡粉圆底 + 实心红方块停止钮（精确还原录屏 00:01-00:04）
+            // 右侧：淡粉圆底 + 实心红方块停止钮（点击进入 54pt 粗试听胶囊）
             Button {
-                #if os(iOS)
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                #endif
-                let res = voiceRecorder.stopRecording(cancel: false)
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                    isRecordingSession = false
-                    if let res {
-                        recordedPreview = (res.url, res.duration, res.bars)
-                    }
-                }
+                finishRecordingIntoPreview()
             } label: {
                 Circle()
                     .fill(Color.red.opacity(0.14))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(Color.red)
-                            .frame(width: 10, height: 10)
+                            .frame(width: 11, height: 11)
                     }
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 5)
-        .frame(maxWidth: .infinity, minHeight: 42)
-        .adaptiveFloatingGlass(in: Capsule(), interactive: true)
+        .padding(.leading, 18)
+        .padding(.trailing, 9)
+        .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54)
+        .adaptiveFloatingGlass(
+            in: Capsule(),
+            tint: isCancelVoiceDrag ? Color.red.opacity(0.16) : nil,
+            interactive: true
+        )
     }
 
     private func appleMessagesPreviewPill(_ preview: (url: URL, duration: Int, bars: [CGFloat])) -> some View {
         let isPlayingPreview = chat.playingVoiceMsgId == "__preview__"
         let progress = isPlayingPreview ? chat.playingVoiceProgress : 0
         let displaySec = isPlayingPreview ? Int(chat.playingVoiceCurrentTime) : preview.duration
-        let bars = preview.bars.isEmpty ? Array(repeating: CGFloat(0.12), count: 34) : preview.bars
-        let totalBars = max(1, bars.count)
 
-        return HStack(spacing: 8) {
+        return HStack(spacing: 10) {
             // 左：播放 / 暂停键
             Button {
                 chat.togglePlayPreviewAudio(url: preview.url)
             } label: {
                 Image(systemName: isPlayingPreview ? "pause.fill" : "play.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 30, height: 30)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
 
-            // 中：真实录制波形（播放时按进度从左向右平滑由灰变黑，精确还原录屏 00:07-00:09）
-            HStack(spacing: 2) {
-                ForEach(Array(bars.enumerated()), id: \.offset) { idx, lvl in
-                    let barPos = Double(idx + 1) / Double(totalBars)
-                    let filled = isPlayingPreview && barPos <= progress
-                    Capsule()
-                        .fill(filled ? Color.primary : Color.primary.opacity(0.28))
-                        .frame(width: 2, height: max(2.5, lvl * 20))
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .center)
-            .frame(height: 22)
-            .clipped()
+            // 中：100% 横向铺满整条轨道的真实波形（播放时从左向右实时由灰扫黑）
+            AudioWaveformTrackView(
+                samples: preview.bars,
+                mode: .resampledProgress,
+                progress: progress,
+                isPlaying: isPlayingPreview,
+                activeColor: Color.primary,
+                inactiveColor: Color.primary.opacity(0.28),
+                barWidth: 2.0,
+                gap: 2.5,
+                minBarHeight: 2.5
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
 
             // 右中：时长（静置显示 + 0:03，播放时实时走表 0:00 -> 0:03）
             Text(isPlayingPreview ? formatVoiceDuration(displaySec) : "+ \(formatVoiceDuration(displaySec))")
-                .font(.system(size: 13, weight: .medium, design: .rounded))
+                .font(.system(size: 13.5, weight: .medium, design: .rounded))
                 .foregroundStyle(.primary.opacity(0.85))
                 .monospacedDigit()
 
-            // 最右内嵌：蓝色圆形向上箭头发送钮（精确还原录屏 00:05-00:10）
+            // 最右内嵌：蓝色圆形向上箭头发送钮（发送后才恢复 40pt 细输入框）
             Button {
                 #if os(iOS)
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1513,19 +1634,19 @@ struct OAChatThreadPane: View {
             } label: {
                 Circle()
                     .fill(Self.iMessageBlue)
-                    .frame(width: 32, height: 32)
+                    .frame(width: 36, height: 36)
                     .overlay {
                         Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .bold))
+                            .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(.white)
                     }
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 5)
-        .frame(maxWidth: .infinity, minHeight: 42)
+        .padding(.leading, 12)
+        .padding(.trailing, 9)
+        .frame(maxWidth: .infinity, minHeight: 54, maxHeight: 54)
         .adaptiveFloatingGlass(in: Capsule(), interactive: true)
     }
 
@@ -1654,7 +1775,6 @@ struct OAChatThreadPane: View {
                 0.62, 0.38, 0.22, 0.54, 0.74, 0.42, 0.18, 0.30, 0.24, 0.14,
                 0.10, 0.08,
             ]
-            let totalBars = max(1, bars.count)
 
             Button {
                 chat.togglePlayVoice(message: msg, groupId: groupId)
@@ -1671,21 +1791,19 @@ struct OAChatThreadPane: View {
                                 .offset(x: isPlaying ? 0 : 0.8)
                         }
 
-                    // 细腻多条真实声波，播放时实时左向右扫过点亮
-                    HStack(spacing: 2) {
-                        ForEach(Array(bars.prefix(32).enumerated()), id: \.offset) { idx, lvl in
-                            let barPos = Double(idx + 1) / Double(min(32, totalBars))
-                            let lit = isPlaying && barPos <= progress
-                            Capsule()
-                                .fill(
-                                    isMine
-                                        ? Color.white.opacity(lit ? 1.0 : (isPlaying ? 0.38 : 0.78))
-                                        : (lit ? Self.iMessageBlue : Color.primary.opacity(0.35))
-                                )
-                                .frame(width: 2, height: max(2.5, lvl * 20))
-                        }
-                    }
-                    .frame(height: 22)
+                    // 横向填满的细腻真实声波，播放时实时从左向右扫过点亮
+                    AudioWaveformTrackView(
+                        samples: bars,
+                        mode: .resampledProgress,
+                        progress: progress,
+                        isPlaying: isPlaying,
+                        activeColor: isMine ? Color.white : Self.iMessageBlue,
+                        inactiveColor: isMine ? Color.white.opacity(isPlaying ? 0.36 : 0.78) : Color.primary.opacity(0.32),
+                        barWidth: 2.0,
+                        gap: 2.5,
+                        minBarHeight: 2.5
+                    )
+                    .frame(width: 156, height: 24)
 
                     Text(String(format: "%02d:%02d", displaySec / 60, displaySec % 60))
                         .font(.system(size: 12, weight: .medium, design: .rounded))

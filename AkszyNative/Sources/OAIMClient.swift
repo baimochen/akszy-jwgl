@@ -310,12 +310,12 @@ struct OAEmpUserDetail: Equatable {
 /// 跨平台语音录制器（8kHz 16-bit 单声道 PCM 录制后编码为标准 #!AMR\n，同时支持 #!AMR\n -> WAV 解码以实现 iOS/macOS 全平台稳定播放）
 @MainActor
 final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
-    static let liveBarCount = 48
+    static let liveBarCount = 96
 
     @Published var isRecording = false
     @Published var elapsedSeconds: Int = 0
     @Published var lastError: String? = nil
-    @Published var meterLevels: [CGFloat] = Array(repeating: 0.06, count: 48)
+    @Published var meterLevels: [CGFloat] = Array(repeating: 0.06, count: 96)
 
     private var recorder: AVAudioRecorder?
     private var rawPCMURL: URL?
@@ -481,7 +481,7 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
         timer = nil
         onDeferredFinish = nil
         let dur = max(1, Int(round(Date().timeIntervalSince(startedAt ?? Date()))))
-        let captured = Self.resampleBars(rawRecordedLevels, targetCount: 36)
+        let captured = Self.resampleBars(rawRecordedLevels, targetCount: 64)
         recorder?.stop()
         recorder = nil
         isRecording = false
