@@ -2,32 +2,65 @@ name: Build iOS IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub Actions macOS runner"
+        type: choice
+        default: "macos-15"
+        options:
+          - "macos-15"
+          - "macos-latest"
   push:
     branches: [main]
     tags: ["v*"]
     paths:
       - "AkszyNative/Sources/**"
+      - "AkszyNative/Vendor/**"
       - "AkszyIOS/**"
       - ".github/workflows/ios.yml"
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 permissions:
   contents: write
 
 jobs:
   build-ios:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Show Xcode and SDKs
+      - name: Select Xcode 26+ and show SDKs
         run: |
+          CURRENT_MAJOR=$(xcodebuild -version | awk 'NR==1 {split($2, v, "."); print v[1]}')
+          if [ "${CURRENT_MAJOR:-0}" -lt 26 ]; then
+            XCODE26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$XCODE26" ]; then
+              echo "Switching to $XCODE26"
+              sudo xcode-select -s "$XCODE26/Contents/Developer"
+            else
+              echo "::warning::Xcode 26+ not found in /Applications; continuing with default Xcode"
+              ls -d /Applications/Xcode*.app || true
+            fi
+          fi
           xcodebuild -version
           xcodebuild -showsdks
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (fast)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
 
       - name: Generate iOS Xcode project
         run: |
@@ -43,6 +76,8 @@ jobs:
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath "$RUNNER_TEMP/dd" \
+            -jobs "$(sysctl -n hw.ncpu)" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO

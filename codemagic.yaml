@@ -1,0 +1,77 @@
+workflows:
+  ios-unsigned:
+    name: Build iOS Unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    triggering:
+      events:
+        - push
+        - tag
+      branch_patterns:
+        - pattern: main
+          include: true
+          source: true
+      tag_patterns:
+        - pattern: "v*"
+          include: true
+      cancel_previous_builds: true
+    when:
+      changeset:
+        includes:
+          - "AkszyNative/Sources/**"
+          - "AkszyNative/Vendor/**"
+          - "AkszyIOS/**"
+          - "codemagic.yaml"
+    scripts:
+      - name: Show Xcode and SDKs
+        script: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Ensure XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate iOS Xcode project
+        script: |
+          xcodegen generate --spec AkszyIOS/project.yml --project AkszyIOS
+          plutil -p AkszyIOS/Info.plist
+          grep -q "NSAllowsArbitraryLoads" AkszyIOS/Info.plist
+
+      - name: Build unsigned iOS app
+        script: |
+          set -o pipefail
+          mkdir -p /tmp/xcodebuild_logs
+          xcodebuild build \
+            -project AkszyIOS/AkszyJW.xcodeproj \
+            -scheme AkszyJW-iOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath "$CM_BUILD_DIR/build/dd" \
+            -jobs "$(sysctl -n hw.ncpu)" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee /tmp/xcodebuild_logs/xcodebuild.log
+
+      - name: Package unsigned IPA
+        script: |
+          APP_PATH="$CM_BUILD_DIR/build/dd/Build/Products/Release-iphoneos/AkszyJW.app"
+          test -d "$APP_PATH"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "NSAllowsArbitraryLoads"
+          STAGE="$CM_BUILD_DIR/build/ipa_stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP_PATH" "$STAGE/Payload/"
+          mkdir -p "$CM_BUILD_DIR/build/out"
+          (cd "$STAGE" && zip -qry "$CM_BUILD_DIR/build/out/AkszyJW-iOS-unsigned.ipa" Payload)
+          ls -lh "$CM_BUILD_DIR/build/out/AkszyJW-iOS-unsigned.ipa"
+    artifacts:
+      - build/out/AkszyJW-iOS-unsigned.ipa
+      - /tmp/xcodebuild_logs/*.log
