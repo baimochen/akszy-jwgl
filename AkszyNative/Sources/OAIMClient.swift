@@ -1,9 +1,12 @@
+import AVFoundation
 import CommonCrypto
 import Foundation
 import SwiftUI
 import UserNotifications
 #if os(macOS)
 import AppKit
+#else
+import UIKit
 #endif
 
 // MARK: - Apple 系统本地消息通知（macOS / iOS 通用；离线时受限于官方 APNs 服务端证书限制）
@@ -178,6 +181,58 @@ struct OAChatMessage: Identifiable, Hashable {
     var isSending: Bool = false
     var sendError: String? = nil
 
+    // 媒体 / 文件 / 语音 / 抖一抖扩展元数据
+    var imgUri: String = ""
+    var thumbnailId: String = ""
+    var imageBase64: String = ""
+    var voiceBase64: String = ""
+    var voiceDuration: Int = 0
+    var fileId: String = ""
+    var fileName: String = ""
+    var fileSize: Int64 = 0
+    var fileType: String = ""
+    var videoDuration: Int = 0
+    var pushType: String = ""
+    var localFilePath: String = ""
+
+    var isImageMessage: Bool { objectName == "RC:ImgMsg" }
+    var isVoiceMessage: Bool { objectName == "RC:VcMsg" }
+    var isAttachmentMessage: Bool { objectName == "FW:attachmentMsg" }
+    var isShakeMessage: Bool {
+        (objectName == "FW:CustomMsg" && pushType == "weaver_shakeMsg") || objectName == "weaver_shakeMsg"
+    }
+    var isNoShakeHint: Bool { objectName == "no-shake" }
+
+    var resolvedFileName: String {
+        if !fileName.isEmpty { return fileName }
+        let cleaned = content.replacingOccurrences(of: "[文件] ", with: "")
+        return cleaned.isEmpty || cleaned == "[文件]" ? "未知文件" : cleaned
+    }
+
+    var resolvedFileExt: String {
+        let extFromType = fileType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !extFromType.isEmpty, extFromType != "application/octet-stream", !extFromType.contains("/") {
+            return extFromType
+        }
+        let fromName = (resolvedFileName as NSString).pathExtension.lowercased()
+        if !fromName.isEmpty { return fromName }
+        if extFromType.contains("/") {
+            return extFromType.split(separator: "/").last.map(String.init) ?? ""
+        }
+        return ""
+    }
+
+    var isVideoAttachment: Bool {
+        isAttachmentMessage && Self.videoExtensions.contains(resolvedFileExt)
+    }
+
+    var formattedFileSize: String {
+        guard fileSize > 0 else { return "" }
+        return ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file)
+    }
+
+    private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv"]
+
     var formattedTime: String {
         guard sendTimeMs > 0 else { return "" }
         let date = Date(timeIntervalSince1970: TimeInterval(sendTimeMs) / 1000.0)
@@ -186,6 +241,101 @@ struct OAChatMessage: Identifiable, Hashable {
         fmt.locale = Locale(identifier: "zh_CN")
         fmt.dateFormat = cal.isDateInToday(date) ? "HH:mm" : "M/d HH:mm"
         return fmt.string(from: date)
+    }
+}
+
+/// 跨平台语音录制器（macOS / iOS 使用 AAC .m4a 编码，体积小且 Apple/Android 均可原生解码）
+@MainActor
+final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
+    @Published var isRecording = false
+    @Published var elapsedSeconds: Int = 0
+    @Published var lastError: String? = nil
+
+    private var recorder: AVAudioRecorder?
+    private var outputURL: URL?
+    private var timer: Timer?
+    private var startedAt: Date?
+
+    func startRecording() async -> Bool {
+        lastError = nil
+        let granted: Bool = await withCheckedContinuation { cont in
+            #if os(iOS)
+            if #available(iOS 17.0, *) {
+                AVAudioApplication.requestRecordPermission { ok in cont.resume(returning: ok) }
+            } else {
+                AVAudioSession.sharedInstance().requestRecordPermission { ok in cont.resume(returning: ok) }
+            }
+            #else
+            AVCaptureDevice.requestAccess(for: .audio) { ok in cont.resume(returning: ok) }
+            #endif
+        }
+        guard granted else {
+            lastError = "未授予麦克风权限，请在系统设置中允许访问麦克风"
+            return false
+        }
+
+        #if os(iOS)
+        do {
+            let audioSession = AVAudioSession.sharedInstance()
+            try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try audioSession.setActive(true)
+        } catch {
+            lastError = "音频会话初始化失败：\(error.localizedDescription)"
+            return false
+        }
+        #endif
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAVoiceOut", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("\(UUID().uuidString.lowercased()).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 16000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+        ]
+        do {
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.delegate = self
+            guard rec.prepareToRecord(), rec.record() else {
+                lastError = "无法启动麦克风录音"
+                return false
+            }
+            recorder = rec
+            outputURL = url
+            startedAt = Date()
+            elapsedSeconds = 0
+            isRecording = true
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let startedAt = self.startedAt, self.isRecording else { return }
+                    self.elapsedSeconds = max(0, Int(Date().timeIntervalSince(startedAt)))
+                }
+            }
+            return true
+        } catch {
+            lastError = "录音初始化失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func stopRecording(cancel: Bool = false) -> (url: URL, duration: Int)? {
+        timer?.invalidate()
+        timer = nil
+        let dur = max(1, Int(round(Date().timeIntervalSince(startedAt ?? Date()))))
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        elapsedSeconds = 0
+        startedAt = nil
+        guard let url = outputURL else { return nil }
+        outputURL = nil
+        if cancel {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return (url, dur)
     }
 }
 
@@ -333,6 +483,9 @@ final class OAChatStore: ObservableObject {
     @Published var currentUserId = ""
     @Published var currentUserName = ""
     @Published var activePeerId: String? = nil
+    @Published var shakeEventCount: Int = 0
+    @Published var lastShakePeerId: String? = nil
+    @Published var playingVoiceMsgId: String? = nil
     @Published var sendReadReceipts: Bool = {
         let key = "oa_send_read_receipts"
         return UserDefaults.standard.object(forKey: key) as? Bool ?? true
@@ -380,6 +533,11 @@ final class OAChatStore: ObservableObject {
     private var lastPongAt = Date()
     private var hasSyncedConversationsOnce = false
     private var notifiedMsgIds = Set<String>()
+    private var lastShakeSentAt: [String: Date] = [:]
+    private var voicePlayer: AVAudioPlayer?
+    private var voicePlayCheckTask: Task<Void, Never>?
+    private var cachedMediaData: [String: Data] = [:]
+    private var inflightMediaTasks: [String: Task<URL, Error>] = [:]
 
     private enum HandshakeStage {
         case idle
@@ -404,6 +562,8 @@ final class OAChatStore: ObservableObject {
         activePeerId = nil
         hasSyncedConversationsOnce = false
         notifiedMsgIds.removeAll()
+        lastShakeSentAt.removeAll()
+        stopVoicePlayback()
         empSession = nil
         OANotificationHelper.updateBadge(count: 0)
     }
@@ -760,11 +920,284 @@ final class OAChatStore: ObservableObject {
             read: false,
             isSending: true
         )
+        await sendPreparedMessage(to: conversation, pendingMsg: pendingMsg, previewText: trimmed) { session in
+            let extraStr = try self.encodeExtra(session: session, msgId: msgId, receiverId: conversation.id)
+            return [
+                "content": trimmed,
+                "objectName": "RC:TxtMsg",
+                "extra": extraStr,
+            ]
+        }
+    }
 
+    /// 发送图片消息（RC:ImgMsg）：上传原图 + 内嵌压缩缩略图
+    func sendImageMessage(to conversation: OAChatConversation, imageData: Data, fileName: String = "image.jpg") async {
+        let msgId = UUID().uuidString.lowercased()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let thumb = Self.makeImageThumbnail(from: imageData, maxDimension: 220, jpegQuality: 0.55)
+        let localURL = Self.saveTempMediaFile(data: imageData, key: msgId, fileName: fileName)
+        let pendingMsg = OAChatMessage(
+            id: msgId,
+            fromUserId: currentUserId,
+            targetId: conversation.id,
+            objectName: "RC:ImgMsg",
+            content: "[图片]",
+            sendTimeMs: nowMs,
+            read: false,
+            isSending: true,
+            imageBase64: thumb?.base64 ?? "",
+            localFilePath: localURL?.path ?? ""
+        )
+        await sendPreparedMessage(to: conversation, pendingMsg: pendingMsg, previewText: "[图片]") { session in
+            let mime = fileName.lowercased().hasSuffix(".png") ? "image/png" : "image/jpeg"
+            let mediaId = try await self.uploadMedia(
+                data: imageData,
+                filename: fileName,
+                mimeType: mime,
+                mediaType: "image",
+                from: "image",
+                conversation: conversation,
+                session: session
+            )
+            var thumbId = ""
+            if let thumbData = thumb?.jpegData {
+                thumbId = (try? await self.uploadMedia(
+                    data: thumbData,
+                    filename: "thumb.jpg",
+                    mimeType: "image/jpeg",
+                    mediaType: "image",
+                    from: "image",
+                    conversation: conversation,
+                    session: session
+                )) ?? ""
+            }
+            let sizeStr = thumb.map { "\($0.width),\($0.height)" } ?? ""
+            let extraStr = try self.encodeExtra(
+                session: session,
+                msgId: msgId,
+                receiverId: conversation.id,
+                overrides: [
+                    "thumbnailId": thumbId,
+                    "imgUrl": mediaId,
+                    "imgUri": mediaId,
+                    "size": sizeStr,
+                ]
+            )
+            self.updateMessageMetadata(peerId: conversation.id, msgId: msgId) { msg in
+                msg.imgUri = mediaId
+                msg.thumbnailId = thumbId
+            }
+            return [
+                "objectName": "RC:ImgMsg",
+                "imgUri": mediaId,
+                "content": thumb?.base64 ?? "",
+                "extra": extraStr,
+            ]
+        }
+    }
+
+    /// 发送本地文件或视频（FW:attachmentMsg）；若为视频则自动提取首帧缩略图并附带时长
+    func sendFileMessage(to conversation: OAChatConversation, fileURL: URL) async {
+        let accessed = fileURL.startAccessingSecurityScopedResource()
+        defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
+
+        guard let fileData = try? Data(contentsOf: fileURL), !fileData.isEmpty else {
+            errorMessage = "无法读取所选文件：\(fileURL.lastPathComponent)"
+            return
+        }
+        let fileName = fileURL.lastPathComponent.isEmpty ? "file.bin" : fileURL.lastPathComponent
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        let isVideo = ["mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv"].contains(ext)
+
+        let msgId = UUID().uuidString.lowercased()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let localCacheURL = Self.saveTempMediaFile(data: fileData, key: msgId, fileName: fileName)
+        let preview = isVideo ? "[视频] \(fileName)" : "[文件] \(fileName)"
+
+        var videoDurationSec = 0
+        var thumbResult: (jpegData: Data, base64: String, width: Int, height: Int)? = nil
+        if isVideo {
+            let meta = await Self.extractVideoThumbnail(url: localCacheURL ?? fileURL)
+            videoDurationSec = meta.duration
+            thumbResult = meta.thumb
+        }
+
+        let pendingMsg = OAChatMessage(
+            id: msgId,
+            fromUserId: currentUserId,
+            targetId: conversation.id,
+            objectName: "FW:attachmentMsg",
+            content: preview,
+            sendTimeMs: nowMs,
+            read: false,
+            isSending: true,
+            imageBase64: thumbResult?.base64 ?? "",
+            fileName: fileName,
+            fileSize: Int64(fileData.count),
+            fileType: ext,
+            videoDuration: videoDurationSec,
+            localFilePath: localCacheURL?.path ?? fileURL.path
+        )
+
+        await sendPreparedMessage(to: conversation, pendingMsg: pendingMsg, previewText: preview) { session in
+            var thumbId = ""
+            if let thumbData = thumbResult?.jpegData {
+                thumbId = (try? await self.uploadMedia(
+                    data: thumbData,
+                    filename: "thumb.jpg",
+                    mimeType: "image/jpeg",
+                    mediaType: "image",
+                    from: "image",
+                    conversation: conversation,
+                    session: session
+                )) ?? ""
+            }
+            let mime = Self.mimeType(forExtension: ext)
+            let mediaId = try await self.uploadMedia(
+                data: fileData,
+                filename: fileName,
+                mimeType: mime,
+                mediaType: "file",
+                from: "file",
+                conversation: conversation,
+                session: session
+            )
+            var extraOverrides: [String: Any] = [
+                "fileid": mediaId,
+                "fileSize": fileData.count,
+                "file_name": fileName,
+                "file_type": ext.isEmpty ? "application/octet-stream" : ext,
+            ]
+            if isVideo && !thumbId.isEmpty {
+                extraOverrides["thumbnail"] = "1"
+                extraOverrides["thumbnailId"] = thumbId
+                extraOverrides["duration"] = "\(videoDurationSec)"
+                if let t = thumbResult {
+                    extraOverrides["thumbnailSize"] = "\(t.width),\(t.height)"
+                }
+            }
+            let extraStr = try self.encodeExtra(session: session, msgId: msgId, receiverId: conversation.id, overrides: extraOverrides)
+            self.updateMessageMetadata(peerId: conversation.id, msgId: msgId) { msg in
+                msg.fileId = mediaId
+                msg.thumbnailId = thumbId
+            }
+            return [
+                "objectName": "FW:attachmentMsg",
+                "content": fileName,
+                "extra": extraStr,
+            ]
+        }
+    }
+
+    /// 发送语音消息（RC:VcMsg）
+    func sendVoiceMessage(to conversation: OAChatConversation, audioURL: URL, durationSec: Int) async {
+        guard let audioData = try? Data(contentsOf: audioURL), !audioData.isEmpty else {
+            errorMessage = "读取录音文件失败"
+            return
+        }
+        let b64 = audioData.base64EncodedString()
+        let safeDur = max(1, durationSec)
+        let msgId = UUID().uuidString.lowercased()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        let pendingMsg = OAChatMessage(
+            id: msgId,
+            fromUserId: currentUserId,
+            targetId: conversation.id,
+            objectName: "RC:VcMsg",
+            content: "[语音] \(safeDur)\"",
+            sendTimeMs: nowMs,
+            read: false,
+            isSending: true,
+            voiceBase64: b64,
+            voiceDuration: safeDur,
+            localFilePath: audioURL.path
+        )
+        await sendPreparedMessage(to: conversation, pendingMsg: pendingMsg, previewText: "[语音]") { session in
+            let extraStr = try self.encodeExtra(
+                session: session,
+                msgId: msgId,
+                receiverId: conversation.id,
+                overrides: ["voice_format": "m4a"]
+            )
+            return [
+                "objectName": "RC:VcMsg",
+                "duration": safeDur,
+                "content": b64,
+                "extra": extraStr,
+            ]
+        }
+    }
+
+    /// 发送抖一抖（FW:CustomMsg + pushType: weaver_shakeMsg，对齐官方 60 秒冷却）
+    func sendShakeMessage(to conversation: OAChatConversation) async {
+        let now = Date()
+        if let last = lastShakeSentAt[conversation.id], now.timeIntervalSince(last) < 60 {
+            let hint = OAChatMessage(
+                id: UUID().uuidString.lowercased(),
+                fromUserId: currentUserId,
+                targetId: conversation.id,
+                objectName: "no-shake",
+                content: "您发送窗口抖动过于频繁，请稍后再发。",
+                sendTimeMs: Int64(now.timeIntervalSince1970 * 1000.0),
+                read: true
+            )
+            var list = messagesByPeer[conversation.id] ?? []
+            list.append(hint)
+            messagesByPeer[conversation.id] = list
+            return
+        }
+
+        lastShakeSentAt[conversation.id] = now
+        lastShakePeerId = conversation.id
+        shakeEventCount += 1
+
+        let msgId = UUID().uuidString.lowercased()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000.0)
+        let pendingMsg = OAChatMessage(
+            id: msgId,
+            fromUserId: currentUserId,
+            targetId: conversation.id,
+            objectName: "FW:CustomMsg",
+            content: "抖一抖",
+            sendTimeMs: nowMs,
+            read: false,
+            isSending: true,
+            pushType: "weaver_shakeMsg"
+        )
+        await sendPreparedMessage(to: conversation, pendingMsg: pendingMsg, previewText: "[抖一抖]") { session in
+            let extraStr = try self.encodeExtra(
+                session: session,
+                msgId: msgId,
+                receiverId: conversation.id,
+                overrides: ["pushType": "weaver_shakeMsg"]
+            )
+            return [
+                "objectName": "FW:CustomMsg",
+                "content": "抖一抖",
+                "extra": extraStr,
+            ]
+        }
+    }
+
+    private func sendPreparedMessage(
+        to conversation: OAChatConversation,
+        pendingMsg: OAChatMessage,
+        previewText: String,
+        buildBody: @escaping (OAEmpIMSession) async throws -> [String: Any]
+    ) async {
+        let msgId = pendingMsg.id
         var list = messagesByPeer[conversation.id] ?? []
         list.append(pendingMsg)
         messagesByPeer[conversation.id] = list
-        updateConversationPreview(peerId: conversation.id, title: conversation.title, content: trimmed, timeMs: nowMs, senderId: currentUserId, msgId: msgId, incrementUnread: false)
+        updateConversationPreview(
+            peerId: conversation.id,
+            title: conversation.title,
+            content: previewText,
+            timeMs: pendingMsg.sendTimeMs,
+            senderId: currentUserId,
+            msgId: msgId,
+            incrementUnread: false
+        )
 
         do {
             isManualDisconnect = false
@@ -772,23 +1205,7 @@ final class OAChatStore: ObservableObject {
             try await connectIfNeeded()
             guard let session = empSession, let wsTask else { throw OAIMError.disconnected }
 
-            let extraObj: [String: Any] = [
-                "senderid": session.userId,
-                "msg_id": msgId,
-                "countids": "",
-                "receiverids": conversation.id,
-                "bubblecolor": "",
-                "issetted": "",
-                "msg_at_userid": "",
-            ]
-            let extraData = try JSONSerialization.data(withJSONObject: extraObj)
-            let extraStr = String(decoding: extraData, as: UTF8.self)
-
-            let bodyObj: [String: Any] = [
-                "content": trimmed,
-                "objectName": "RC:TxtMsg",
-                "extra": extraStr,
-            ]
+            let bodyObj = try await buildBody(session)
             let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
             let bodyStr = String(decoding: bodyData, as: UTF8.self)
 
@@ -813,6 +1230,220 @@ final class OAChatStore: ObservableObject {
             markMessageSent(peerId: conversation.id, msgId: msgId, error: error.localizedDescription)
             errorMessage = "发送失败：\(error.localizedDescription)"
         }
+    }
+
+    private func encodeExtra(session: OAEmpIMSession, msgId: String, receiverId: String, overrides: [String: Any] = [:]) throws -> String {
+        var extraObj: [String: Any] = [
+            "senderid": session.userId,
+            "msg_id": msgId,
+            "countids": "",
+            "receiverids": receiverId,
+            "bubblecolor": "",
+            "issetted": "",
+            "msg_at_userid": "",
+        ]
+        for (k, v) in overrides {
+            extraObj[k] = v
+        }
+        let extraData = try JSONSerialization.data(withJSONObject: extraObj)
+        return String(decoding: extraData, as: UTF8.self)
+    }
+
+    private func updateMessageMetadata(peerId: String, msgId: String, mutate: (inout OAChatMessage) -> Void) {
+        guard var list = messagesByPeer[peerId],
+              let idx = list.firstIndex(where: { $0.id == msgId }) else { return }
+        mutate(&list[idx])
+        messagesByPeer[peerId] = list
+    }
+
+    // MARK: - 媒体上传 / 下载 / 语音播放
+
+    func mediaDownloadURL(mediaId: String, groupId: String? = nil) -> URL? {
+        guard !mediaId.isEmpty, let session = empSession else { return nil }
+        var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/media/get"), resolvingAgainstBaseURL: false)
+        var items = [
+            URLQueryItem(name: "media_id", value: mediaId),
+            URLQueryItem(name: "emaccesstk", value: session.accessToken),
+        ]
+        if let groupId, !groupId.isEmpty {
+            items.append(URLQueryItem(name: "groupid", value: groupId))
+        }
+        comps?.queryItems = items
+        return comps?.url
+    }
+
+    func downloadMediaFile(mediaId: String, groupId: String? = nil, fileName: String? = nil) async throws -> URL {
+        guard !mediaId.isEmpty else { throw OAIMError.missingSSO("缺少媒体标识 media_id") }
+        let safeName = (fileName ?? "\(mediaId).bin")
+            .replacingOccurrences(of: "[/:\\\\]", with: "_", options: .regularExpression)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAMediaCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = dir.appendingPathComponent("\(mediaId)_\(safeName)")
+        if FileManager.default.fileExists(atPath: dest.path),
+           let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path),
+           (attrs[.size] as? Int64 ?? 0) > 0 {
+            return dest
+        }
+        if let inflight = inflightMediaTasks[mediaId] {
+            return try await inflight.value
+        }
+        let task = Task<URL, Error> {
+            try await self.connectIfNeeded()
+            guard let session = self.empSession,
+                  let url = self.mediaDownloadURL(mediaId: mediaId, groupId: groupId) else {
+                throw OAIMError.disconnected
+            }
+            var req = URLRequest(url: url)
+            req.setValue(session.accessToken, forHTTPHeaderField: "emaccesstk")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty else {
+                let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+                throw OAIMError.authFailed("下载媒体失败 (HTTP \(status))")
+            }
+            try data.write(to: dest)
+            return dest
+        }
+        inflightMediaTasks[mediaId] = task
+        defer { inflightMediaTasks[mediaId] = nil }
+        return try await task.value
+    }
+
+    func loadImageData(for msg: OAChatMessage, fullResolution: Bool, groupId: String? = nil) async -> Data? {
+        if !msg.localFilePath.isEmpty,
+           let local = try? Data(contentsOf: URL(fileURLWithPath: msg.localFilePath)),
+           !local.isEmpty {
+            return local
+        }
+        if !fullResolution, let inline = Self.decodeBase64Payload(msg.imageBase64), !inline.isEmpty {
+            return inline
+        }
+        let targetId: String = {
+            if fullResolution {
+                return msg.imgUri.isEmpty ? msg.thumbnailId : msg.imgUri
+            }
+            return msg.thumbnailId.isEmpty ? msg.imgUri : msg.thumbnailId
+        }()
+        if targetId.isEmpty {
+            return Self.decodeBase64Payload(msg.imageBase64)
+        }
+        if let cached = cachedMediaData[targetId] {
+            return cached
+        }
+        if let url = try? await downloadMediaFile(mediaId: targetId, groupId: groupId, fileName: "\(targetId).jpg"),
+           let data = try? Data(contentsOf: url), !data.isEmpty {
+            cachedMediaData[targetId] = data
+            return data
+        }
+        return Self.decodeBase64Payload(msg.imageBase64)
+    }
+
+    func togglePlayVoice(message: OAChatMessage, groupId: String? = nil) {
+        if playingVoiceMsgId == message.id {
+            stopVoicePlayback()
+            return
+        }
+        stopVoicePlayback()
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fileURL: URL
+                if !message.localFilePath.isEmpty, FileManager.default.fileExists(atPath: message.localFilePath) {
+                    fileURL = URL(fileURLWithPath: message.localFilePath)
+                } else if let raw = Self.decodeBase64Payload(message.voiceBase64), !raw.isEmpty {
+                    let ext = Self.detectAudioExtension(data: raw)
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAVoiceCache", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    let cached = dir.appendingPathComponent("\(message.id).\(ext)")
+                    if !FileManager.default.fileExists(atPath: cached.path) {
+                        try raw.write(to: cached)
+                    }
+                    fileURL = cached
+                } else if !message.fileId.isEmpty {
+                    fileURL = try await downloadMediaFile(mediaId: message.fileId, groupId: groupId, fileName: "\(message.fileId).amr")
+                } else {
+                    errorMessage = "语音数据为空或格式不支持"
+                    return
+                }
+                #if os(iOS)
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playback, mode: .default)
+                try? session.setActive(true)
+                #endif
+                let player = try AVAudioPlayer(contentsOf: fileURL)
+                guard player.play() else {
+                    errorMessage = "无法播放该语音消息"
+                    return
+                }
+                voicePlayer = player
+                playingVoiceMsgId = message.id
+                voicePlayCheckTask = Task { [weak self] in
+                    while !Task.isCancelled, let self, let p = self.voicePlayer {
+                        if !p.isPlaying {
+                            self.playingVoiceMsgId = nil
+                            self.voicePlayer = nil
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                    }
+                }
+            } catch {
+                errorMessage = "语音播放失败：\(error.localizedDescription)"
+                playingVoiceMsgId = nil
+            }
+        }
+    }
+
+    func stopVoicePlayback() {
+        voicePlayCheckTask?.cancel()
+        voicePlayCheckTask = nil
+        voicePlayer?.stop()
+        voicePlayer = nil
+        playingVoiceMsgId = nil
+    }
+
+    private func uploadMedia(
+        data: Data,
+        filename: String,
+        mimeType: String,
+        mediaType: String,
+        from: String,
+        conversation: OAChatConversation,
+        session: OAEmpIMSession
+    ) async throws -> String {
+        let boundary = "----AkszyMedia\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        let fields: [(String, String)] = [
+            ("type", mediaType),
+            ("from", from),
+            ("targetid", conversation.id),
+            ("touserids", conversation.isGroup ? "" : conversation.id),
+            ("togroupids", conversation.isGroup ? conversation.id : ""),
+        ]
+        var body = Data()
+        for (k, v) in fields {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(v)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"media\"; filename=\"\(filename)\"\r\nContent-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var req = URLRequest(url: session.empBaseURL.appendingPathComponent("emp/api/media/upload"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        req.setValue(session.accessToken, forHTTPHeaderField: "emaccesstk")
+        req.setValue(session.accessToken, forHTTPHeaderField: "access_token")
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        let (respData, resp) = try await URLSession.shared.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard status == 200,
+              let json = try? JSONSerialization.jsonObject(with: respData) as? [String: Any],
+              (json["errcode"] as? Int ?? -1) == 0,
+              let mediaId = json["media_id"] as? String, !mediaId.isEmpty else {
+            let msg = ((try? JSONSerialization.jsonObject(with: respData) as? [String: Any])?["errmsg"] as? String) ?? "HTTP \(status)"
+            throw OAIMError.authFailed("上传失败：\(msg)")
+        }
+        return mediaId
     }
 
     // MARK: - EMP 认证与令牌获取
@@ -1263,25 +1894,31 @@ final class OAChatStore: ObservableObject {
             entry.timeoutTask.cancel()
             markMessageSent(peerId: entry.peerId, msgId: msgId, error: nil)
         }
-        let content = Self.formatMessageBody(bodyJSON, objectName: objectName)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         let isViewing = (activePeerId == peerId)
+        let parsedMsg = Self.buildChatMessage(
+            id: msgId,
+            fromUserId: realSender,
+            targetId: peerId,
+            bodyJSON: bodyJSON,
+            sendTimeMs: nowMs,
+            read: realSender == session.userId || (isViewing && sendReadReceipts),
+            peerHasRead: false
+        )
+        let content = parsedMsg.content
 
         var list = messagesByPeer[peerId] ?? []
         if !list.contains(where: { $0.id == msgId }) {
-            list.append(OAChatMessage(
-                id: msgId,
-                fromUserId: realSender,
-                targetId: peerId,
-                objectName: objectName,
-                content: content,
-                sendTimeMs: nowMs,
-                read: realSender == session.userId || (isViewing && sendReadReceipts)
-            ))
+            list.append(parsedMsg)
             if !isGroup {
                 Self.applyReadCascade(messages: &list, myUserId: session.userId)
             }
             messagesByPeer[peerId] = list
+        }
+
+        if parsedMsg.isShakeMessage && !isConfirmCopy && realSender != session.userId {
+            lastShakePeerId = peerId
+            shakeEventCount += 1
         }
 
         let existingTitle = conversations.first(where: { $0.id == peerId })?.title
@@ -1423,16 +2060,13 @@ final class OAChatStore: ObservableObject {
               let opBody = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        let objectName = Self.str(opBody["objectName"])
         let extra = Self.decodeJSONObject(opBody["extra"])
         let msgId = Self.str(opBody["msgid"]).isEmpty ? Self.str(extra["msg_id"]) : Self.str(opBody["msgid"])
-        let content = Self.formatMessageBody(opBody, objectName: objectName)
-        return OAChatMessage(
+        return Self.buildChatMessage(
             id: msgId.isEmpty ? UUID().uuidString : msgId,
             fromUserId: fromId,
             targetId: peerId,
-            objectName: objectName,
-            content: content,
+            bodyJSON: opBody,
             sendTimeMs: sendTimeMs,
             read: isRead,
             peerHasRead: (fromId == currentUserId) ? isRead : false
@@ -1526,21 +2160,206 @@ final class OAChatStore: ObservableObject {
         return [:]
     }
 
-    private static func formatMessageBody(_ body: [String: Any], objectName: String) -> String {
-        let raw = str(body["content"])
-        return formatPreview(content: raw, objectName: objectName)
+    private static func buildChatMessage(
+        id: String,
+        fromUserId: String,
+        targetId: String,
+        bodyJSON: [String: Any],
+        sendTimeMs: Int64,
+        read: Bool,
+        peerHasRead: Bool
+    ) -> OAChatMessage {
+        let objectName = str(bodyJSON["objectName"])
+        let extra = decodeJSONObject(bodyJSON["extra"])
+        let rawContent = str(bodyJSON["content"])
+        let pushType = str(extra["pushType"])
+
+        let imgUri = str(bodyJSON["imgUri"]).isEmpty ? (str(extra["imgUrl"]).isEmpty ? str(extra["imgUri"]) : str(extra["imgUrl"])) : str(bodyJSON["imgUri"])
+        let thumbId = str(extra["thumbnailId"])
+        let fileId = str(extra["fileid"]).isEmpty ? str(extra["fileId"]) : str(extra["fileid"])
+        let fName = str(extra["file_name"]).isEmpty ? (str(extra["fileName"]).isEmpty ? rawContent : str(extra["fileName"])) : str(extra["file_name"])
+        let fSize = Int64(str(extra["fileSize"])) ?? (extra["fileSize"] as? Int64) ?? 0
+        let fType = str(extra["file_type"]).isEmpty ? str(extra["fileType"]) : str(extra["file_type"])
+        let dur = Int(str(bodyJSON["duration"])) ?? Int(str(extra["duration"])) ?? 0
+
+        let display = formatPreview(content: rawContent, objectName: objectName, extra: extra, duration: dur)
+        return OAChatMessage(
+            id: id,
+            fromUserId: fromUserId,
+            targetId: targetId,
+            objectName: objectName,
+            content: display,
+            sendTimeMs: sendTimeMs,
+            read: read,
+            peerHasRead: peerHasRead,
+            imgUri: imgUri,
+            thumbnailId: thumbId,
+            imageBase64: (objectName == "RC:ImgMsg" && rawContent != "{}") ? rawContent : "",
+            voiceBase64: objectName == "RC:VcMsg" ? rawContent : "",
+            voiceDuration: objectName == "RC:VcMsg" ? dur : 0,
+            fileId: fileId,
+            fileName: objectName == "FW:attachmentMsg" ? fName : "",
+            fileSize: fSize,
+            fileType: fType,
+            videoDuration: objectName == "FW:attachmentMsg" ? dur : 0,
+            pushType: pushType
+        )
     }
 
-    private static func formatPreview(content: String, objectName: String) -> String {
+    private static func formatPreview(content: String, objectName: String, extra: [String: Any] = [:], duration: Int = 0) -> String {
         switch objectName {
         case "RC:ImgMsg": return "[图片]"
-        case "RC:VcMsg": return "[语音]"
-        case "FW:attachmentMsg": return content.isEmpty ? "[文件]" : "[文件] \(content)"
+        case "RC:VcMsg": return duration > 0 ? "[语音] \(duration)\"" : "[语音]"
+        case "FW:attachmentMsg":
+            let name = str(extra["file_name"]).isEmpty ? (str(extra["fileName"]).isEmpty ? content : str(extra["fileName"])) : str(extra["file_name"])
+            let ext = (str(extra["file_type"]).isEmpty ? (name as NSString).pathExtension : str(extra["file_type"])).lowercased()
+            let isVid = ["mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv"].contains(ext)
+            let tag = isVid ? "[视频]" : "[文件]"
+            return name.isEmpty ? tag : "\(tag) \(name)"
+        case "FW:CustomMsg":
+            if str(extra["pushType"]) == "weaver_shakeMsg" { return "[抖一抖]" }
+            return content.isEmpty ? "[自定义消息]" : content
+        case "weaver_shakeMsg": return "[抖一抖]"
         case "RC:LBSMsg": return "[位置]"
         case "FW:LinkMsg": return content.isEmpty ? "[链接]" : content
         case ":withdraw:": return "撤回了一条消息"
         default:
             return content.isEmpty ? "[消息]" : content
+        }
+    }
+
+    private static func decodeBase64Payload(_ raw: String) -> Data? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "{}" else { return nil }
+        let pure: String
+        if let comma = trimmed.range(of: ";base64,") {
+            pure = String(trimmed[comma.upperBound...])
+        } else {
+            pure = trimmed
+        }
+        let cleaned = pure.replacingOccurrences(of: "\\s+", with: "", options: .regularExpression)
+        return Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters)
+    }
+
+    private static func detectAudioExtension(data: Data) -> String {
+        if data.starts(with: Data("#!AMR".utf8)) { return "amr" }
+        if data.count >= 8, String(data: data.subdata(in: 4..<8), encoding: .ascii) == "ftyp" { return "m4a" }
+        if data.starts(with: Data("RIFF".utf8)) { return "wav" }
+        if data.starts(with: Data("ID3".utf8)) || (data.count >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0) { return "mp3" }
+        return "amr"
+    }
+
+    private static func saveTempMediaFile(data: Data, key: String, fileName: String) -> URL? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAMediaCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = fileName.replacingOccurrences(of: "[/:\\\\]", with: "_", options: .regularExpression)
+        let url = dir.appendingPathComponent("\(key)_\(safe)")
+        do {
+            try data.write(to: url)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    private static func makeImageThumbnail(from data: Data, maxDimension: CGFloat, jpegQuality: CGFloat) -> (jpegData: Data, base64: String, width: Int, height: Int)? {
+        #if os(macOS)
+        guard let nsImg = NSImage(data: data) else { return nil }
+        let origSize = nsImg.size
+        guard origSize.width > 0, origSize.height > 0 else { return nil }
+        let scale = min(1.0, maxDimension / max(origSize.width, origSize.height))
+        let targetW = max(1, Int(round(origSize.width * scale)))
+        let targetH = max(1, Int(round(origSize.height * scale)))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: targetW,
+            pixelsHigh: targetH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        rep.size = NSSize(width: targetW, height: targetH)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        nsImg.draw(in: NSRect(x: 0, y: 0, width: targetW, height: targetH), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: jpegQuality]) else { return nil }
+        return (jpeg, jpeg.base64EncodedString(), targetW, targetH)
+        #else
+        guard let uiImg = UIImage(data: data) else { return nil }
+        let origSize = uiImg.size
+        guard origSize.width > 0, origSize.height > 0 else { return nil }
+        let scale = min(1.0, maxDimension / max(origSize.width, origSize.height))
+        let targetSize = CGSize(width: max(1, round(origSize.width * scale)), height: max(1, round(origSize.height * scale)))
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let scaled = renderer.image { _ in
+            uiImg.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let jpeg = scaled.jpegData(compressionQuality: jpegQuality) else { return nil }
+        return (jpeg, jpeg.base64EncodedString(), Int(targetSize.width), Int(targetSize.height))
+        #endif
+    }
+
+    private static func extractVideoThumbnail(url: URL) async -> (duration: Int, thumb: (jpegData: Data, base64: String, width: Int, height: Int)?) {
+        let asset = AVURLAsset(url: url)
+        var resolvedDur = 0
+        if #available(macOS 13.0, iOS 16.0, *) {
+            if let cmDur = try? await asset.load(.duration) {
+                let s = CMTimeGetSeconds(cmDur)
+                if s.isFinite && s > 0 { resolvedDur = Int(round(s)) }
+            }
+        }
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 240, height: 240)
+        let cgImg: CGImage?
+        if #available(macOS 13.0, iOS 16.0, *) {
+            cgImg = try? await gen.image(at: .zero).image
+        } else {
+            cgImg = nil
+        }
+        guard let cgImg else {
+            return (resolvedDur, nil)
+        }
+        #if os(macOS)
+        let rep = NSBitmapImageRep(cgImage: cgImg)
+        guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.6]) else {
+            return (resolvedDur, nil)
+        }
+        #else
+        let uiImg = UIImage(cgImage: cgImg)
+        guard let jpeg = uiImg.jpegData(compressionQuality: 0.6) else {
+            return (resolvedDur, nil)
+        }
+        #endif
+        return (resolvedDur, (jpeg, jpeg.base64EncodedString(), cgImg.width, cgImg.height))
+    }
+
+    private static func mimeType(forExtension ext: String) -> String {
+        switch ext.lowercased() {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "heic": return "image/heic"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "m4v": return "video/x-m4v"
+        case "webm": return "video/webm"
+        case "pdf": return "application/pdf"
+        case "doc": return "application/msword"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "xls": return "application/vnd.ms-excel"
+        case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        case "ppt": return "application/vnd.ms-powerpoint"
+        case "pptx": return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        case "zip": return "application/zip"
+        case "txt", "md", "log": return "text/plain"
+        default: return "application/octet-stream"
         }
     }
 

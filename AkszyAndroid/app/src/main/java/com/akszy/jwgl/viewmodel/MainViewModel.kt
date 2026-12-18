@@ -3,7 +3,9 @@ package com.akszy.jwgl.viewmodel
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import java.io.File
 import androidx.lifecycle.viewModelScope
 import com.akszy.jwgl.core.SessionStorage
 import com.akszy.jwgl.data.*
@@ -174,6 +176,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             OAIMClient.sendTextMessage(conversation, text)
         }
     }
+
+    fun sendIMImage(conversation: OAChatConversation, uri: Uri) {
+        viewModelScope.launch {
+            OAIMClient.sendImageUri(getApplication(), conversation, uri)
+        }
+    }
+
+    fun sendIMFile(conversation: OAChatConversation, uri: Uri) {
+        viewModelScope.launch {
+            OAIMClient.sendFileUri(getApplication(), conversation, uri)
+        }
+    }
+
+    fun sendIMVoice(conversation: OAChatConversation, file: File, durationSec: Int) {
+        viewModelScope.launch {
+            OAIMClient.sendVoiceFile(conversation, file, durationSec)
+        }
+    }
+
+    fun sendIMShake(conversation: OAChatConversation) {
+        viewModelScope.launch {
+            OAIMClient.sendShakeMessage(conversation)
+        }
+    }
+
+    fun togglePlayIMVoice(msg: OAChatMessage, groupId: String? = null) {
+        OAIMClient.togglePlayVoice(getApplication(), msg, groupId)
+    }
+
+    fun stopIMVoice() {
+        OAIMClient.stopVoicePlayback()
+    }
+
+    suspend fun loadIMImageBytes(msg: OAChatMessage, fullResolution: Boolean, groupId: String? = null): ByteArray? =
+        OAIMClient.loadImageBytes(getApplication(), msg, fullResolution, groupId)
+
+    suspend fun downloadIMMedia(mediaId: String, groupId: String? = null, fileName: String? = null): File =
+        OAIMClient.downloadMediaFile(getApplication(), mediaId, groupId, fileName)
 
     private fun loadCustomShortcuts() {
         val raw = SessionStorage.loadCustomShortcutsJson()

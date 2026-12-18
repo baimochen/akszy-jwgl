@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.5.4</string>
+	<string>1.5.5</string>
 	<key>CFBundleVersion</key>
-	<string>13</string>
+	<string>14</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSAppTransportSecurity</key>
@@ -33,6 +33,8 @@
 	<string>将教师课表课程批量写入系统日历</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>使用面容 ID / 触控 ID 解锁本地保存的教务账号密码</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>在 OA 即时消息中录制并发送语音消息</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

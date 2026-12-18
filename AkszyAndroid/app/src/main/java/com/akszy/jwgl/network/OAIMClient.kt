@@ -1,7 +1,14 @@
 package com.akszy.jwgl.network
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
+import android.webkit.MimeTypeMap
 import com.akszy.jwgl.data.OAContactPerson
 import com.akszy.jwgl.service.NotificationHelper
 import kotlinx.coroutines.*
@@ -17,7 +24,9 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.EOFException
+import java.io.File
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -74,8 +83,55 @@ data class OAChatMessage(
     val read: Boolean = false,
     val peerHasRead: Boolean = false,
     val isSending: Boolean = false,
-    val sendError: String? = null
+    val sendError: String? = null,
+    val imgUri: String = "",
+    val thumbnailId: String = "",
+    val imageBase64: String = "",
+    val voiceBase64: String = "",
+    val voiceDuration: Int = 0,
+    val fileId: String = "",
+    val fileName: String = "",
+    val fileSize: Long = 0L,
+    val fileType: String = "",
+    val videoDuration: Int = 0,
+    val pushType: String = "",
+    val localFilePath: String = ""
 ) {
+    val isImageMessage: Boolean get() = objectName == "RC:ImgMsg"
+    val isVoiceMessage: Boolean get() = objectName == "RC:VcMsg"
+    val isAttachmentMessage: Boolean get() = objectName == "FW:attachmentMsg"
+    val isShakeMessage: Boolean get() =
+        (objectName == "FW:CustomMsg" && pushType == "weaver_shakeMsg") || objectName == "weaver_shakeMsg"
+    val isNoShakeHint: Boolean get() = objectName == "no-shake"
+
+    val resolvedFileName: String
+        get() = fileName.ifEmpty {
+            content.removePrefix("[文件] ").removePrefix("[视频] ").ifEmpty { "未知文件" }
+        }
+
+    val resolvedFileExt: String
+        get() {
+            val ft = fileType.trim().lowercase(Locale.ROOT)
+            if (ft.isNotEmpty() && ft != "application/octet-stream" && !ft.contains("/")) return ft
+            val ext = resolvedFileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            if (ext.isNotEmpty()) return ext
+            if (ft.contains("/")) return ft.substringAfterLast('/')
+            return ""
+        }
+
+    val isVideoAttachment: Boolean
+        get() = isAttachmentMessage && resolvedFileExt in VIDEO_EXTENSIONS
+
+    fun formattedFileSize(): String {
+        if (fileSize <= 0L) return ""
+        return when {
+            fileSize < 1024L -> "${fileSize} B"
+            fileSize < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", fileSize / 1024.0)
+            fileSize < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", fileSize / (1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.2f GB", fileSize / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
     fun formattedTime(): String {
         if (sendTimeMs <= 0L) return ""
         val d = Date(sendTimeMs)
@@ -85,6 +141,10 @@ data class OAChatMessage(
             calNow.get(Calendar.DAY_OF_YEAR) == calMsg.get(Calendar.DAY_OF_YEAR)
         val fmt = SimpleDateFormat(if (sameDay) "HH:mm" else "M/d HH:mm", Locale.CHINA)
         return fmt.format(d)
+    }
+
+    companion object {
+        private val VIDEO_EXTENSIONS = setOf("mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv")
     }
 }
 
@@ -99,7 +159,10 @@ data class OAChatUiState(
     val currentUserId: String = "",
     val currentUserName: String = "",
     val sendReadReceipts: Boolean = true,
-    val activePeerId: String? = null
+    val activePeerId: String? = null,
+    val playingVoiceMsgId: String? = null,
+    val shakeEventCount: Int = 0,
+    val lastShakePeerId: String? = null
 ) {
     val totalUnreadCount: Int get() = conversations.sumOf { it.unreadCount.coerceAtLeast(0) }
 }
@@ -160,6 +223,9 @@ object OAIMClient {
     @Volatile private var reconnectAttempt = 0
     @Volatile private var pendingHeartbeatId: String? = null
     @Volatile private var lastPongMs = 0L
+    private val lastShakeSentAt = ConcurrentHashMap<String, Long>()
+    private val mediaDataCache = ConcurrentHashMap<String, ByteArray>()
+    private var mediaPlayer: MediaPlayer? = null
 
     fun setSendReadReceipts(enabled: Boolean) {
         _state.update { it.copy(sendReadReceipts = enabled) }
@@ -484,6 +550,222 @@ object OAIMClient {
             sendTimeMs = nowMs,
             isSending = true
         )
+        sendPreparedMessage(conversation, pending) { session ->
+            val extra = buildExtra(session, msgId, conversation.id)
+            JSONObject()
+                .put("content", trimmed)
+                .put("objectName", "RC:TxtMsg")
+                .put("extra", extra.toString())
+        }
+    }
+
+    suspend fun sendImageUri(context: Context, conversation: OAChatConversation, uri: Uri) {
+        val bytes = withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            _state.update { it.copy(errorMessage = "无法读取所选图片") }
+            return
+        }
+        val name = queryFileName(context, uri).ifEmpty { "photo_${System.currentTimeMillis()}.jpg" }
+        val thumb = makeImageThumbnail(bytes, 220, 55)
+        val msgId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val nowMs = System.currentTimeMillis()
+        val localFile = saveMediaCacheFile(context, "${msgId}_$name", bytes)
+
+        val pending = OAChatMessage(
+            id = msgId,
+            fromUserId = _state.value.currentUserId,
+            targetId = conversation.id,
+            objectName = "RC:ImgMsg",
+            content = "[图片]",
+            sendTimeMs = nowMs,
+            isSending = true,
+            imageBase64 = thumb?.second ?: "",
+            localFilePath = localFile.absolutePath
+        )
+
+        sendPreparedMessage(conversation, pending) { session ->
+            val mime = if (name.lowercase(Locale.ROOT).endsWith(".png")) "image/png" else "image/jpeg"
+            val mediaId = uploadMedia(bytes, name, mime, "image", "image", conversation, session)
+            var thumbId = ""
+            if (thumb != null) {
+                thumbId = runCatching {
+                    uploadMedia(thumb.first, "thumb.jpg", "image/jpeg", "image", "image", conversation, session)
+                }.getOrDefault("")
+            }
+            val sizeStr = if (thumb != null) "${thumb.third.first},${thumb.third.second}" else ""
+            val extra = buildExtra(session, msgId, conversation.id)
+                .put("thumbnailId", thumbId)
+                .put("imgUrl", mediaId)
+                .put("imgUri", mediaId)
+                .put("size", sizeStr)
+            updateMessageFields(conversation.id, msgId) {
+                it.copy(imgUri = mediaId, thumbnailId = thumbId)
+            }
+            JSONObject()
+                .put("objectName", "RC:ImgMsg")
+                .put("imgUri", mediaId)
+                .put("content", thumb?.second ?: "")
+                .put("extra", extra.toString())
+        }
+    }
+
+    suspend fun sendFileUri(context: Context, conversation: OAChatConversation, uri: Uri) {
+        val bytes = withContext(Dispatchers.IO) {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }
+        if (bytes == null || bytes.isEmpty()) {
+            _state.update { it.copy(errorMessage = "无法读取所选文件") }
+            return
+        }
+        val name = queryFileName(context, uri).ifEmpty { "file_${System.currentTimeMillis()}.bin" }
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val isVideo = ext in setOf("mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv")
+        val msgId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val nowMs = System.currentTimeMillis()
+        val localFile = saveMediaCacheFile(context, "${msgId}_$name", bytes)
+
+        var videoDur = 0
+        var thumb: Triple<ByteArray, String, Pair<Int, Int>>? = null
+        if (isVideo) {
+            val meta = extractVideoThumbnail(localFile)
+            videoDur = meta.first
+            thumb = meta.second
+        }
+
+        val pending = OAChatMessage(
+            id = msgId,
+            fromUserId = _state.value.currentUserId,
+            targetId = conversation.id,
+            objectName = "FW:attachmentMsg",
+            content = if (isVideo) "[视频] $name" else "[文件] $name",
+            sendTimeMs = nowMs,
+            isSending = true,
+            imageBase64 = thumb?.second ?: "",
+            fileName = name,
+            fileSize = bytes.size.toLong(),
+            fileType = ext,
+            videoDuration = videoDur,
+            localFilePath = localFile.absolutePath
+        )
+
+        sendPreparedMessage(conversation, pending) { session ->
+            var thumbId = ""
+            if (thumb != null) {
+                thumbId = runCatching {
+                    uploadMedia(thumb.first, "thumb.jpg", "image/jpeg", "image", "image", conversation, session)
+                }.getOrDefault("")
+            }
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            val mediaId = uploadMedia(bytes, name, mime, "file", "file", conversation, session)
+            val extra = buildExtra(session, msgId, conversation.id)
+                .put("fileid", mediaId)
+                .put("fileSize", bytes.size)
+                .put("file_name", name)
+                .put("file_type", ext.ifEmpty { "application/octet-stream" })
+            if (isVideo && thumbId.isNotEmpty()) {
+                extra.put("thumbnail", "1")
+                    .put("thumbnailId", thumbId)
+                    .put("duration", videoDur.toString())
+                if (thumb != null) {
+                    extra.put("thumbnailSize", "${thumb.third.first},${thumb.third.second}")
+                }
+            }
+            updateMessageFields(conversation.id, msgId) {
+                it.copy(fileId = mediaId, thumbnailId = thumbId)
+            }
+            JSONObject()
+                .put("objectName", "FW:attachmentMsg")
+                .put("content", name)
+                .put("extra", extra.toString())
+        }
+    }
+
+    suspend fun sendVoiceFile(conversation: OAChatConversation, file: File, durationSec: Int) {
+        val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
+        if (bytes == null || bytes.isEmpty()) {
+            _state.update { it.copy(errorMessage = "读取录音文件失败") }
+            return
+        }
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val safeDur = maxOf(1, durationSec)
+        val msgId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val nowMs = System.currentTimeMillis()
+        val pending = OAChatMessage(
+            id = msgId,
+            fromUserId = _state.value.currentUserId,
+            targetId = conversation.id,
+            objectName = "RC:VcMsg",
+            content = "[语音] $safeDur\"",
+            sendTimeMs = nowMs,
+            isSending = true,
+            voiceBase64 = b64,
+            voiceDuration = safeDur,
+            localFilePath = file.absolutePath
+        )
+        sendPreparedMessage(conversation, pending) { session ->
+            val extra = buildExtra(session, msgId, conversation.id)
+            JSONObject()
+                .put("objectName", "RC:VcMsg")
+                .put("duration", safeDur)
+                .put("content", b64)
+                .put("extra", extra.toString())
+        }
+    }
+
+    suspend fun sendShakeMessage(conversation: OAChatConversation) {
+        val nowMs = System.currentTimeMillis()
+        val last = lastShakeSentAt[conversation.id] ?: 0L
+        if (nowMs - last < 60_000L) {
+            val hint = OAChatMessage(
+                id = UUID.randomUUID().toString().lowercase(Locale.ROOT),
+                fromUserId = _state.value.currentUserId,
+                targetId = conversation.id,
+                objectName = "no-shake",
+                content = "您发送窗口抖动过于频繁，请稍后再发。",
+                sendTimeMs = nowMs,
+                read = true
+            )
+            _state.update { cur ->
+                val nextMap = cur.messagesByPeer.toMutableMap()
+                val list = (nextMap[conversation.id] ?: emptyList()) + hint
+                nextMap[conversation.id] = list
+                cur.copy(messagesByPeer = nextMap)
+            }
+            return
+        }
+        lastShakeSentAt[conversation.id] = nowMs
+        _state.update {
+            it.copy(lastShakePeerId = conversation.id, shakeEventCount = it.shakeEventCount + 1)
+        }
+        val msgId = UUID.randomUUID().toString().lowercase(Locale.ROOT)
+        val pending = OAChatMessage(
+            id = msgId,
+            fromUserId = _state.value.currentUserId,
+            targetId = conversation.id,
+            objectName = "FW:CustomMsg",
+            content = "[抖一抖]",
+            sendTimeMs = nowMs,
+            isSending = true,
+            pushType = "weaver_shakeMsg"
+        )
+        sendPreparedMessage(conversation, pending) { session ->
+            val extra = buildExtra(session, msgId, conversation.id)
+                .put("pushType", "weaver_shakeMsg")
+            JSONObject()
+                .put("objectName", "FW:CustomMsg")
+                .put("content", "抖一抖")
+                .put("extra", extra.toString())
+        }
+    }
+
+    private suspend fun sendPreparedMessage(
+        conversation: OAChatConversation,
+        pending: OAChatMessage,
+        buildBody: suspend (OAEmpIMSession) -> JSONObject
+    ) {
+        val msgId = pending.id
         appendMessage(conversation.id, conversation.title, pending, incrementUnread = false)
 
         try {
@@ -491,18 +773,7 @@ object OAIMClient {
             conflictDisconnect = false
             connectIfNeeded()
             val session = empSession ?: throw IllegalStateException("未登录 OA IM")
-            val extra = JSONObject()
-                .put("senderid", session.userId)
-                .put("msg_id", msgId)
-                .put("countids", "")
-                .put("receiverids", conversation.id)
-                .put("bubblecolor", "")
-                .put("issetted", "")
-                .put("msg_at_userid", "")
-            val body = JSONObject()
-                .put("content", trimmed)
-                .put("objectName", "RC:TxtMsg")
-                .put("extra", extra.toString())
+            val body = buildBody(session)
 
             val toJID = if (conversation.isGroup) {
                 "${conversation.id}@group.${session.msgDomain}"
@@ -527,6 +798,174 @@ object OAIMClient {
             pendingOutgoing.remove(msgId)?.second?.cancel()
             markMessageSent(conversation.id, msgId, e.message ?: "发送失败")
             _state.update { it.copy(errorMessage = "发送失败：${e.message}") }
+        }
+    }
+
+    private fun buildExtra(session: OAEmpIMSession, msgId: String, receiverId: String): JSONObject =
+        JSONObject()
+            .put("senderid", session.userId)
+            .put("msg_id", msgId)
+            .put("countids", "")
+            .put("receiverids", receiverId)
+            .put("bubblecolor", "")
+            .put("issetted", "")
+            .put("msg_at_userid", "")
+
+    private fun updateMessageFields(peerId: String, msgId: String, transform: (OAChatMessage) -> OAChatMessage) {
+        _state.update { cur ->
+            val list = cur.messagesByPeer[peerId] ?: return@update cur
+            val nextMap = cur.messagesByPeer.toMutableMap()
+            nextMap[peerId] = list.map { if (it.id == msgId) transform(it) else it }
+            cur.copy(messagesByPeer = nextMap)
+        }
+    }
+
+    suspend fun loadImageBytes(context: Context, msg: OAChatMessage, fullResolution: Boolean, groupId: String? = null): ByteArray? =
+        withContext(Dispatchers.IO) {
+            if (msg.localFilePath.isNotEmpty()) {
+                val f = File(msg.localFilePath)
+                if (f.exists() && f.length() > 0) return@withContext runCatching { f.readBytes() }.getOrNull()
+            }
+            if (!fullResolution && msg.imageBase64.isNotEmpty()) {
+                decodeBase64Payload(msg.imageBase64)?.let { if (it.isNotEmpty()) return@withContext it }
+            }
+            val targetId = if (fullResolution) {
+                msg.imgUri.ifEmpty { msg.thumbnailId }
+            } else {
+                msg.thumbnailId.ifEmpty { msg.imgUri }
+            }
+            if (targetId.isEmpty()) return@withContext decodeBase64Payload(msg.imageBase64)
+            mediaDataCache[targetId]?.let { return@withContext it }
+            val file = runCatching { downloadMediaFile(context, targetId, groupId, "$targetId.jpg") }.getOrNull()
+            val bytes = file?.let { runCatching { it.readBytes() }.getOrNull() }
+            if (bytes != null && bytes.isNotEmpty()) {
+                mediaDataCache[targetId] = bytes
+                return@withContext bytes
+            }
+            decodeBase64Payload(msg.imageBase64)
+        }
+
+    suspend fun downloadMediaFile(context: Context, mediaId: String, groupId: String? = null, fileName: String? = null): File =
+        withContext(Dispatchers.IO) {
+            require(mediaId.isNotEmpty()) { "缺少媒体标识 media_id" }
+            connectIfNeeded()
+            val session = empSession ?: throw IllegalStateException("未登录 OA IM")
+            val safe = (fileName ?: "$mediaId.bin").replace(Regex("[/:\\\\]"), "_")
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val dest = File(dir, "${mediaId}_$safe")
+            if (dest.exists() && dest.length() > 0) return@withContext dest
+
+            val sb = StringBuilder("${session.empBaseUrl}/emp/api/media/get?media_id=${java.net.URLEncoder.encode(mediaId, "UTF-8")}&emaccesstk=${java.net.URLEncoder.encode(session.accessToken, "UTF-8")}")
+            if (!groupId.isNullOrEmpty()) sb.append("&groupid=${java.net.URLEncoder.encode(groupId, "UTF-8")}")
+            val conn = (URL(sb.toString()).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                setRequestProperty("emaccesstk", session.accessToken)
+            }
+            try {
+                val code = conn.responseCode
+                val data = (if (code in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
+                if (code != 200 || data.isEmpty()) {
+                    throw OANetException("下载媒体失败 (HTTP $code)")
+                }
+                dest.writeBytes(data)
+                dest
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+    fun togglePlayVoice(context: Context, msg: OAChatMessage, groupId: String? = null) {
+        if (_state.value.playingVoiceMsgId == msg.id) {
+            stopVoicePlayback()
+            return
+        }
+        stopVoicePlayback()
+        scope.launch {
+            try {
+                val file = when {
+                    msg.localFilePath.isNotEmpty() && File(msg.localFilePath).exists() -> File(msg.localFilePath)
+                    msg.voiceBase64.isNotEmpty() -> {
+                        val bytes = decodeBase64Payload(msg.voiceBase64) ?: throw IllegalStateException("语音编码无效")
+                        val ext = detectAudioExt(bytes)
+                        val dir = File(context.cacheDir, "oa_voice").apply { mkdirs() }
+                        File(dir, "${msg.id}.$ext").apply { if (!exists()) writeBytes(bytes) }
+                    }
+                    msg.fileId.isNotEmpty() -> downloadMediaFile(context, msg.fileId, groupId, "${msg.fileId}.amr")
+                    else -> throw IllegalStateException("语音内容为空")
+                }
+                val mp = MediaPlayer()
+                mp.setDataSource(file.absolutePath)
+                mp.prepare()
+                mp.setOnCompletionListener {
+                    runCatching { it.release() }
+                    if (mediaPlayer === it) mediaPlayer = null
+                    _state.update { s -> if (s.playingVoiceMsgId == msg.id) s.copy(playingVoiceMsgId = null) else s }
+                }
+                mp.start()
+                mediaPlayer = mp
+                _state.update { it.copy(playingVoiceMsgId = msg.id) }
+            } catch (e: Exception) {
+                _state.update { it.copy(playingVoiceMsgId = null, errorMessage = "语音播放失败：${e.message}") }
+            }
+        }
+    }
+
+    fun stopVoicePlayback() {
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
+        mediaPlayer = null
+        _state.update { it.copy(playingVoiceMsgId = null) }
+    }
+
+    private fun uploadMedia(
+        data: ByteArray,
+        filename: String,
+        mimeType: String,
+        mediaType: String,
+        from: String,
+        conversation: OAChatConversation,
+        session: OAEmpIMSession
+    ): String {
+        val boundary = "----AkszyMedia${UUID.randomUUID().toString().replace("-", "")}"
+        val conn = (URL("${session.empBaseUrl}/emp/api/media/upload").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 120_000
+            setRequestProperty("emaccesstk", session.accessToken)
+            setRequestProperty("access_token", session.accessToken)
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        }
+        val fields = listOf(
+            "type" to mediaType,
+            "from" to from,
+            "targetid" to conversation.id,
+            "touserids" to if (conversation.isGroup) "" else conversation.id,
+            "togroupids" to if (conversation.isGroup) conversation.id else ""
+        )
+        try {
+            conn.outputStream.use { out ->
+                for ((k, v) in fields) {
+                    out.write("--$boundary\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n".toByteArray(Charsets.UTF_8))
+                }
+                out.write("--$boundary\r\nContent-Disposition: form-data; name=\"media\"; filename=\"$filename\"\r\nContent-Type: $mimeType\r\n\r\n".toByteArray(Charsets.UTF_8))
+                out.write(data)
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            val code = conn.responseCode
+            val raw = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+            val mediaId = json?.optString("media_id").orEmpty()
+            if (code != 200 || json?.optInt("errcode", -1) != 0 || mediaId.isEmpty()) {
+                val msg = json?.optString("errmsg").orEmpty().ifEmpty { "HTTP $code" }
+                throw OANetException("上传失败：$msg")
+            }
+            return mediaId
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -941,19 +1380,19 @@ object OAIMClient {
             timeoutJob.cancel()
             markMessageSent(p, msgId, null)
         }
-        val content = formatPreview(body.optString("content"), objName)
         val nowMs = System.currentTimeMillis()
         val isViewing = (_state.value.activePeerId == peerId)
         val allowReceipts = _state.value.sendReadReceipts
-        val msg = OAChatMessage(
+        val msg = buildChatMessage(
             id = msgId,
             fromUserId = realSender,
             targetId = peerId,
-            objectName = objName,
-            content = content,
+            body = body,
             sendTimeMs = nowMs,
-            read = realSender == session.userId || (isViewing && allowReceipts)
+            read = realSender == session.userId || (isViewing && allowReceipts),
+            peerHasRead = false
         )
+        val content = msg.content
 
         val existingTitle = _state.value.conversations.firstOrNull { it.id == peerId }?.title
         appendMessage(
@@ -964,6 +1403,10 @@ object OAIMClient {
             cascadeRead = !isGroup && realSender != session.userId,
             myUserId = session.userId
         )
+
+        if (msg.isShakeMessage && !isConfirmCopy && realSender != session.userId) {
+            _state.update { it.copy(lastShakePeerId = peerId, shakeEventCount = it.shakeEventCount + 1) }
+        }
 
         if (existingTitle == null && !isGroup) {
             val profs = fetchSimpleProfiles(listOf(peerId), session)
@@ -1096,17 +1539,14 @@ object OAIMClient {
         val timeMs = item.optString("sendTime").toLongOrNull() ?: 0L
         val read = item.optInt("read", 0) == 1
         val opBody = runCatching { JSONObject(item.optString("opBody")) }.getOrNull() ?: return null
-        val objName = opBody.optString("objectName")
         val extra = runCatching { JSONObject(opBody.optString("extra")) }.getOrNull() ?: JSONObject()
         val msgId = opBody.optString("msgid").ifEmpty { extra.optString("msg_id") }.ifEmpty { UUID.randomUUID().toString() }
-        val content = formatPreview(opBody.optString("content"), objName)
         val myId = _state.value.currentUserId
-        return OAChatMessage(
+        return buildChatMessage(
             id = msgId,
             fromUserId = fromId,
             targetId = peerId,
-            objectName = objName,
-            content = content,
+            body = opBody,
             sendTimeMs = timeMs,
             read = read,
             peerHasRead = (fromId == myId) && read
@@ -1331,13 +1771,139 @@ object OAIMClient {
         return mac.doFinal(data).joinToString("") { "%02x".format(it) }
     }
 
-    private fun formatPreview(content: String, objName: String): String = when (objName) {
+    private fun buildChatMessage(
+        id: String,
+        fromUserId: String,
+        targetId: String,
+        body: JSONObject,
+        sendTimeMs: Long,
+        read: Boolean,
+        peerHasRead: Boolean
+    ): OAChatMessage {
+        val objName = body.optString("objectName")
+        val extra = when (val raw = body.opt("extra")) {
+            is JSONObject -> raw
+            is String -> runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+            else -> JSONObject()
+        }
+        val rawContent = body.optString("content")
+        val pushType = extra.optString("pushType")
+        val imgUri = body.optString("imgUri").ifEmpty { extra.optString("imgUrl").ifEmpty { extra.optString("imgUri") } }
+        val thumbId = extra.optString("thumbnailId")
+        val fileId = extra.optString("fileid").ifEmpty { extra.optString("fileId") }
+        val fName = extra.optString("file_name").ifEmpty { extra.optString("fileName").ifEmpty { rawContent } }
+        val fSize = extra.optLong("fileSize", 0L)
+        val fType = extra.optString("file_type").ifEmpty { extra.optString("fileType") }
+        val dur = body.optInt("duration", extra.optString("duration").toIntOrNull() ?: 0)
+        val display = formatPreview(rawContent, objName, extra, dur)
+        return OAChatMessage(
+            id = id,
+            fromUserId = fromUserId,
+            targetId = targetId,
+            objectName = objName,
+            content = display,
+            sendTimeMs = sendTimeMs,
+            read = read,
+            peerHasRead = peerHasRead,
+            imgUri = imgUri,
+            thumbnailId = thumbId,
+            imageBase64 = if (objName == "RC:ImgMsg" && rawContent != "{}") rawContent else "",
+            voiceBase64 = if (objName == "RC:VcMsg") rawContent else "",
+            voiceDuration = if (objName == "RC:VcMsg") dur else 0,
+            fileId = fileId,
+            fileName = if (objName == "FW:attachmentMsg") fName else "",
+            fileSize = fSize,
+            fileType = fType,
+            videoDuration = if (objName == "FW:attachmentMsg") dur else 0,
+            pushType = pushType
+        )
+    }
+
+    private fun formatPreview(content: String, objName: String, extra: JSONObject = JSONObject(), duration: Int = 0): String = when (objName) {
         "RC:ImgMsg" -> "[图片]"
-        "RC:VcMsg" -> "[语音]"
-        "FW:attachmentMsg" -> if (content.isEmpty()) "[文件]" else "[文件] $content"
+        "RC:VcMsg" -> if (duration > 0) "[语音] $duration\"" else "[语音]"
+        "FW:attachmentMsg" -> {
+            val name = extra.optString("file_name").ifEmpty { extra.optString("fileName").ifEmpty { content } }
+            val ext = extra.optString("file_type").ifEmpty { name.substringAfterLast('.', "") }.lowercase(Locale.ROOT)
+            val tag = if (ext in setOf("mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv")) "[视频]" else "[文件]"
+            if (name.isEmpty()) tag else "$tag $name"
+        }
+        "FW:CustomMsg" -> if (extra.optString("pushType") == "weaver_shakeMsg") "[抖一抖]" else content.ifEmpty { "[自定义消息]" }
+        "weaver_shakeMsg" -> "[抖一抖]"
         "RC:LBSMsg" -> "[位置]"
+        "FW:LinkMsg" -> content.ifEmpty { "[链接]" }
         ":withdraw:" -> "撤回了一条消息"
         else -> content.ifEmpty { "[消息]" }
+    }
+
+    private fun queryFileName(context: Context, uri: Uri): String {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) return c.getString(idx).orEmpty()
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.ifEmpty { "" }.orEmpty()
+    }
+
+    private fun saveMediaCacheFile(context: Context, name: String, data: ByteArray): File {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safe = name.replace(Regex("[/:\\\\]"), "_")
+        return File(dir, safe).apply { writeBytes(data) }
+    }
+
+    private fun decodeBase64Payload(raw: String): ByteArray? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "{}") return null
+        val pure = if (trimmed.contains(";base64,")) trimmed.substringAfter(";base64,") else trimmed
+        return runCatching { Base64.decode(pure, Base64.DEFAULT) }.getOrNull()
+    }
+
+    private fun detectAudioExt(bytes: ByteArray): String {
+        if (bytes.size >= 5 && String(bytes.copyOfRange(0, 5), Charsets.US_ASCII) == "#!AMR") return "amr"
+        if (bytes.size >= 8 && String(bytes.copyOfRange(4, 8), Charsets.US_ASCII) == "ftyp") return "m4a"
+        if (bytes.size >= 4 && String(bytes.copyOfRange(0, 4), Charsets.US_ASCII) == "RIFF") return "wav"
+        return "amr"
+    }
+
+    private fun makeImageThumbnail(bytes: ByteArray, maxDim: Int, quality: Int): Triple<ByteArray, String, Pair<Int, Int>>? {
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val scale = minOf(1.0f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
+        val tw = maxOf(1, (bmp.width * scale).toInt())
+        val th = maxOf(1, (bmp.height * scale).toInt())
+        val scaled = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+        val out = baos.toByteArray()
+        return Triple(out, Base64.encodeToString(out, Base64.NO_WRAP), tw to th)
+    }
+
+    private fun extractVideoThumbnail(file: File): Pair<Int, Triple<ByteArray, String, Pair<Int, Int>>?> {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val durSec = maxOf(0, (durMs / 1000L).toInt())
+            val frame = mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            if (frame == null) {
+                durSec to null
+            } else {
+                val scale = minOf(1.0f, 240f / maxOf(frame.width, frame.height).toFloat())
+                val tw = maxOf(1, (frame.width * scale).toInt())
+                val th = maxOf(1, (frame.height * scale).toInt())
+                val scaled = if (tw != frame.width || th != frame.height) Bitmap.createScaledBitmap(frame, tw, th, true) else frame
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos)
+                val out = baos.toByteArray()
+                durSec to Triple(out, Base64.encodeToString(out, Base64.NO_WRAP), tw to th)
+            }
+        } catch (_: Throwable) {
+            0 to null
+        } finally {
+            runCatching { mmr.release() }
+        }
     }
 
     private fun escapeText(s: String): String =

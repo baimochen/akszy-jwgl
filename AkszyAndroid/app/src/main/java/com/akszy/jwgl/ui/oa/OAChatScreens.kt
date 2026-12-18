@@ -1,5 +1,25 @@
 package com.akszy.jwgl.ui.oa
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.webkit.MimeTypeMap
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,18 +40,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.akszy.jwgl.core.FuzzySearch
 import com.akszy.jwgl.data.OAContactPerson
 import com.akszy.jwgl.network.OAChatConversation
+import com.akszy.jwgl.network.OAChatMessage
 import com.akszy.jwgl.network.OAChatUiState
 import com.akszy.jwgl.viewmodel.MainViewModel
 import com.akszy.jwgl.viewmodel.OAUiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -284,20 +319,114 @@ fun OAChatThreadScreen(
     vm: MainViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
     val messages = chat.messagesByPeer[conversation.id] ?: emptyList()
     val listState = rememberLazyListState()
+    val shakeOffsetX = remember { Animatable(0f) }
+
+    var previewImageMsg by remember { mutableStateOf<OAChatMessage?>(null) }
+    var previewVideoFile by remember { mutableStateOf<File?>(null) }
+    var downloadingMsgId by remember { mutableStateOf<String?>(null) }
+    var localActionError by remember { mutableStateOf<String?>(null) }
+
+    // 语音录制状态（AMR-NB 8kHz 单声道）
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordElapsedSec by remember { mutableStateOf(0) }
+    var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var recordingFile by remember { mutableStateOf<File?>(null) }
+    var recordStartMs by remember { mutableStateOf(0L) }
+
+    fun beginVoiceRecording() {
+        runCatching { mediaRecorder?.release() }
+        val dir = File(context.cacheDir, "oa_voice_out").apply { mkdirs() }
+        val outFile = File(dir, "rec_${System.currentTimeMillis()}.amr")
+        try {
+            val rec = if (Build.VERSION.SDK_INT >= 31) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(MediaRecorder.OutputFormat.AMR_NB)
+            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB)
+            rec.setAudioSamplingRate(8000)
+            rec.setAudioChannels(1)
+            rec.setOutputFile(outFile.absolutePath)
+            rec.prepare()
+            rec.start()
+            mediaRecorder = rec
+            recordingFile = outFile
+            recordStartMs = System.currentTimeMillis()
+            recordElapsedSec = 0
+            isRecordingVoice = true
+        } catch (e: Exception) {
+            localActionError = "无法启动录音：${e.message}"
+        }
+    }
+
+    fun finishVoiceRecording(cancel: Boolean) {
+        val rec = mediaRecorder
+        val file = recordingFile
+        val elapsed = maxOf(1, ((System.currentTimeMillis() - recordStartMs) / 1000L).toInt())
+        mediaRecorder = null
+        recordingFile = null
+        isRecordingVoice = false
+        recordElapsedSec = 0
+        runCatching { rec?.stop() }
+        runCatching { rec?.release() }
+        if (cancel || file == null || !file.exists()) {
+            file?.delete()
+            return
+        }
+        vm.sendIMVoice(conversation, file, elapsed)
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        while (isRecordingVoice) {
+            recordElapsedSec = maxOf(0, ((System.currentTimeMillis() - recordStartMs) / 1000L).toInt())
+            delay(250)
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.sendIMImage(conversation, uri)
+    }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.sendIMFile(conversation, uri)
+    }
+    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.sendIMFile(conversation, uri)
+    }
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) beginVoiceRecording()
+        else localActionError = "未授予麦克风权限，无法发送语音消息"
+    }
 
     LaunchedEffect(conversation.id) {
         vm.enterIMConversation(conversation)
         vm.loadIMHistory(conversation)
     }
     DisposableEffect(conversation.id) {
-        onDispose { vm.leaveIMConversation(conversation.id) }
+        onDispose {
+            if (isRecordingVoice) finishVoiceRecording(cancel = true)
+            vm.stopIMVoice()
+            vm.leaveIMConversation(conversation.id)
+        }
     }
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+    LaunchedEffect(chat.shakeEventCount) {
+        if (chat.shakeEventCount > 0 && (chat.lastShakePeerId == conversation.id || chat.lastShakePeerId == null)) {
+            triggerAndroidVibration(context)
+            for (dx in listOf(22f, -22f, 16f, -16f, 10f, -10f, 0f)) {
+                shakeOffsetX.animateTo(dx, animationSpec = tween(42))
+            }
         }
     }
 
@@ -309,6 +438,7 @@ fun OAChatThreadScreen(
     }
 
     Scaffold(
+        modifier = Modifier.offset { IntOffset(shakeOffsetX.value.roundToInt(), 0) },
         topBar = {
             TopAppBar(
                 title = {
@@ -345,26 +475,90 @@ fun OAChatThreadScreen(
         },
         bottomBar = {
             Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().imePadding()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).navigationBarsPadding(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = { Text("输入消息…", maxLines = 1, softWrap = false) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { sendNow() }),
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledIconButton(
-                        onClick = { sendNow() },
-                        enabled = draft.isNotBlank()
+                Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                    localActionError?.let { err ->
+                        Text(
+                            err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送")
+                        ChatComposerAction(Icons.Rounded.Image, "图片") {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        ChatComposerAction(Icons.Rounded.Videocam, "视频") {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        }
+                        ChatComposerAction(Icons.Rounded.AttachFile, "文件") {
+                            docPicker.launch(arrayOf("*/*"))
+                        }
+                        ChatComposerAction(
+                            if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            if (isRecordingVoice) "完成" else "语音",
+                            tint = if (isRecordingVoice) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        ) {
+                            if (isRecordingVoice) {
+                                finishVoiceRecording(cancel = false)
+                            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                beginVoiceRecording()
+                            } else {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        ChatComposerAction(Icons.Rounded.Vibration, "抖一抖") {
+                            vm.sendIMShake(conversation)
+                        }
+                    }
+
+                    if (isRecordingVoice) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+                            Text(
+                                "正在录音 ${recordElapsedSec}\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(onClick = { finishVoiceRecording(cancel = true) }) {
+                                Text("取消")
+                            }
+                            Button(onClick = { finishVoiceRecording(cancel = false) }) {
+                                Text("发送语音")
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                placeholder = { Text("输入消息…", maxLines = 1, softWrap = false) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { sendNow() }),
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledIconButton(
+                                onClick = { sendNow() },
+                                enabled = draft.isNotBlank()
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "发送")
+                            }
+                        }
                     }
                 }
             }
@@ -387,45 +581,514 @@ fun OAChatThreadScreen(
             ) {
                 items(messages, key = { it.id }) { msg ->
                     val isMine = msg.fromUserId == chat.currentUserId
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 280.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    if (isMine) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant
-                                )
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                    val groupId = if (conversation.isGroup) conversation.id else null
+                    if (msg.isShakeMessage || msg.isNoShakeHint) {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        if (msg.isNoShakeHint) Icons.Rounded.ErrorOutline else Icons.Rounded.Vibration,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        when {
+                                            msg.isNoShakeHint -> msg.content
+                                            isMine -> "您发送了一个窗口抖动"
+                                            else -> "${conversation.title} 给您发送了一个窗口抖动"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
                         ) {
+                            when {
+                                msg.isImageMessage -> {
+                                    AndroidChatImageBubble(msg = msg, groupId = groupId, vm = vm) {
+                                        previewImageMsg = msg
+                                    }
+                                }
+                                msg.isVideoAttachment -> {
+                                    AndroidChatVideoBubble(
+                                        msg = msg,
+                                        groupId = groupId,
+                                        vm = vm,
+                                        isDownloading = downloadingMsgId == msg.id
+                                    ) {
+                                        if (msg.localFilePath.isNotEmpty() && File(msg.localFilePath).exists()) {
+                                            previewVideoFile = File(msg.localFilePath)
+                                        } else if (msg.fileId.isNotEmpty()) {
+                                            downloadingMsgId = msg.id
+                                            scope.launch {
+                                                runCatching { vm.downloadIMMedia(msg.fileId, groupId, msg.resolvedFileName) }
+                                                    .onSuccess { previewVideoFile = it }
+                                                    .onFailure { localActionError = it.message }
+                                                if (downloadingMsgId == msg.id) downloadingMsgId = null
+                                            }
+                                        }
+                                    }
+                                }
+                                msg.isAttachmentMessage -> {
+                                    AndroidChatFileBubble(
+                                        msg = msg,
+                                        isMine = isMine,
+                                        isDownloading = downloadingMsgId == msg.id
+                                    ) {
+                                        if (msg.localFilePath.isNotEmpty() && File(msg.localFilePath).exists()) {
+                                            openOrShareLocalFile(context, File(msg.localFilePath), msg.resolvedFileName)
+                                        } else if (msg.fileId.isNotEmpty()) {
+                                            downloadingMsgId = msg.id
+                                            scope.launch {
+                                                runCatching { vm.downloadIMMedia(msg.fileId, groupId, msg.resolvedFileName) }
+                                                    .onSuccess { openOrShareLocalFile(context, it, msg.resolvedFileName) }
+                                                    .onFailure { localActionError = it.message }
+                                                if (downloadingMsgId == msg.id) downloadingMsgId = null
+                                            }
+                                        }
+                                    }
+                                }
+                                msg.isVoiceMessage -> {
+                                    val isPlaying = chat.playingVoiceMsgId == msg.id
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier
+                                            .widthIn(min = 120.dp, max = 230.dp)
+                                            .clickable { vm.togglePlayIMVoice(msg, groupId) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                if (isPlaying) Icons.Rounded.PauseCircle else Icons.Rounded.GraphicEq,
+                                                contentDescription = null,
+                                                tint = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Text(
+                                                "${maxOf(1, msg.voiceDuration)}\" · ${if (isPlaying) "播放中" else "点击播放"}",
+                                                color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .widthIn(max = 280.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(
+                                                if (isMine) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.surfaceVariant
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            msg.content,
+                                            color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            val status = when {
+                                msg.isSending -> "发送中… · ${msg.formattedTime()}"
+                                msg.sendError != null -> "${msg.sendError} · ${msg.formattedTime()}"
+                                isMine && !conversation.isGroup -> "${if (msg.peerHasRead) "已读" else "未读"} · ${msg.formattedTime()}"
+                                else -> msg.formattedTime()
+                            }
                             Text(
-                                msg.content,
-                                color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium
+                                status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    msg.sendError != null -> MaterialTheme.colorScheme.error
+                                    isMine && !conversation.isGroup && msg.peerHasRead -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
-                        Spacer(Modifier.height(2.dp))
-                        val status = when {
-                            msg.isSending -> "发送中… · ${msg.formattedTime()}"
-                            msg.sendError != null -> "${msg.sendError} · ${msg.formattedTime()}"
-                            isMine && !conversation.isGroup -> "${if (msg.peerHasRead) "已读" else "未读"} · ${msg.formattedTime()}"
-                            else -> msg.formattedTime()
-                        }
-                        Text(
-                            status,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                msg.sendError != null -> MaterialTheme.colorScheme.error
-                                isMine && !conversation.isGroup && msg.peerHasRead -> MaterialTheme.colorScheme.primary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
                     }
                 }
             }
+        }
+    }
+
+    previewImageMsg?.let { imgMsg ->
+        AndroidImagePreviewDialog(
+            msg = imgMsg,
+            groupId = if (conversation.isGroup) conversation.id else null,
+            vm = vm,
+            onDismiss = { previewImageMsg = null }
+        )
+    }
+
+    previewVideoFile?.let { vf ->
+        AndroidVideoPlayerDialog(
+            file = vf,
+            onDismiss = { previewVideoFile = null }
+        )
+    }
+}
+
+@Composable
+private fun ChatComposerAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit
+) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+private fun AndroidChatImageBubble(
+    msg: OAChatMessage,
+    groupId: String?,
+    vm: MainViewModel,
+    onClick: () -> Unit
+) {
+    var bmp by remember(msg.id, msg.thumbnailId, msg.imgUri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var loading by remember(msg.id) { mutableStateOf(true) }
+
+    LaunchedEffect(msg.id, msg.thumbnailId, msg.imgUri) {
+        loading = true
+        val bytes = vm.loadIMImageBytes(msg, fullResolution = false, groupId = groupId)
+        bmp = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+        loading = false
+    }
+
+    Box(
+        modifier = Modifier
+            .sizeIn(maxWidth = 210.dp, maxHeight = 210.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp!!.asImageBitmap(),
+                contentDescription = "图片消息",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.sizeIn(minWidth = 100.dp, minHeight = 80.dp, maxWidth = 210.dp, maxHeight = 210.dp)
+            )
+        } else if (loading) {
+            Box(Modifier.size(140.dp, 110.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            }
+        } else {
+            Box(Modifier.size(140.dp, 100.dp), contentAlignment = Alignment.Center) {
+                Text("点击查看图片", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidChatVideoBubble(
+    msg: OAChatMessage,
+    groupId: String?,
+    vm: MainViewModel,
+    isDownloading: Boolean,
+    onClick: () -> Unit
+) {
+    var thumbBmp by remember(msg.id, msg.thumbnailId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    LaunchedEffect(msg.id, msg.thumbnailId) {
+        if (msg.thumbnailId.isNotEmpty() || msg.imageBase64.isNotEmpty()) {
+            val bytes = vm.loadIMImageBytes(msg, fullResolution = false, groupId = groupId)
+            thumbBmp = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(210.dp, 136.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = 0.78f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (thumbBmp != null) {
+            Image(
+                bitmap = thumbBmp!!.asImageBitmap(),
+                contentDescription = msg.resolvedFileName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(8.dp)) {
+            if (isDownloading) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+            } else {
+                Icon(Icons.Rounded.PlayCircle, contentDescription = "播放视频", tint = Color.White, modifier = Modifier.size(40.dp))
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                msg.resolvedFileName,
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (msg.videoDuration > 0) {
+                Surface(shape = RoundedCornerShape(999.dp), color = Color.Black.copy(alpha = 0.55f)) {
+                    Text(
+                        String.format(Locale.US, "%d:%02d", msg.videoDuration / 60, msg.videoDuration % 60),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            val fsize = msg.formattedFileSize()
+            if (fsize.isNotEmpty()) {
+                Surface(shape = RoundedCornerShape(999.dp), color = Color.Black.copy(alpha = 0.55f)) {
+                    Text(
+                        fsize,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidChatFileBubble(
+    msg: OAChatMessage,
+    isMine: Boolean,
+    isDownloading: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.widthIn(max = 250.dp).clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isMine) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isDownloading) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = if (isMine) Color.White else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.Description,
+                        contentDescription = null,
+                        tint = if (isMine) Color.White else MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    msg.resolvedFileName,
+                    color = if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = listOf(msg.formattedFileSize(), if (isDownloading) "下载中…" else "点击打开 / 分享")
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" · ")
+                Text(
+                    meta,
+                    color = (if (isMine) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.78f),
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AndroidImagePreviewDialog(
+    msg: OAChatMessage,
+    groupId: String?,
+    vm: MainViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var bmp by remember(msg.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var savedFile by remember(msg.id) { mutableStateOf<File?>(null) }
+    var loading by remember(msg.id) { mutableStateOf(true) }
+
+    LaunchedEffect(msg.id) {
+        loading = true
+        val bytes = vm.loadIMImageBytes(msg, fullResolution = true, groupId = groupId)
+        if (bytes != null) {
+            bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val f = File(dir, "${msg.id}.jpg").apply { writeBytes(bytes) }
+            savedFile = f
+        }
+        loading = false
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Scaffold(
+            containerColor = Color.Black,
+            topBar = {
+                TopAppBar(
+                    title = { Text("查看图片", color = Color.White) },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black),
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White) }
+                    },
+                    actions = {
+                        savedFile?.let { file ->
+                            IconButton(onClick = { openOrShareLocalFile(context, file, "${msg.id}.jpg") }) {
+                                Icon(Icons.Rounded.Share, contentDescription = "分享/保存", tint = Color.White)
+                            }
+                        }
+                    }
+                )
+            }
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp!!.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (loading) {
+                    CircularProgressIndicator(color = Color.White)
+                } else {
+                    Text("图片加载失败", color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AndroidVideoPlayerDialog(file: File, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Scaffold(
+            containerColor = Color.Black,
+            topBar = {
+                TopAppBar(
+                    title = { Text(file.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black),
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White) }
+                    },
+                    actions = {
+                        IconButton(onClick = { openOrShareLocalFile(context, file, file.name) }) {
+                            Icon(Icons.Rounded.Share, contentDescription = "打开/分享", tint = Color.White)
+                        }
+                    }
+                )
+            }
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                AndroidView(
+                    factory = { ctx ->
+                        VideoView(ctx).apply {
+                            val mc = MediaController(ctx)
+                            mc.setAnchorView(this)
+                            setMediaController(mc)
+                            setVideoURI(Uri.fromFile(file))
+                            setOnPreparedListener { mp ->
+                                mp.isLooping = false
+                                start()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+private fun openOrShareLocalFile(context: Context, file: File, displayName: String) {
+    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+    val target = if (file.parentFile?.absolutePath == dir.absolutePath) file else File(dir, displayName).also {
+        runCatching { file.copyTo(it, overwrite = true) }
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+    val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(viewIntent, displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+private fun triggerAndroidVibration(context: Context) {
+    runCatching {
+        if (Build.VERSION.SDK_INT >= 31) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 70, 50, 70, 50, 90), -1))
+        } else {
+            @Suppress("DEPRECATION")
+            val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            @Suppress("DEPRECATION")
+            v?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 70, 50, 70, 50, 90), -1))
         }
     }
 }

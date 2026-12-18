@@ -1,5 +1,13 @@
+import AVKit
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 // MARK: - 办公工作台（18 项原生 SF Symbols 图标网格）
 
@@ -684,6 +692,14 @@ struct OAChatThreadPane: View {
 
     @State private var draft = ""
     @State private var peerAvatar: PlatformImage?
+    @StateObject private var voiceRecorder = OAVoiceRecorder()
+    @State private var previewImageMsg: OAChatMessage? = nil
+    @State private var previewVideoURL: URL? = nil
+    @State private var downloadingMsgId: String? = nil
+    @State private var shakeOffsetX: CGFloat = 0
+    @State private var showFileImporter = false
+    @State private var selectedPhotoItem: PhotosPickerItem? = nil
+    @State private var selectedVideoItem: PhotosPickerItem? = nil
 
     private var messages: [OAChatMessage] {
         chat.messagesByPeer[conversation.id] ?? []
@@ -765,37 +781,51 @@ struct OAChatThreadPane: View {
                         }
                         ForEach(messages) { msg in
                             let isMine = msg.fromUserId == chat.currentUserId
-                            HStack(alignment: .bottom, spacing: 8) {
-                                if isMine { Spacer(minLength: 48) }
-
-                                VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
-                                    Text(msg.content)
-                                        .font(AppFont.f(13))
-                                        .foregroundStyle(isMine ? .white : .primary)
-                                        .textSelection(.enabled)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(
-                                            isMine ? Color.accentColor : Color.primary.opacity(0.08),
-                                            in: RoundedRectangle(cornerRadius: 12)
-                                        )
-
-                                    HStack(spacing: 6) {
-                                        if msg.isSending {
-                                            Text("发送中…")
-                                        } else if let err = msg.sendError {
-                                            Text(err).foregroundStyle(.red)
-                                        } else if isMine && !conversation.isGroup {
-                                            Text(msg.peerHasRead ? "已读" : "未读")
-                                                .foregroundStyle(msg.peerHasRead ? Color.teal : Color.secondary)
+                            Group {
+                                if msg.isShakeMessage || msg.isNoShakeHint {
+                                    HStack {
+                                        Spacer()
+                                        HStack(spacing: 5) {
+                                            Image(systemName: msg.isNoShakeHint ? "exclamationmark.circle" : "iphone.radiowaves.left.and.right")
+                                                .font(.system(size: 11))
+                                            Text(
+                                                msg.isNoShakeHint
+                                                    ? msg.content
+                                                    : (isMine ? "您发送了一个窗口抖动" : "\(conversation.title) 给您发送了一个窗口抖动")
+                                            )
                                         }
-                                        Text(msg.formattedTime)
+                                        .font(AppFont.f(11.5))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(Color.primary.opacity(0.06), in: Capsule())
+                                        Spacer()
                                     }
-                                    .font(AppFont.f(10))
-                                    .foregroundStyle(.secondary)
-                                }
+                                } else {
+                                    HStack(alignment: .bottom, spacing: 8) {
+                                        if isMine { Spacer(minLength: 48) }
 
-                                if !isMine { Spacer(minLength: 48) }
+                                        VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
+                                            messageBubbleContent(msg: msg, isMine: isMine)
+
+                                            HStack(spacing: 6) {
+                                                if msg.isSending {
+                                                    Text("发送中…")
+                                                } else if let err = msg.sendError {
+                                                    Text(err).foregroundStyle(.red)
+                                                } else if isMine && !conversation.isGroup {
+                                                    Text(msg.peerHasRead ? "已读" : "未读")
+                                                        .foregroundStyle(msg.peerHasRead ? Color.teal : Color.secondary)
+                                                }
+                                                Text(msg.formattedTime)
+                                            }
+                                            .font(AppFont.f(10))
+                                            .foregroundStyle(.secondary)
+                                        }
+
+                                        if !isMine { Spacer(minLength: 48) }
+                                    }
+                                }
                             }
                             .id(msg.id)
                         }
@@ -818,22 +848,58 @@ struct OAChatThreadPane: View {
 
             Divider()
 
-            // 底部发送栏
-            HStack(spacing: 10) {
-                TextField("给 \(conversation.title) 发送 OA 消息…", text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .font(AppFont.f(13))
-                    .onSubmit { submit() }
+            // 底部工具栏 + 输入栏
+            VStack(spacing: 8) {
+                composerToolbar
 
-                Button("发送") {
-                    submit()
+                if voiceRecorder.isRecording {
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(.red)
+                            .frame(width: 8, height: 8)
+                        Text("正在录音 \(voiceRecorder.elapsedSeconds)\"")
+                            .font(AppFont.f(13, .semibold))
+                        Spacer()
+                        Button("取消") {
+                            _ = voiceRecorder.stopRecording(cancel: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("发送语音") {
+                            if let res = voiceRecorder.stopRecording(cancel: false) {
+                                Task { await chat.sendVoiceMessage(to: conversation, audioURL: res.url, durationSec: res.duration) }
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    HStack(spacing: 10) {
+                        TextField("给 \(conversation.title) 发送 OA 消息…", text: $draft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(AppFont.f(13))
+                            .onSubmit { submit() }
+
+                        Button("发送") {
+                            submit()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let recErr = voiceRecorder.lastError, !recErr.isEmpty {
+                    Text(recErr)
+                        .font(AppFont.f(11))
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background(.bar)
         }
+        .offset(x: shakeOffsetX)
         .task(id: conversation.id) {
             chat.enterConversation(conversation)
             if !conversation.avatarPath.isEmpty {
@@ -842,15 +908,601 @@ struct OAChatThreadPane: View {
             await chat.loadHistory(for: conversation)
         }
         .onDisappear {
+            if voiceRecorder.isRecording {
+                _ = voiceRecorder.stopRecording(cancel: true)
+            }
+            chat.stopVoicePlayback()
             chat.leaveConversation(conversation.id)
         }
+        .onChange(of: chat.shakeEventCount) { _, _ in
+            if chat.lastShakePeerId == conversation.id || chat.lastShakePeerId == nil {
+                triggerShakeFeedback()
+            }
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                Task { await chat.sendFileMessage(to: conversation, fileURL: url) }
+            }
+        }
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
+            selectedPhotoItem = nil
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self), !data.isEmpty {
+                    await chat.sendImageMessage(to: conversation, imageData: data, fileName: "photo_\(Int(Date().timeIntervalSince1970)).jpg")
+                }
+            }
+        }
+        .onChange(of: selectedVideoItem) { _, item in
+            guard let item else { return }
+            selectedVideoItem = nil
+            Task {
+                if let movie = try? await item.loadTransferable(type: OAPickedMovieFile.self) {
+                    await chat.sendFileMessage(to: conversation, fileURL: movie.url)
+                }
+            }
+        }
+        .sheet(item: $previewImageMsg) { imgMsg in
+            OAChatImagePreviewSheet(
+                chat: chat,
+                message: imgMsg,
+                groupId: conversation.isGroup ? conversation.id : nil
+            )
+        }
+        .sheet(isPresented: Binding(
+            get: { previewVideoURL != nil },
+            set: { if !$0 { previewVideoURL = nil } }
+        )) {
+            if let url = previewVideoURL {
+                OAChatVideoPlayerSheet(url: url)
+            }
+        }
     }
+
+    @ViewBuilder
+    private var composerToolbar: some View {
+        HStack(spacing: 12) {
+            #if os(macOS)
+            Button { pickMacFiles(types: [.image]) { url in
+                if let data = try? Data(contentsOf: url), !data.isEmpty {
+                    Task { await chat.sendImageMessage(to: conversation, imageData: data, fileName: url.lastPathComponent) }
+                }
+            } } label: {
+                Label("图片", systemImage: "photo")
+            }
+            .buttonStyle(.borderless)
+            .font(AppFont.f(12))
+
+            Button { pickMacFiles(types: [.movie, .mpeg4Movie, .quickTimeMovie]) { url in
+                Task { await chat.sendFileMessage(to: conversation, fileURL: url) }
+            } } label: {
+                Label("视频", systemImage: "video")
+            }
+            .buttonStyle(.borderless)
+            .font(AppFont.f(12))
+
+            Button { pickMacFiles(types: []) { url in
+                Task { await chat.sendFileMessage(to: conversation, fileURL: url) }
+            } } label: {
+                Label("文件", systemImage: "paperclip")
+            }
+            .buttonStyle(.borderless)
+            .font(AppFont.f(12))
+            #else
+            PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                Label("图片", systemImage: "photo")
+                    .font(AppFont.f(12))
+            }
+            .buttonStyle(.plain)
+
+            PhotosPicker(selection: $selectedVideoItem, matching: .videos) {
+                Label("视频", systemImage: "video")
+                    .font(AppFont.f(12))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                showFileImporter = true
+            } label: {
+                Label("文件", systemImage: "paperclip")
+                    .font(AppFont.f(12))
+            }
+            .buttonStyle(.plain)
+            #endif
+
+            Button {
+                Task {
+                    if voiceRecorder.isRecording {
+                        if let res = voiceRecorder.stopRecording(cancel: false) {
+                            await chat.sendVoiceMessage(to: conversation, audioURL: res.url, durationSec: res.duration)
+                        }
+                    } else {
+                        _ = await voiceRecorder.startRecording()
+                    }
+                }
+            } label: {
+                Label(voiceRecorder.isRecording ? "完成" : "语音", systemImage: voiceRecorder.isRecording ? "stop.circle.fill" : "mic")
+                    .font(AppFont.f(12))
+                    .foregroundStyle(voiceRecorder.isRecording ? Color.red : Color.accentColor)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Task { await chat.sendShakeMessage(to: conversation) }
+            } label: {
+                Label("抖一抖", systemImage: "iphone.radiowaves.left.and.right")
+                    .font(AppFont.f(12))
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func messageBubbleContent(msg: OAChatMessage, isMine: Bool) -> some View {
+        let groupId = conversation.isGroup ? conversation.id : nil
+        if msg.isImageMessage {
+            OAChatImageBubble(chat: chat, message: msg, groupId: groupId, isMine: isMine) {
+                previewImageMsg = msg
+            }
+        } else if msg.isVideoAttachment {
+            OAChatVideoBubble(
+                chat: chat,
+                message: msg,
+                groupId: groupId,
+                isMine: isMine,
+                isDownloading: downloadingMsgId == msg.id
+            ) {
+                openVideoMessage(msg)
+            }
+        } else if msg.isAttachmentMessage {
+            OAChatFileBubble(
+                message: msg,
+                isMine: isMine,
+                isDownloading: downloadingMsgId == msg.id
+            ) {
+                openFileMessage(msg)
+            }
+        } else if msg.isVoiceMessage {
+            let isPlaying = chat.playingVoiceMsgId == msg.id
+            Button {
+                chat.togglePlayVoice(message: msg, groupId: groupId)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isPlaying ? "pause.circle.fill" : "waveform")
+                        .font(.system(size: 16, weight: .semibold))
+                        .symbolEffect(.pulse, isActive: isPlaying)
+                    Text("\(max(1, msg.voiceDuration))\"")
+                        .font(AppFont.f(13, .medium))
+                    if !isPlaying {
+                        Text("点击播放")
+                            .font(AppFont.f(11))
+                            .opacity(0.75)
+                    } else {
+                        Text("播放中…")
+                            .font(AppFont.f(11))
+                    }
+                }
+                .foregroundStyle(isMine ? .white : .primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(minWidth: CGFloat(min(220, 110 + max(0, msg.voiceDuration) * 4)), alignment: isMine ? .trailing : .leading)
+                .background(
+                    isMine ? Color.accentColor : Color.primary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12)
+                )
+            }
+            .buttonStyle(.plain)
+        } else {
+            Text(msg.content)
+                .font(AppFont.f(13))
+                .foregroundStyle(isMine ? .white : .primary)
+                .textSelection(.enabled)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    isMine ? Color.accentColor : Color.primary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: 12)
+                )
+        }
+    }
+
+    private func openVideoMessage(_ msg: OAChatMessage) {
+        if !msg.localFilePath.isEmpty, FileManager.default.fileExists(atPath: msg.localFilePath) {
+            previewVideoURL = URL(fileURLWithPath: msg.localFilePath)
+            return
+        }
+        guard !msg.fileId.isEmpty else { return }
+        downloadingMsgId = msg.id
+        Task {
+            defer { if downloadingMsgId == msg.id { downloadingMsgId = nil } }
+            do {
+                let url = try await chat.downloadMediaFile(
+                    mediaId: msg.fileId,
+                    groupId: conversation.isGroup ? conversation.id : nil,
+                    fileName: msg.resolvedFileName
+                )
+                previewVideoURL = url
+            } catch {
+                chat.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func openFileMessage(_ msg: OAChatMessage) {
+        if !msg.localFilePath.isEmpty, FileManager.default.fileExists(atPath: msg.localFilePath) {
+            PlatformActions.revealOrShareFile(URL(fileURLWithPath: msg.localFilePath))
+            return
+        }
+        guard !msg.fileId.isEmpty else { return }
+        downloadingMsgId = msg.id
+        Task {
+            defer { if downloadingMsgId == msg.id { downloadingMsgId = nil } }
+            do {
+                let url = try await chat.downloadMediaFile(
+                    mediaId: msg.fileId,
+                    groupId: conversation.isGroup ? conversation.id : nil,
+                    fileName: msg.resolvedFileName
+                )
+                PlatformActions.revealOrShareFile(url)
+            } catch {
+                chat.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func triggerShakeFeedback() {
+        #if os(macOS)
+        NSSound.beep()
+        if let win = NSApp.keyWindow ?? NSApp.mainWindow {
+            let origin = win.frame.origin
+            let offsets: [CGFloat] = [10, -10, 8, -8, 5, -5, 0]
+            for (idx, dx) in offsets.enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(idx) * 0.045) {
+                    win.setFrameOrigin(NSPoint(x: origin.x + dx, y: origin.y + (idx % 2 == 0 ? 3 : -3)))
+                    if idx == offsets.count - 1 {
+                        win.setFrameOrigin(origin)
+                    }
+                }
+            }
+        }
+        #else
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        #endif
+        let steps: [CGFloat] = [10, -10, 7, -7, 4, -4, 0]
+        for (idx, dx) in steps.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(idx) * 0.045) {
+                withAnimation(.linear(duration: 0.04)) {
+                    shakeOffsetX = dx
+                }
+            }
+        }
+    }
+
+    #if os(macOS)
+    private func pickMacFiles(types: [UTType], onPick: @escaping (URL) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if !types.isEmpty {
+            panel.allowedContentTypes = types
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            onPick(url)
+        }
+    }
+    #endif
 
     private func submit() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         draft = ""
         Task { await chat.sendTextMessage(to: conversation, text: text) }
+    }
+}
+
+private struct OAPickedMovieFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAMediaPicked", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let name = received.file.lastPathComponent.isEmpty ? "\(UUID().uuidString).mp4" : received.file.lastPathComponent
+            let copy = dir.appendingPathComponent("\(UUID().uuidString.prefix(8))_\(name)")
+            try FileManager.default.copyItem(at: received.file, to: copy)
+            return Self(url: copy)
+        }
+    }
+}
+
+private struct OAChatImageBubble: View {
+    @ObservedObject var chat: OAChatStore
+    let message: OAChatMessage
+    let groupId: String?
+    let isMine: Bool
+    var onTap: () -> Void
+
+    @State private var image: PlatformImage? = nil
+    @State private var loading = true
+
+    var body: some View {
+        Button(action: onTap) {
+            Group {
+                if let image {
+                    Image(platformImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: 210, maxHeight: 210)
+                        .clipped()
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(isMine ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.08))
+                            .frame(width: 150, height: 120)
+                        if loading {
+                            ProgressView()
+                        } else {
+                            VStack(spacing: 4) {
+                                Image(systemName: "photo")
+                                    .font(.title3)
+                                Text("点击查看图片")
+                                    .font(AppFont.f(11))
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .task(id: "\(message.id)_\(message.thumbnailId)_\(message.imgUri)") {
+            loading = true
+            defer { loading = false }
+            if let data = await chat.loadImageData(for: message, fullResolution: false, groupId: groupId),
+               let img = PlatformImage(data: data) {
+                image = img
+            }
+        }
+    }
+}
+
+private struct OAChatVideoBubble: View {
+    @ObservedObject var chat: OAChatStore
+    let message: OAChatMessage
+    let groupId: String?
+    let isMine: Bool
+    let isDownloading: Bool
+    var onTap: () -> Void
+
+    @State private var thumbImage: PlatformImage? = nil
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                if let thumbImage {
+                    Image(platformImage: thumbImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 210, height: 140)
+                        .clipped()
+                } else {
+                    Rectangle()
+                        .fill(Color.black.opacity(0.75))
+                        .frame(width: 210, height: 140)
+                }
+
+                Color.black.opacity(0.24)
+
+                VStack(spacing: 6) {
+                    if isDownloading {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 36))
+                            .foregroundStyle(.white)
+                            .shadow(radius: 4)
+                    }
+                    Text(message.resolvedFileName)
+                        .font(AppFont.f(11, .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                }
+
+                VStack {
+                    Spacer()
+                    HStack {
+                        if message.videoDuration > 0 {
+                            Text(String(format: "%d:%02d", message.videoDuration / 60, message.videoDuration % 60))
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.55), in: Capsule())
+                        }
+                        Spacer()
+                        if !message.formattedFileSize.isEmpty {
+                            Text(message.formattedFileSize)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.55), in: Capsule())
+                        }
+                    }
+                    .padding(8)
+                }
+            }
+            .frame(width: 210, height: 140)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.1), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .task(id: "\(message.id)_\(message.thumbnailId)") {
+            if !message.thumbnailId.isEmpty || !message.imageBase64.isEmpty {
+                if let data = await chat.loadImageData(for: message, fullResolution: false, groupId: groupId),
+                   let img = PlatformImage(data: data) {
+                    thumbImage = img
+                }
+            }
+        }
+    }
+}
+
+private struct OAChatFileBubble: View {
+    let message: OAChatMessage
+    let isMine: Bool
+    let isDownloading: Bool
+    var onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isMine ? Color.white.opacity(0.22) : Color.accentColor.opacity(0.14))
+                    .frame(width: 38, height: 38)
+                    .overlay {
+                        if isDownloading {
+                            ProgressView().scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "doc.fill")
+                                .font(.system(size: 17))
+                                .foregroundStyle(isMine ? Color.white : Color.accentColor)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(message.resolvedFileName)
+                        .font(AppFont.f(13, .semibold))
+                        .lineLimit(2)
+                        .foregroundStyle(isMine ? .white : .primary)
+                    let meta = [message.formattedFileSize, isDownloading ? "下载中…" : "点击保存 / 打开"]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " · ")
+                    Text(meta)
+                        .font(AppFont.f(11))
+                        .foregroundStyle(isMine ? Color.white.opacity(0.8) : .secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: 250, alignment: .leading)
+            .background(
+                isMine ? Color.accentColor : Color.primary.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 12)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct OAChatImagePreviewSheet: View {
+    @ObservedObject var chat: OAChatStore
+    let message: OAChatMessage
+    let groupId: String?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var fullImage: PlatformImage? = nil
+    @State private var savedURL: URL? = nil
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let fullImage {
+                    Image(platformImage: fullImage)
+                        .resizable()
+                        .scaledToFit()
+                        .padding()
+                } else if loading {
+                    ProgressView("加载原图…").tint(.white).foregroundStyle(.white)
+                } else {
+                    Text("图片加载失败").foregroundStyle(.white.opacity(0.8))
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                if let savedURL {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("保存 / 分享") {
+                            PlatformActions.revealOrShareFile(savedURL)
+                        }
+                    }
+                }
+            }
+        }
+        .desktopMinFrame(width: 560, height: 460)
+        .task {
+            loading = true
+            defer { loading = false }
+            if let data = await chat.loadImageData(for: message, fullResolution: true, groupId: groupId),
+               let img = PlatformImage(data: data) {
+                fullImage = img
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAMediaCache", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let out = dir.appendingPathComponent("\(message.id).jpg")
+                try? data.write(to: out)
+                savedURL = out
+            }
+        }
+    }
+}
+
+private struct OAChatVideoPlayerSheet: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer? = nil
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let player {
+                    VideoPlayer(player: player)
+                } else {
+                    ProgressView().tint(.white)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") {
+                        player?.pause()
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("保存 / 分享") {
+                        PlatformActions.revealOrShareFile(url)
+                    }
+                }
+            }
+        }
+        .desktopMinFrame(width: 640, height: 460)
+        .onAppear {
+            let p = AVPlayer(url: url)
+            player = p
+            p.play()
+        }
+        .onDisappear {
+            player?.pause()
+            player = nil
+        }
     }
 }
 

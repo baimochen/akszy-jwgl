@@ -5,8 +5,8 @@
     <key>CFBundleName</key><string>阿克苏教务</string>
     <key>CFBundleDisplayName</key><string>阿克苏教务</string>
     <key>CFBundleIdentifier</key><string>com.akszy.jwgl</string>
-    <key>CFBundleVersion</key><string>13</string>
-    <key>CFBundleShortVersionString</key><string>1.5.4</string>
+    <key>CFBundleVersion</key><string>14</string>
+    <key>CFBundleShortVersionString</key><string>1.5.5</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleExecutable</key><string>AkszyJW</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -17,6 +17,8 @@
     <string>把课表写入日历，方便上课提醒</string>
     <key>NSCalendarsWriteOnlyAccessUsageDescription</key>
     <string>把课表写入日历，方便上课提醒</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>在 OA 即时消息中录制并发送语音消息</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
     <key>NSUserNotificationAlertStyle</key><string>banner</string>
     <key>NSAppTransportSecurity</key>
