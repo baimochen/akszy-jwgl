@@ -3,34 +3,37 @@ import Foundation
 import SwiftUI
 
 enum OADestination: String, CaseIterable, Hashable, Identifiable {
+    case chat = "即时消息"
+    case messages = "待办与消息通知"
     case workbench = "办公工作台"
     case todo = "待办事宜"
     case contacts = "单位通讯录"
     case myDepartment = "我的部门"
     case orgTree = "组织结构"
-    case messages = "OA 消息"
 
     var id: String { rawValue }
 
     var icon: String {
         switch self {
+        case .chat: return "bubble.left.and.bubble.right.fill"
+        case .messages: return "bell.badge.fill"
         case .workbench: return "briefcase.fill"
         case .todo: return "doc.badge.clock.fill"
         case .contacts: return "person.2.fill"
         case .myDepartment: return "person.3.fill"
         case .orgTree: return "list.bullet.indent"
-        case .messages: return "bell.badge.fill"
         }
     }
 
     var tint: Color {
         switch self {
+        case .chat: return .cyan
+        case .messages: return .pink
         case .workbench: return .blue
         case .todo: return .orange
         case .contacts: return .teal
         case .myDepartment: return .indigo
         case .orgTree: return .green
-        case .messages: return .pink
         }
     }
 }

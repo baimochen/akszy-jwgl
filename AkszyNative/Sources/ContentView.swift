@@ -126,14 +126,18 @@ struct ContentView: View {
     }
 
     private var filteredShortcuts: [SidebarShortcut] {
-        guard isSearching else { return SidebarShortcut.allCases }
+        guard isSearching else {
+            return SidebarShortcut.allCases.filter { $0 != .home }
+        }
         return SidebarShortcut.allCases.filter {
-            FuzzySearch.matches(trimmedQuery, in: [$0.rawValue, "常用功能"])
+            FuzzySearch.matches(trimmedQuery, in: [$0.rawValue, "常用功能", "工作台"])
         }
     }
 
     private var filteredOADestinations: [OADestination] {
-        guard isSearching else { return OADestination.allCases }
+        guard isSearching else {
+            return OADestination.allCases.filter { $0 != .chat && $0 != .workbench }
+        }
         return OADestination.allCases.filter {
             FuzzySearch.matches(trimmedQuery, in: [$0.rawValue, "办公 OA", "oa"])
         }
@@ -190,6 +194,51 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 header
                 List(selection: $selection) {
+                    if !isSearching {
+                        Section {
+                            Label {
+                                Text("工作台主页")
+                                    .font(AppFont.f(13, .semibold))
+                            } icon: {
+                                Image(systemName: "house.fill")
+                                    .font(AppFont.f(12.5, .semibold))
+                                    .foregroundStyle(.blue)
+                            }
+                            .tag(SidebarSelection.shortcut(.home))
+
+                            Label {
+                                Text("办公工作台")
+                                    .font(AppFont.f(13, .semibold))
+                            } icon: {
+                                Image(systemName: "briefcase.fill")
+                                    .font(AppFont.f(12.5, .semibold))
+                                    .foregroundStyle(.indigo)
+                            }
+                            .tag(SidebarSelection.oa(.workbench))
+
+                            HStack(spacing: 6) {
+                                Label {
+                                    Text("OA 即时消息")
+                                        .font(AppFont.f(13, .semibold))
+                                } icon: {
+                                    Image(systemName: "bubble.left.and.bubble.right.fill")
+                                        .font(AppFont.f(12.5, .semibold))
+                                        .foregroundStyle(.cyan)
+                                }
+                                Spacer()
+                                if oaStore.chat.totalUnreadCount > 0 {
+                                    Text("\(oaStore.chat.totalUnreadCount)")
+                                        .font(AppFont.f(10, .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Color.red, in: Capsule())
+                                }
+                            }
+                            .tag(SidebarSelection.oa(.chat))
+                        }
+                    }
+
                     Section {
                         if !filteredShortcuts.isEmpty {
                             sectionToggleHeader(title: "常用功能", icon: "star.fill", tint: .orange, count: filteredShortcuts.count)

@@ -628,6 +628,8 @@ struct IOSModulesHubView: View {
     @ViewBuilder
     private func oaDestinationView(_ dest: OADestination) -> some View {
         switch dest {
+        case .chat:
+            OAChatWorkspaceView(store: oaStore)
         case .workbench:
             IOSOAHubView(store: oaStore, initialSegment: .workbench)
         case .todo:
@@ -643,7 +645,7 @@ struct IOSModulesHubView: View {
             OAMessagesView(store: oaStore) {
                 navPath.append(.oa(.todo))
             }
-            .navigationTitle("OA 消息")
+            .navigationTitle("待办与消息通知")
         }
     }
 

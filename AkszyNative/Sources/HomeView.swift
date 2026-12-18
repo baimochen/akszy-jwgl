@@ -426,7 +426,12 @@ struct HomeView: View {
             HStack {
                 Text("最近公告与消息").font(AppFont.f(14, .bold))
                 Spacer()
-                Button("OA 消息 ›") {
+                Button("OA 即时 ›") {
+                    onOpenOA(.chat)
+                }
+                .adaptiveLinkButton()
+                .font(AppFont.f(11))
+                Button("OA 通知 ›") {
                     onOpenOA(.messages)
                 }
                 .adaptiveLinkButton()
@@ -448,7 +453,7 @@ struct HomeView: View {
                 if !oaStore.chat.conversations.isEmpty {
                     ForEach(oaStore.chat.conversations.prefix(2)) { conv in
                         Button {
-                            onOpenOA(.messages)
+                            onOpenOA(.chat)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: conv.unreadCount > 0 ? "bubble.left.and.exclamationmark.bubble.right.fill" : "bubble.left.and.bubble.right.fill")

@@ -148,22 +148,20 @@ struct OAWorkbenchView: View {
     }
 }
 
-// MARK: - OA 消息视图（同事即时通讯 IM + 待办与系统通知）
+// MARK: - OA 即时消息工作区（与待办/消息通知完全分离）
 
-struct OAMessagesView: View {
+struct OAChatWorkspaceView: View {
     @ObservedObject var store: OAStore
     @ObservedObject var chat: OAChatStore
-    var onOpenTodo: () -> Void
 
-    @State private var mode = 0   // 0=同事私信, 1=待办与通知
     @State private var searchText = ""
     @State private var selectedConvId: String?
     @State private var showPeerPicker = false
+    @State private var pushedConv: OAChatConversation?
 
-    init(store: OAStore, onOpenTodo: @escaping () -> Void) {
+    init(store: OAStore) {
         self.store = store
         self._chat = ObservedObject(wrappedValue: store.chat)
-        self.onOpenTodo = onOpenTodo
     }
 
     private var filteredConversations: [OAChatConversation] {
@@ -181,30 +179,21 @@ struct OAMessagesView: View {
         return chat.conversations.first
     }
 
-    private var filteredGroups: [OAMessageGroupItem] {
-        let active = store.msgGroups.filter { $0.count > 0 }
-        let base = active.isEmpty ? store.msgGroups : active
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return base }
-        return base.filter { $0.title.localizedCaseInsensitiveContains(q) }
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             #if os(macOS)
-            topSwitcherBar
-            Divider()
-            if mode == 0 {
+            VStack(spacing: 0) {
+                topBar
+                Divider()
                 macChatWorkspace
-            } else {
-                noticesList
             }
             #else
-            noticesList
+            iosConversationList
             #endif
         }
+        .navigationTitle("即时消息")
         .task {
-            await store.loadOverview()
+            await chat.ensureConnectedAndRefresh()
             if selectedConvId == nil {
                 selectedConvId = chat.conversations.first?.id
             }
@@ -225,43 +214,38 @@ struct OAMessagesView: View {
     }
 
     #if os(macOS)
-    private var topSwitcherBar: some View {
+    private var topBar: some View {
         HStack(spacing: 12) {
-            Picker("", selection: $mode) {
-                Text(chat.totalUnreadCount > 0 ? "同事私信 (\(chat.totalUnreadCount))" : "同事私信").tag(0)
-                let noticeCnt = (store.flowCounts["1"] ?? 0) + store.msgCount
-                Text(noticeCnt > 0 ? "待办与系统通知 (\(noticeCnt))" : "待办与系统通知").tag(1)
+            Label {
+                Text(chat.totalUnreadCount > 0 ? "OA 即时消息（\(chat.totalUnreadCount) 条未读）" : "OA 即时消息")
+                    .font(AppFont.f(13.5, .bold))
+            } icon: {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .foregroundStyle(.cyan)
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 340)
-
-            Spacer()
 
             HStack(spacing: 6) {
                 Circle()
                     .fill(chat.isConnected ? Color.green : (chat.isConnecting ? Color.orange : Color.secondary.opacity(0.4)))
                     .frame(width: 7, height: 7)
-                Text(chat.isConnected ? "IM 已连接" : (chat.isConnecting ? "正在连接…" : "未连接"))
+                Text(chat.isConnected ? "已连接" : (chat.isConnecting ? "连接中…" : "未连接"))
                     .font(AppFont.f(11))
                     .foregroundStyle(.secondary)
             }
 
-            if mode == 0 {
-                Button {
-                    showPeerPicker = true
-                } label: {
-                    Label("发起聊天", systemImage: "square.and.pencil")
-                        .font(AppFont.f(11.5, .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
+            Spacer()
 
             Button {
-                Task {
-                    await chat.ensureConnectedAndRefresh()
-                    await store.refreshCountsAndMessages()
-                }
+                showPeerPicker = true
+            } label: {
+                Label("发起聊天", systemImage: "square.and.pencil")
+                    .font(AppFont.f(11.5, .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            Button {
+                Task { await chat.ensureConnectedAndRefresh() }
             } label: {
                 Label("刷新", systemImage: "arrow.clockwise")
                     .font(AppFont.f(11.5))
@@ -276,13 +260,12 @@ struct OAMessagesView: View {
 
     private var macChatWorkspace: some View {
         HStack(spacing: 0) {
-            // 左侧会话列表
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(AppFont.f(11.5))
                         .foregroundStyle(.secondary)
-                    TextField("搜索同事 / 聊天记录…", text: $searchText)
+                    TextField("搜索同事 / 聊天内容…", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(AppFont.f(12.5))
                     if !searchText.isEmpty {
@@ -366,7 +349,6 @@ struct OAMessagesView: View {
 
             Divider()
 
-            // 右侧聊天详情与发送框
             if let conv = selectedConversation {
                 OAChatThreadPane(store: store, chat: chat, conversation: conv)
                     .id(conv.id)
@@ -384,6 +366,60 @@ struct OAMessagesView: View {
         }
     }
     #endif
+
+    private var iosConversationList: some View {
+        List {
+            if filteredConversations.isEmpty {
+                Text("暂无同事私信会话，可点击右上角发起聊天")
+                    .font(AppFont.f(13))
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(filteredConversations) { conv in
+                    Button {
+                        pushedConv = conv
+                    } label: {
+                        OAConversationListRow(conv: conv, store: store, isSelected: false)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .searchable(text: $searchText, prompt: "搜索同事 / 消息")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showPeerPicker = true } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+            }
+        }
+        .navigationDestination(item: $pushedConv) { conv in
+            OAChatThreadPane(store: store, chat: chat, conversation: conv)
+        }
+    }
+}
+
+// MARK: - OA 待办与消息通知视图（系统待办与 MsgCenter 分类通知）
+
+struct OAMessagesView: View {
+    @ObservedObject var store: OAStore
+    var onOpenTodo: () -> Void
+
+    @State private var searchText = ""
+
+    private var filteredGroups: [OAMessageGroupItem] {
+        let active = store.msgGroups.filter { $0.count > 0 }
+        let base = active.isEmpty ? store.msgGroups : active
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return base }
+        return base.filter { $0.title.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        noticesList
+            .task {
+                await store.loadOverview()
+            }
+    }
 
     private var noticesList: some View {
         List {
@@ -1856,6 +1892,14 @@ struct OAMacDetailContainer: View {
     @ViewBuilder
     private var rootContent: some View {
         switch destination {
+        case .chat:
+            OAChatWorkspaceView(store: store)
+        case .messages:
+            OAMessagesView(store: store) {
+                if let todo = OAWorkbenchItem.allItems.first(where: { $0.id == "doing" }) {
+                    navPath.append(todo)
+                }
+            }
         case .workbench:
             OAWorkbenchView(store: store) { item in
                 navPath.append(item)
@@ -1868,12 +1912,6 @@ struct OAMacDetailContainer: View {
             OAMyDepartmentView(store: store)
         case .orgTree:
             OAOrgTreeView(store: store)
-        case .messages:
-            OAMessagesView(store: store) {
-                if let todo = OAWorkbenchItem.allItems.first(where: { $0.id == "doing" }) {
-                    navPath.append(todo)
-                }
-            }
         }
     }
 }
