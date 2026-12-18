@@ -208,7 +208,10 @@ struct OAChatMessage: Identifiable, Hashable {
     }
     var isNoShakeHint: Bool { objectName == "no-shake" }
     var isWithdrawMessage: Bool {
-        objectName == ":withdraw:" || (objectName == "RC:InfoNtf" && notiType == "noti_withdraw")
+        objectName == ":withdraw:"
+            || objectName.contains(":withdraw:")
+            || objectName.lowercased() == "withdraw"
+            || (objectName == "RC:InfoNtf" && notiType == "noti_withdraw")
     }
     var isDeletedMessage: Bool { objectName == ":deleted:" }
     var isSystemBannerMessage: Bool {
@@ -681,6 +684,7 @@ struct OAEmpIMSession {
     let wsHost: String
     let wsPort: String
     let wsEncrypt: Bool
+    let revokeLimitSec: Int?
 
     static var clientResource: String {
         #if os(macOS)
@@ -824,6 +828,7 @@ final class OAChatStore: ObservableObject {
     @Published var onlineStatusByUser: [String: OAOnlineState] = [:]
     @Published var myEmpProfile: OAEmpUserDetail? = nil
     @Published var workCondPresets: [OAWorkCondPreset] = []
+    @Published var withdrawingMsgIds: Set<String> = []
     @Published var sendReadReceipts: Bool = {
         let key = "oa_send_read_receipts"
         return UserDefaults.standard.object(forKey: key) as? Bool ?? true
@@ -861,8 +866,15 @@ final class OAChatStore: ObservableObject {
     private var reconnectTask: Task<Void, Never>?
     private var activeConnectTask: Task<Void, Error>?
     private var handshakeContinuation: CheckedContinuation<Void, Error>?
+    private enum WithdrawServerOutcome {
+        case acknowledged
+        case rejected(String)
+        case timeout
+    }
+
     private var pendingIQs: [String: CheckedContinuation<OAXMLNode, Error>] = [:]
     private var pendingOutgoing: [String: (peerId: String, timeoutTask: Task<Void, Never>)] = [:]
+    private var pendingWithdraws: [String: CheckedContinuation<WithdrawServerOutcome, Never>] = [:]
     private var handshakeStage: HandshakeStage = .idle
     private var reconnectAttempt = 0
     private var isManualDisconnect = false
@@ -941,6 +953,11 @@ final class OAChatStore: ObservableObject {
         for (msgId, entry) in outgoing {
             entry.timeoutTask.cancel()
             markMessageSent(peerId: entry.peerId, msgId: msgId, error: "连接已断开，未确认送达")
+        }
+        let inflightWithdraws = pendingWithdraws
+        pendingWithdraws.removeAll()
+        for (_, cont) in inflightWithdraws {
+            cont.resume(returning: .rejected("连接已断开"))
         }
     }
 
@@ -1053,8 +1070,22 @@ final class OAChatStore: ObservableObject {
                 let rawContent = Self.str(item["msgcontent"]).isEmpty
                     ? Self.str(item["content"])
                     : Self.str(item["msgcontent"])
-                let displayContent = Self.formatPreview(content: rawContent, objectName: objectName)
                 let title = Self.str(item["targetname"]).isEmpty ? "同事 \(peerId)" : Self.str(item["targetname"])
+                let sendId = Self.str(item["sendId"])
+                let displayContent: String = {
+                    if objectName.contains(":withdraw:")
+                        || objectName.lowercased() == "withdraw"
+                        || (objectName.isEmpty && rawContent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "withdraw") {
+                        return Self.formatWithdrawText(
+                            fromUserId: sendId,
+                            withdrawUserId: "",
+                            withdrawFromUserId: "",
+                            myUserId: myId,
+                            peerTitle: title
+                        )
+                    }
+                    return Self.formatPreview(content: rawContent, objectName: objectName)
+                }()
                 let lastTimeMs = Int64(Self.str(item["lasttime"])) ?? 0
                 let unread = Int(Self.str(item["unreadcount"])) ?? 0
 
@@ -1069,7 +1100,7 @@ final class OAChatStore: ObservableObject {
                     title: title,
                     lastContent: displayContent,
                     lastTimeMs: lastTimeMs,
-                    lastSendId: Self.str(item["sendId"]),
+                    lastSendId: sendId,
                     lastMsgId: Self.str(item["msgid"]),
                     unreadCount: unread
                 ))
@@ -1202,7 +1233,17 @@ final class OAChatStore: ObservableObject {
             if let idx = conversations.firstIndex(where: { $0.id == conversation.id }) {
                 conversations[idx].unreadCount = 0
                 if let last = loaded.last {
-                    conversations[idx].lastContent = last.content
+                    if last.isWithdrawMessage {
+                        conversations[idx].lastContent = Self.formatWithdrawText(
+                            fromUserId: last.fromUserId,
+                            withdrawUserId: last.withdrawUserId,
+                            withdrawFromUserId: last.withdrawFromUserId,
+                            myUserId: session.userId,
+                            peerTitle: conversations[idx].title
+                        )
+                    } else {
+                        conversations[idx].lastContent = last.content
+                    }
                     conversations[idx].lastTimeMs = max(conversations[idx].lastTimeMs, last.sendTimeMs)
                 }
                 OANotificationHelper.updateBadge(count: totalUnreadCount)
@@ -1297,8 +1338,17 @@ final class OAChatStore: ObservableObject {
         }
     }
 
-    /// 撤回消息（严格对齐 E-Mobile RC:InfoNtf + noti_withdraw 协议，支持尝试撤回自己或对方的消息）
+    /// 撤回消息（先发服务端并等待真实回执与历史库二次验证，确认成功后再改为已撤回，绝不假撤回）
     func withdrawMessage(_ message: OAChatMessage, in conversation: OAChatConversation) async {
+        guard !message.isWithdrawMessage && !message.isDeletedMessage else { return }
+        guard !withdrawingMsgIds.contains(message.id) else { return }
+        if message.isSending || message.sendError != nil {
+            errorMessage = "撤回失败：该消息尚未成功送达"
+            return
+        }
+        withdrawingMsgIds.insert(message.id)
+        defer { withdrawingMsgIds.remove(message.id) }
+
         do {
             try await connectIfNeeded()
             guard let session = empSession, let wsTask else { throw OAIMError.disconnected }
@@ -1326,16 +1376,183 @@ final class OAChatStore: ObservableObject {
                 ? "\(conversation.id)@group.\(session.msgDomain)"
                 : "\(conversation.id)|\(session.udid.lowercased())@\(session.msgDomain)"
             let stanza = "<message id='\(Self.escapeXMLAttr(message.id))' to='\(Self.escapeXMLAttr(toJID))' from='\(Self.escapeXMLAttr(session.fullJID))' type='chat' xmlns='jabber:client'><body>\(Self.escapeXMLText(bodyStr))</body></message>"
-            try await wsTask.send(.string(stanza))
-            applyLocalWithdraw(
-                peerId: conversation.id,
-                targetMsgId: message.id,
-                withdrawUserId: session.userId,
-                withdrawFromUserId: message.fromUserId,
-                myUserId: session.userId
-            )
+
+            let outcome: WithdrawServerOutcome = await withCheckedContinuation { cont in
+                pendingWithdraws[message.id] = cont
+                Task {
+                    do {
+                        try await wsTask.send(.string(stanza))
+                    } catch {
+                        if let c = self.pendingWithdraws.removeValue(forKey: message.id) {
+                            c.resume(returning: .rejected(error.localizedDescription))
+                        }
+                    }
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    if let c = self.pendingWithdraws.removeValue(forKey: message.id) {
+                        c.resume(returning: .timeout)
+                    }
+                }
+            }
+
+            switch outcome {
+            case .rejected(let reason):
+                let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+                errorMessage = trimmed.isEmpty ? "撤回失败" : "撤回失败：\(trimmed)"
+                return
+            case .timeout:
+                errorMessage = "撤回失败：服务端未响应"
+                return
+            case .acknowledged:
+                break
+            }
+
+            // 收到回执后再做一次轻量历史库校验，防止服务端静默拒绝（如跨人撤回或超过撤回时限）导致刷新又恢复
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            let verified = await verifyMessageWithdrawnOnServer(message: message, conversation: conversation, session: session)
+            switch verified {
+            case .confirmed(let remoteWithdrawUserId, let remoteWithdrawFromUserId):
+                applyLocalWithdraw(
+                    peerId: conversation.id,
+                    targetMsgId: message.id,
+                    withdrawUserId: remoteWithdrawUserId.isEmpty ? session.userId : remoteWithdrawUserId,
+                    withdrawFromUserId: remoteWithdrawFromUserId.isEmpty ? message.fromUserId : remoteWithdrawFromUserId,
+                    myUserId: session.userId
+                )
+            case .stillActive:
+                if !isFromMe {
+                    errorMessage = "撤回失败：服务端不允许撤回对方消息"
+                } else if let limit = session.revokeLimitSec, limit > 0, message.sendTimeMs > 0 {
+                    let elapsed = Int((Int64(Date().timeIntervalSince1970 * 1000.0) - message.sendTimeMs) / 1000)
+                    if elapsed >= limit {
+                        errorMessage = "撤回失败：已超过可撤回时限（\(Self.formatDurationLimit(limit))）"
+                    } else {
+                        errorMessage = "撤回失败"
+                    }
+                } else {
+                    errorMessage = "撤回失败"
+                }
+            case .unknown:
+                errorMessage = "撤回失败"
+            }
         } catch {
-            errorMessage = "撤回消息失败：\(error.localizedDescription)"
+            let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            errorMessage = msg.isEmpty ? "撤回失败" : "撤回失败：\(msg)"
+        }
+    }
+
+    private enum WithdrawVerifyResult {
+        case confirmed(withdrawUserId: String, withdrawFromUserId: String)
+        case stillActive
+        case unknown
+    }
+
+    private func verifyMessageWithdrawnOnServer(
+        message: OAChatMessage,
+        conversation: OAChatConversation,
+        session: OAEmpIMSession
+    ) async -> WithdrawVerifyResult {
+        do {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+            let upperTime = message.sendTimeMs > 0 ? max(message.sendTimeMs + 60_000, nowMs + 10_000) : (nowMs * 2)
+            let queryObj: [String: Any] = [
+                "targetId": conversation.id,
+                "targetType": conversation.targetType,
+                "fromUserId": session.userId,
+                "lastTime": upperTime,
+                "pageSize": 25,
+                "isEM7": true,
+            ]
+            let qData = try JSONSerialization.data(withJSONObject: queryObj)
+            let qStr = String(decoding: qData, as: UTF8.self)
+            let iq = try await sendIQ(xmlns: "http://weaver.com.cn/history", type: "get", jsonBody: qStr)
+            let rawText = iq.firstChild(named: "query")?.text ?? "{}"
+            guard let data = rawText.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let history = obj["history"] as? [[String: Any]] else {
+                return .unknown
+            }
+            for item in history {
+                guard let parsed = parseHistoryItem(item, peerId: conversation.id) else { continue }
+                if parsed.id == message.id {
+                    if parsed.isWithdrawMessage {
+                        return .confirmed(
+                            withdrawUserId: parsed.withdrawUserId,
+                            withdrawFromUserId: parsed.withdrawFromUserId
+                        )
+                    } else {
+                        return .stillActive
+                    }
+                }
+            }
+            if message.sendTimeMs > 0 {
+                let narrowObj: [String: Any] = [
+                    "targetId": conversation.id,
+                    "targetType": conversation.targetType,
+                    "fromUserId": session.userId,
+                    "lastTime": message.sendTimeMs + 5_000,
+                    "pageSize": 10,
+                    "isEM7": true,
+                ]
+                let nData = try JSONSerialization.data(withJSONObject: narrowObj)
+                let nStr = String(decoding: nData, as: UTF8.self)
+                let niq = try await sendIQ(xmlns: "http://weaver.com.cn/history", type: "get", jsonBody: nStr)
+                let nText = niq.firstChild(named: "query")?.text ?? "{}"
+                if let nd = nText.data(using: .utf8),
+                   let nObj = try? JSONSerialization.jsonObject(with: nd) as? [String: Any],
+                   let nHistory = nObj["history"] as? [[String: Any]] {
+                    for item in nHistory {
+                        guard let parsed = parseHistoryItem(item, peerId: conversation.id) else { continue }
+                        if parsed.id == message.id {
+                            if parsed.isWithdrawMessage {
+                                return .confirmed(
+                                    withdrawUserId: parsed.withdrawUserId,
+                                    withdrawFromUserId: parsed.withdrawFromUserId
+                                )
+                            } else {
+                                return .stillActive
+                            }
+                        }
+                    }
+                }
+            }
+            return .unknown
+        } catch {
+            return .unknown
+        }
+    }
+
+    private static func formatDurationLimit(_ seconds: Int) -> String {
+        if seconds >= 60 && seconds % 60 == 0 {
+            return "\(seconds / 60) 分钟"
+        }
+        return "\(seconds) 秒"
+    }
+
+    static func formatWithdrawText(
+        fromUserId: String,
+        withdrawUserId: String,
+        withdrawFromUserId: String,
+        myUserId: String,
+        peerTitle: String
+    ) -> String {
+        let safePeer = peerTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "对方" : peerTitle
+        let actor = withdrawUserId.isEmpty ? fromUserId : withdrawUserId
+        let originalOwner = withdrawFromUserId.isEmpty ? fromUserId : withdrawFromUserId
+        if actor.isEmpty {
+            return "撤回了一条消息"
+        }
+        if actor == myUserId {
+            if !originalOwner.isEmpty && originalOwner != myUserId {
+                return "你撤回了 \(safePeer) 的一条消息"
+            }
+            return "你撤回了一条消息"
+        } else {
+            if originalOwner == myUserId {
+                return "\(safePeer) 撤回了你的一条消息"
+            }
+            return "\(safePeer) 撤回了一条消息"
         }
     }
 
@@ -1395,15 +1612,13 @@ final class OAChatStore: ObservableObject {
             )
             messagesByPeer[peerId] = list
             if idx == list.count - 1, let cIdx = conversations.firstIndex(where: { $0.id == peerId }) {
-                let preview: String
-                if withdrawUserId == myUserId && withdrawFromUserId != myUserId && !withdrawFromUserId.isEmpty {
-                    preview = "你撤回了对方的一条消息"
-                } else if withdrawUserId == myUserId {
-                    preview = "你撤回了一条消息"
-                } else {
-                    preview = "\(conversations[cIdx].title) 撤回了一条消息"
-                }
-                conversations[cIdx].lastContent = preview
+                conversations[cIdx].lastContent = Self.formatWithdrawText(
+                    fromUserId: orig.fromUserId,
+                    withdrawUserId: withdrawUserId,
+                    withdrawFromUserId: withdrawFromUserId.isEmpty ? orig.fromUserId : withdrawFromUserId,
+                    myUserId: myUserId,
+                    peerTitle: conversations[cIdx].title
+                )
             }
         }
     }
@@ -2103,6 +2318,11 @@ final class OAChatStore: ObservableObject {
         let msgUserId = Self.str(tokenJSON["msg_user_id"]).isEmpty ? userId : Self.str(tokenJSON["msg_user_id"])
         let udid = Self.str(tokenJSON["msg_udid"])
         let encrypt = (tokenJSON["pc_encrypt"] as? Int ?? 0) == 1
+        let revokeLimit: Int? = {
+            if let n = tokenJSON["revoke_limit"] as? Int { return n }
+            if let s = tokenJSON["revoke_limit"] as? String, let n = Int(s) { return n }
+            return nil
+        }()
 
         return OAEmpIMSession(
             empBaseURL: empBase,
@@ -2114,7 +2334,8 @@ final class OAChatStore: ObservableObject {
             msgDomain: domain,
             wsHost: host.isEmpty ? "oa.akszy.com" : host,
             wsPort: port,
-            wsEncrypt: encrypt
+            wsEncrypt: encrypt,
+            revokeLimitSec: revokeLimit
         )
     }
 
@@ -2712,6 +2933,10 @@ final class OAChatStore: ObservableObject {
         let toAttr = node.attributes["to"] ?? ""
 
         if msgType == "headline" {
+            if let cont = pendingWithdraws.removeValue(forKey: xmppId) {
+                cont.resume(returning: .acknowledged)
+                return
+            }
             if let entry = pendingOutgoing.removeValue(forKey: xmppId) {
                 entry.timeoutTask.cancel()
                 markMessageSent(peerId: entry.peerId, msgId: xmppId, error: nil)
@@ -2719,9 +2944,16 @@ final class OAChatStore: ObservableObject {
             return
         }
         if msgType == "error" {
+            // 官方 E-Mobile Openfire 拒绝消息/撤回时，会把中文原因放在 <body> 或 <error><text>
+            let bodyErr = node.firstChild(named: "body")?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let xmlErr = node.firstChild(named: "text")?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let errText = !bodyErr.isEmpty ? bodyErr : xmlErr
+            if let cont = pendingWithdraws.removeValue(forKey: xmppId) {
+                cont.resume(returning: .rejected(errText))
+                return
+            }
             if let entry = pendingOutgoing.removeValue(forKey: xmppId) {
                 entry.timeoutTask.cancel()
-                let errText = node.firstChild(named: "text")?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 markMessageSent(peerId: entry.peerId, msgId: xmppId, error: errText.isEmpty ? "服务端拒绝发送" : errText)
                 errorMessage = "消息发送失败：\(errText.isEmpty ? "服务端拒绝" : errText)"
             }
@@ -3096,10 +3328,17 @@ final class OAChatStore: ObservableObject {
         read: Bool,
         peerHasRead: Bool
     ) -> OAChatMessage {
-        let objectName = str(bodyJSON["objectName"])
+        let rawObjectName = str(bodyJSON["objectName"])
         let extra = decodeJSONObject(bodyJSON["extra"])
         let rawContent = str(bodyJSON["content"])
         let pushType = str(extra["pushType"])
+        let notiType = str(extra["notiType"])
+        // 与官方 E-Mobile parseMessage/parseHistoryMessage 对齐：服务端落库后会把撤回消息写成 "RC:TxtMsg:withdraw:" 等后缀形式
+        let objectName: String = (
+            rawObjectName.contains(":withdraw:")
+            || rawObjectName.lowercased() == "withdraw"
+            || (rawObjectName == "RC:InfoNtf" && notiType == "noti_withdraw")
+        ) ? ":withdraw:" : rawObjectName
 
         let imgUri = str(bodyJSON["imgUri"]).isEmpty ? (str(extra["imgUrl"]).isEmpty ? str(extra["imgUri"]) : str(extra["imgUrl"])) : str(bodyJSON["imgUri"])
         let thumbId = str(extra["thumbnailId"])
@@ -3109,7 +3348,6 @@ final class OAChatStore: ObservableObject {
         let fType = str(extra["file_type"]).isEmpty ? str(extra["fileType"]) : str(extra["file_type"])
         let dur = Int(str(bodyJSON["duration"])) ?? Int(str(extra["duration"])) ?? 0
         let replyId = str(extra["reply_msg_id"])
-        let notiType = str(extra["notiType"])
         let withdrawId = str(extra["withdrawId"])
         let withdrawUserId = str(extra["withdrawUserId"])
         let withdrawFromUserId = str(extra["withdrawFromUserId"])
@@ -3144,6 +3382,11 @@ final class OAChatStore: ObservableObject {
     }
 
     private static func formatPreview(content: String, objectName: String, extra: [String: Any] = [:], duration: Int = 0) -> String {
+        if objectName.contains(":withdraw:")
+            || objectName.lowercased() == "withdraw"
+            || (objectName == "RC:InfoNtf" && str(extra["notiType"]) == "noti_withdraw") {
+            return "撤回了一条消息"
+        }
         switch objectName {
         case "RC:ImgMsg": return "[图片]"
         case "RC:VcMsg": return duration > 0 ? "[语音] \(duration)\"" : "[语音]"

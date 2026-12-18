@@ -109,7 +109,10 @@ data class OAChatMessage(
         (objectName == "FW:CustomMsg" && pushType == "weaver_shakeMsg") || objectName == "weaver_shakeMsg"
     val isNoShakeHint: Boolean get() = objectName == "no-shake"
     val isWithdrawMessage: Boolean get() =
-        objectName == ":withdraw:" || (objectName == "RC:InfoNtf" && notiType == "noti_withdraw")
+        objectName == ":withdraw:"
+            || objectName.contains(":withdraw:")
+            || objectName.equals("withdraw", ignoreCase = true)
+            || (objectName == "RC:InfoNtf" && notiType == "noti_withdraw")
     val isDeletedMessage: Boolean get() = objectName == ":deleted:"
     val isSystemBannerMessage: Boolean get() =
         isShakeMessage || isNoShakeHint || isWithdrawMessage || isDeletedMessage
@@ -219,7 +222,8 @@ data class OAChatUiState(
     val lastShakePeerId: String? = null,
     val onlineStatusByUser: Map<String, OAOnlineState> = emptyMap(),
     val myEmpProfile: OAEmpUserDetail? = null,
-    val workCondPresets: List<OAWorkCondPreset> = emptyList()
+    val workCondPresets: List<OAWorkCondPreset> = emptyList(),
+    val withdrawingMsgIds: Set<String> = emptySet()
 ) {
     val totalUnreadCount: Int get() = conversations.sumOf { it.unreadCount.coerceAtLeast(0) }
     fun onlineState(userId: String): OAOnlineState = onlineStatusByUser[userId] ?: OAOnlineState.OFFLINE
@@ -235,7 +239,8 @@ private data class OAEmpIMSession(
     val msgDomain: String,
     val wsHost: String,
     val wsPort: Int,
-    val wsEncrypt: Boolean
+    val wsEncrypt: Boolean,
+    val revokeLimitSec: Int? = null
 ) {
     val xmppNode: String get() = "$userId|${udid.lowercase(Locale.ROOT)}"
     val fullJID: String get() = "$xmppNode@$msgDomain/mobile"
@@ -274,10 +279,23 @@ object OAIMClient {
     private var reconnectJob: Job? = null
     private val connectMutex = Mutex()
 
+    private sealed class WithdrawServerOutcome {
+        data object Acknowledged : WithdrawServerOutcome()
+        data class Rejected(val reason: String) : WithdrawServerOutcome()
+        data object Timeout : WithdrawServerOutcome()
+    }
+
+    private sealed class WithdrawVerifyResult {
+        data class Confirmed(val withdrawUserId: String, val withdrawFromUserId: String) : WithdrawVerifyResult()
+        data object StillActive : WithdrawVerifyResult()
+        data object Unknown : WithdrawVerifyResult()
+    }
+
     private var handshakeDeferred: CompletableDeferred<Unit>? = null
     private var handshakeStage = 0 // 0=idle,1=open1,2=feat1,3=chal,4=auth,5=open2,6=feat2,7=bind,8=sess,9=ready
     private val pendingIQs = ConcurrentHashMap<String, CompletableDeferred<ParsedStanza>>()
     private val pendingOutgoing = ConcurrentHashMap<String, Pair<String, Job>>()
+    private val pendingWithdraws = ConcurrentHashMap<String, CompletableDeferred<WithdrawServerOutcome>>()
     @Volatile private var manualDisconnect = false
     @Volatile private var conflictDisconnect = false
     @Volatile private var reconnectAttempt = 0
@@ -289,6 +307,10 @@ object OAIMClient {
 
     fun setSendReadReceipts(enabled: Boolean) {
         _state.update { it.copy(sendReadReceipts = enabled) }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessage = null) }
     }
 
     fun enterConversation(conversation: OAChatConversation) {
@@ -351,6 +373,11 @@ object OAIMClient {
         out.forEach { (msgId, pair) ->
             pair.second.cancel()
             markMessageSent(pair.first, msgId, "连接断开，未确认送达")
+        }
+        val withdraws = pendingWithdraws.toMap()
+        pendingWithdraws.clear()
+        withdraws.forEach { (_, d) ->
+            d.complete(WithdrawServerOutcome.Rejected("连接已断开"))
         }
         _state.update { it.copy(isConnected = false) }
     }
@@ -438,6 +465,22 @@ object OAIMClient {
                 val title = item.optString("targetname").ifEmpty { "同事 $peerId" }
                 val timeMs = item.optString("lasttime").toLongOrNull() ?: 0L
                 val unread = item.optString("unreadcount").toIntOrNull() ?: 0
+                val sendId = item.optString("sendId")
+                val displayContent = if (
+                    objName.contains(":withdraw:")
+                    || objName.equals("withdraw", ignoreCase = true)
+                    || (objName.isEmpty() && rawContent.trim().equals("withdraw", ignoreCase = true))
+                ) {
+                    formatWithdrawText(
+                        fromUserId = sendId,
+                        withdrawUserId = "",
+                        withdrawFromUserId = "",
+                        myUserId = myId,
+                        peerTitle = title
+                    )
+                } else {
+                    formatPreview(rawContent, objName)
+                }
 
                 if (targetType == 0) singleIds.add(peerId)
                 parsed.add(
@@ -446,9 +489,9 @@ object OAIMClient {
                         targetId = targetId,
                         targetType = targetType,
                         title = title,
-                        lastContent = formatPreview(rawContent, objName),
+                        lastContent = displayContent,
                         lastTimeMs = timeMs,
-                        lastSendId = item.optString("sendId"),
+                        lastSendId = sendId,
                         lastMsgId = item.optString("msgid"),
                         unreadCount = unread
                     )
@@ -538,9 +581,20 @@ object OAIMClient {
                 val nextConvs = cur.conversations.map { c ->
                     if (c.id == conversation.id) {
                         val last = list.lastOrNull()
+                        val lastText = when {
+                            last == null -> c.lastContent
+                            last.isWithdrawMessage -> formatWithdrawText(
+                                fromUserId = last.fromUserId,
+                                withdrawUserId = last.withdrawUserId,
+                                withdrawFromUserId = last.withdrawFromUserId,
+                                myUserId = session.userId,
+                                peerTitle = c.title
+                            )
+                            else -> last.content
+                        }
                         c.copy(
                             unreadCount = 0,
-                            lastContent = last?.content ?: c.lastContent,
+                            lastContent = lastText,
                             lastTimeMs = maxOf(c.lastTimeMs, last?.sendTimeMs ?: 0L)
                         )
                     } else c
@@ -631,10 +685,16 @@ object OAIMClient {
     }
 
     /**
-     * 撤回消息（对齐官方泛微 E-Mobile RC:InfoNtf noti_withdraw 协议，支持撤回自己或对方的消息）
+     * 撤回消息（先发服务端并等待真实回执与历史库二次验证，确认成功后再改为已撤回，绝不假撤回）
      */
     suspend fun withdrawMessage(msg: OAChatMessage, conversation: OAChatConversation) {
         if (msg.isWithdrawMessage || msg.isDeletedMessage) return
+        if (_state.value.withdrawingMsgIds.contains(msg.id)) return
+        if (msg.isSending || msg.sendError != null) {
+            _state.update { it.copy(errorMessage = "撤回失败：该消息尚未成功送达") }
+            return
+        }
+        _state.update { it.copy(withdrawingMsgIds = it.withdrawingMsgIds + msg.id) }
         try {
             manualDisconnect = false
             conflictDisconnect = false
@@ -661,15 +721,135 @@ object OAIMClient {
                 "${conversation.id}|${session.udid.lowercase(Locale.ROOT)}@${session.msgDomain}"
             }
             val stanza = "<message id='${escapeAttr(msg.id)}' to='${escapeAttr(toJID)}' from='${escapeAttr(session.fullJID)}' type='chat' xmlns='jabber:client'><body>${escapeText(body.toString())}</body></message>"
-            withContext(Dispatchers.IO) { wsSendText(stanza) }
-            applyLocalWithdraw(
-                peerId = conversation.id,
-                targetMsgId = msg.id,
-                withdrawUserId = session.userId,
-                withdrawFromUserId = msg.fromUserId
-            )
+
+            val def = CompletableDeferred<WithdrawServerOutcome>()
+            pendingWithdraws[msg.id] = def
+            try {
+                withContext(Dispatchers.IO) { wsSendText(stanza) }
+            } catch (e: Exception) {
+                pendingWithdraws.remove(msg.id)
+                throw e
+            }
+
+            val outcome = withTimeoutOrNull(8_000L) { def.await() } ?: run {
+                pendingWithdraws.remove(msg.id)
+                WithdrawServerOutcome.Timeout
+            }
+
+            when (outcome) {
+                is WithdrawServerOutcome.Rejected -> {
+                    val reason = outcome.reason.trim()
+                    _state.update { it.copy(errorMessage = if (reason.isEmpty()) "撤回失败" else "撤回失败：$reason") }
+                    return
+                }
+                WithdrawServerOutcome.Timeout -> {
+                    _state.update { it.copy(errorMessage = "撤回失败：服务端未响应") }
+                    return
+                }
+                WithdrawServerOutcome.Acknowledged -> Unit
+            }
+
+            // 收到回执后再做轻量历史库校验，防止服务端静默拒绝导致刷新恢复
+            delay(250L)
+            when (val verified = verifyMessageWithdrawnOnServer(msg, conversation, session)) {
+                is WithdrawVerifyResult.Confirmed -> {
+                    applyLocalWithdraw(
+                        peerId = conversation.id,
+                        targetMsgId = msg.id,
+                        withdrawUserId = verified.withdrawUserId.ifEmpty { session.userId },
+                        withdrawFromUserId = verified.withdrawFromUserId.ifEmpty { msg.fromUserId }
+                    )
+                }
+                WithdrawVerifyResult.StillActive -> {
+                    val limit = session.revokeLimitSec
+                    val errMsg = when {
+                        !isFromMe -> "撤回失败：服务端不允许撤回对方消息"
+                        limit != null && limit > 0 && msg.sendTimeMs > 0L &&
+                            ((System.currentTimeMillis() - msg.sendTimeMs) / 1000L) >= limit ->
+                            "撤回失败：已超过可撤回时限（${formatDurationLimit(limit)}）"
+                        else -> "撤回失败"
+                    }
+                    _state.update { it.copy(errorMessage = errMsg) }
+                }
+                WithdrawVerifyResult.Unknown -> {
+                    _state.update { it.copy(errorMessage = "撤回失败") }
+                }
+            }
         } catch (e: Exception) {
-            _state.update { it.copy(errorMessage = "撤回消息失败：${e.message}") }
+            val m = e.message?.trim().orEmpty()
+            _state.update { it.copy(errorMessage = if (m.isEmpty()) "撤回失败" else "撤回失败：$m") }
+        } finally {
+            _state.update { it.copy(withdrawingMsgIds = it.withdrawingMsgIds - msg.id) }
+        }
+    }
+
+    private suspend fun verifyMessageWithdrawnOnServer(
+        msg: OAChatMessage,
+        conversation: OAChatConversation,
+        session: OAEmpIMSession
+    ): WithdrawVerifyResult {
+        suspend fun probe(lastTime: Long, pageSize: Int): WithdrawVerifyResult? {
+            val q = JSONObject()
+                .put("targetId", conversation.id)
+                .put("targetType", conversation.targetType)
+                .put("fromUserId", session.userId)
+                .put("lastTime", lastTime)
+                .put("pageSize", pageSize)
+                .put("isEM7", true)
+            val iq = sendIQ("http://weaver.com.cn/history", "get", q.toString())
+            val obj = runCatching { JSONObject(iq.queryText.ifBlank { "{}" }) }.getOrNull() ?: return WithdrawVerifyResult.Unknown
+            val arr = obj.optJSONArray("history") ?: return WithdrawVerifyResult.Unknown
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val parsed = parseHistoryItem(item, conversation.id) ?: continue
+                if (parsed.id == msg.id) {
+                    return if (parsed.isWithdrawMessage) {
+                        WithdrawVerifyResult.Confirmed(parsed.withdrawUserId, parsed.withdrawFromUserId)
+                    } else {
+                        WithdrawVerifyResult.StillActive
+                    }
+                }
+            }
+            return null
+        }
+
+        return runCatching {
+            val nowMs = System.currentTimeMillis()
+            val upper = if (msg.sendTimeMs > 0L) maxOf(msg.sendTimeMs + 60_000L, nowMs + 10_000L) else nowMs * 2L
+            probe(upper, 25)?.let { return@runCatching it }
+            if (msg.sendTimeMs > 0L) {
+                probe(msg.sendTimeMs + 5_000L, 10)?.let { return@runCatching it }
+            }
+            WithdrawVerifyResult.Unknown
+        }.getOrDefault(WithdrawVerifyResult.Unknown)
+    }
+
+    private fun formatDurationLimit(seconds: Int): String =
+        if (seconds >= 60 && seconds % 60 == 0) "${seconds / 60} 分钟" else "$seconds 秒"
+
+    fun formatWithdrawText(
+        fromUserId: String,
+        withdrawUserId: String,
+        withdrawFromUserId: String,
+        myUserId: String,
+        peerTitle: String
+    ): String {
+        val safePeer = peerTitle.trim().ifEmpty { "对方" }
+        val actor = withdrawUserId.ifEmpty { fromUserId }
+        val originalOwner = withdrawFromUserId.ifEmpty { fromUserId }
+        if (actor.isEmpty()) return "撤回了一条消息"
+        return if (actor == myUserId) {
+            if (originalOwner.isNotEmpty() && originalOwner != myUserId) {
+                "你撤回了 $safePeer 的一条消息"
+            } else {
+                "你撤回了一条消息"
+            }
+        } else {
+            if (originalOwner == myUserId) {
+                "$safePeer 撤回了你的一条消息"
+            } else {
+                "$safePeer 撤回了一条消息"
+            }
         }
     }
 
@@ -725,7 +905,16 @@ object OAIMClient {
             }
             val nextConvs = cur.conversations.map { c ->
                 if (c.id == peerId && (c.lastMsgId == targetMsgId || nextMap[peerId]?.lastOrNull()?.id == targetMsgId)) {
-                    c.copy(lastContent = "撤回了一条消息")
+                    val lastM = nextMap[peerId]?.lastOrNull()
+                    c.copy(
+                        lastContent = formatWithdrawText(
+                            fromUserId = lastM?.fromUserId ?: withdrawFromUserId,
+                            withdrawUserId = withdrawUserId,
+                            withdrawFromUserId = withdrawFromUserId,
+                            myUserId = cur.currentUserId,
+                            peerTitle = c.title
+                        )
+                    )
                 } else c
             }
             cur.copy(messagesByPeer = nextMap, conversations = nextConvs)
@@ -1209,8 +1398,11 @@ object OAIMClient {
         val userName = loginRes.optString("base_user_name")
         val udid = tokenRes.optString("msg_udid")
         val encrypt = tokenRes.optInt("pc_encrypt", 0) == 1
+        val revokeLimit = if (tokenRes.has("revoke_limit")) {
+            tokenRes.optString("revoke_limit").toIntOrNull()
+        } else null
 
-        OAEmpIMSession(empBase, accessToken, userId, userName, udid, msgToken, domain, host, port, encrypt)
+        OAEmpIMSession(empBase, accessToken, userId, userName, udid, msgToken, domain, host, port, encrypt, revokeLimit)
     }
 
     private fun fetchSimpleProfiles(ids: List<String>, session: OAEmpIMSession): Map<String, Triple<String, String, String>> {
@@ -1342,6 +1534,11 @@ object OAIMClient {
         out.forEach { (msgId, pair) ->
             pair.second.cancel()
             markMessageSent(pair.first, msgId, "连接断开，未确认送达")
+        }
+        val withdraws = pendingWithdraws.toMap()
+        pendingWithdraws.clear()
+        withdraws.forEach { (_, d) ->
+            d.complete(WithdrawServerOutcome.Rejected("连接已断开"))
         }
         if (conflictDisconnect) {
             _state.update { it.copy(errorMessage = "当前账号已在其他手机端登录，点击重连可重新上线") }
@@ -1782,6 +1979,10 @@ object OAIMClient {
         val toAttr = stanza.attrs["to"] ?: ""
 
         if (msgType == "headline") {
+            pendingWithdraws.remove(xmppId)?.let { def ->
+                def.complete(WithdrawServerOutcome.Acknowledged)
+                return
+            }
             pendingOutgoing.remove(xmppId)?.let { (peerId, timeoutJob) ->
                 timeoutJob.cancel()
                 markMessageSent(peerId, xmppId, null)
@@ -1789,11 +1990,18 @@ object OAIMClient {
             return
         }
         if (msgType == "error") {
+            val bodyErr = stanza.bodyText.trim()
+            val xmlErr = stanza.errorText.trim()
+            val err = if (bodyErr.isNotEmpty()) bodyErr else xmlErr
+            pendingWithdraws.remove(xmppId)?.let { def ->
+                def.complete(WithdrawServerOutcome.Rejected(err))
+                return
+            }
             pendingOutgoing.remove(xmppId)?.let { (peerId, timeoutJob) ->
                 timeoutJob.cancel()
-                val err = stanza.errorText.trim().ifEmpty { "服务端拒绝发送" }
-                markMessageSent(peerId, xmppId, err)
-                _state.update { it.copy(errorMessage = "消息发送失败：$err") }
+                val displayErr = err.ifEmpty { "服务端拒绝发送" }
+                markMessageSent(peerId, xmppId, displayErr)
+                _state.update { it.copy(errorMessage = "消息发送失败：$displayErr") }
             }
             return
         }
@@ -2290,7 +2498,7 @@ object OAIMClient {
         read: Boolean,
         peerHasRead: Boolean
     ): OAChatMessage {
-        val objName = body.optString("objectName")
+        val rawObjName = body.optString("objectName")
         val extra = when (val raw = body.opt("extra")) {
             is JSONObject -> raw
             is String -> runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
@@ -2300,6 +2508,11 @@ object OAIMClient {
         val pushType = extra.optString("pushType")
         val replyMsgId = extra.optString("reply_msg_id")
         val notiType = extra.optString("notiType")
+        val objName = if (
+            rawObjName.contains(":withdraw:")
+            || rawObjName.equals("withdraw", ignoreCase = true)
+            || (rawObjName == "RC:InfoNtf" && notiType == "noti_withdraw")
+        ) ":withdraw:" else rawObjName
         val withdrawId = extra.optString("withdrawId")
         val withdrawUserId = extra.optString("withdrawUserId")
         val withdrawFromUserId = extra.optString("withdrawFromUserId")
@@ -2339,22 +2552,30 @@ object OAIMClient {
         )
     }
 
-    private fun formatPreview(content: String, objName: String, extra: JSONObject = JSONObject(), duration: Int = 0): String = when (objName) {
-        "RC:ImgMsg" -> "[图片]"
-        "RC:VcMsg" -> if (duration > 0) "[语音] $duration\"" else "[语音]"
-        "FW:attachmentMsg" -> {
-            val name = extra.optString("file_name").ifEmpty { extra.optString("fileName").ifEmpty { content } }
-            val ext = extra.optString("file_type").ifEmpty { name.substringAfterLast('.', "") }.lowercase(Locale.ROOT)
-            val tag = if (ext in setOf("mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv")) "[视频]" else "[文件]"
-            if (name.isEmpty()) tag else "$tag $name"
+    private fun formatPreview(content: String, objName: String, extra: JSONObject = JSONObject(), duration: Int = 0): String {
+        if (objName.contains(":withdraw:")
+            || objName.equals("withdraw", ignoreCase = true)
+            || (objName == "RC:InfoNtf" && extra.optString("notiType") == "noti_withdraw")
+        ) {
+            return "撤回了一条消息"
         }
-        "FW:CustomMsg" -> if (extra.optString("pushType") == "weaver_shakeMsg") "[抖一抖]" else content.ifEmpty { "[自定义消息]" }
-        "weaver_shakeMsg" -> "[抖一抖]"
-        "RC:LBSMsg" -> "[位置]"
-        "FW:LinkMsg" -> content.ifEmpty { "[链接]" }
-        ":withdraw:" -> "撤回了一条消息"
-        "RC:InfoNtf" -> if (extra.optString("notiType") == "noti_withdraw") "撤回了一条消息" else content.ifEmpty { "[通知]" }
-        else -> content.ifEmpty { "[消息]" }
+        return when (objName) {
+            "RC:ImgMsg" -> "[图片]"
+            "RC:VcMsg" -> if (duration > 0) "[语音] $duration\"" else "[语音]"
+            "FW:attachmentMsg" -> {
+                val name = extra.optString("file_name").ifEmpty { extra.optString("fileName").ifEmpty { content } }
+                val ext = extra.optString("file_type").ifEmpty { name.substringAfterLast('.', "") }.lowercase(Locale.ROOT)
+                val tag = if (ext in setOf("mp4", "mov", "m4v", "webm", "3gp", "avi", "mkv")) "[视频]" else "[文件]"
+                if (name.isEmpty()) tag else "$tag $name"
+            }
+            "FW:CustomMsg" -> if (extra.optString("pushType") == "weaver_shakeMsg") "[抖一抖]" else content.ifEmpty { "[自定义消息]" }
+            "weaver_shakeMsg" -> "[抖一抖]"
+            "RC:LBSMsg" -> "[位置]"
+            "FW:LinkMsg" -> content.ifEmpty { "[链接]" }
+            ":withdraw:" -> "撤回了一条消息"
+            "RC:InfoNtf" -> if (extra.optString("notiType") == "noti_withdraw") "撤回了一条消息" else content.ifEmpty { "[通知]" }
+            else -> content.ifEmpty { "[消息]" }
+        }
     }
 
     private fun queryFileName(context: Context, uri: Uri): String {

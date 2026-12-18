@@ -189,6 +189,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearIMError() {
+        OAIMClient.clearError()
+    }
+
     suspend fun fetchOAContactDetail(
         userId: String,
         fallbackTitle: String = "",

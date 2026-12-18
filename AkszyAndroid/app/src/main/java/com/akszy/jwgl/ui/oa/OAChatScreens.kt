@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -74,6 +75,7 @@ import com.akszy.jwgl.data.OAContactPerson
 import com.akszy.jwgl.network.OAChatConversation
 import com.akszy.jwgl.network.OAChatMessage
 import com.akszy.jwgl.network.OAChatUiState
+import com.akszy.jwgl.network.OAIMClient
 import com.akszy.jwgl.network.OAOnlineState
 import com.akszy.jwgl.viewmodel.MainViewModel
 import com.akszy.jwgl.viewmodel.OAUiState
@@ -523,16 +525,13 @@ fun OAChatThreadScreen(
 
     fun withdrawBannerText(m: OAChatMessage): String {
         if (m.isDeletedMessage) return "消息已删除"
-        val myId = chat.currentUserId
-        val actor = m.withdrawUserId.ifEmpty { m.fromUserId }
-        val originalOwner = m.withdrawFromUserId.ifEmpty { m.fromUserId }
-        return when {
-            actor == myId && originalOwner != myId && originalOwner.isNotEmpty() ->
-                "你撤回了 ${liveConv.title} 的一条消息"
-            actor == myId -> "你撤回了一条消息"
-            originalOwner == myId -> "${liveConv.title} 撤回了你的一条消息"
-            else -> "${liveConv.title} 撤回了一条消息"
-        }
+        return OAIMClient.formatWithdrawText(
+            fromUserId = m.fromUserId,
+            withdrawUserId = m.withdrawUserId,
+            withdrawFromUserId = m.withdrawFromUserId,
+            myUserId = chat.currentUserId,
+            peerTitle = liveConv.title
+        )
     }
 
     Scaffold(
@@ -1019,18 +1018,19 @@ fun OAChatThreadScreen(
             }
         }
     ) { padding ->
+        Box(modifier = Modifier.fillMaxSize().padding(padding)) {
         if (chat.loadingHistoryPeerId == conversation.id && messages.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
         } else if (messages.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("暂无历史记录，在下方发一句试试吧", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1240,6 +1240,7 @@ fun OAChatThreadScreen(
                             }
                             Spacer(Modifier.height(2.dp))
                             val status = when {
+                                chat.withdrawingMsgIds.contains(msg.id) -> "正在验证撤回… · ${msg.formattedTime()}"
                                 msg.isSending -> "发送中… · ${msg.formattedTime()}"
                                 msg.sendError != null -> "${msg.sendError} · ${msg.formattedTime()}"
                                 isMine && !conversation.isGroup -> "${if (msg.peerHasRead) "已读" else "未读"} · ${msg.formattedTime()}"
@@ -1258,6 +1259,49 @@ fun OAChatThreadScreen(
                     }
                 }
             }
+        }
+        chat.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = 4.dp,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        err,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { vm.clearIMError() },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "关闭提示",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
         }
     }
 
@@ -1310,7 +1354,7 @@ fun OAChatThreadScreen(
                     )
                     ListItem(
                         headlineContent = { Text(if (isFromMe) "撤回" else "撤回对方消息") },
-                        leadingContent = { Icon(Icons.Rounded.Undo, contentDescription = null) },
+                        leadingContent = { Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null) },
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {

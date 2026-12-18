@@ -884,29 +884,6 @@ struct OAChatThreadPane: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if let err = chat.errorMessage, !err.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Text(err)
-                                .font(AppFont.f(12))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                            Spacer()
-                            Button {
-                                chat.errorMessage = nil
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .padding(.bottom, 10)
-                    }
-
                     if messages.isEmpty && chat.loadingHistoryPeerId != conversation.id {
                         Text("OA 即时消息 · 给 \(liveConversation.title) 发条信息吧")
                             .font(AppFont.f(12))
@@ -986,7 +963,16 @@ struct OAChatThreadPane: View {
                                             }
                                         }
 
-                                        if msg.isSending {
+                                        if chat.withdrawingMsgIds.contains(msg.id) {
+                                            HStack(spacing: 4) {
+                                                ProgressView()
+                                                    .controlSize(.mini)
+                                                Text("正在验证撤回…")
+                                                    .font(AppFont.f(11))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            .padding(.horizontal, 6)
+                                        } else if msg.isSending {
                                             Text("正在发送…")
                                                 .font(AppFont.f(11))
                                                 .foregroundStyle(.secondary)
@@ -1088,6 +1074,39 @@ struct OAChatThreadPane: View {
         }
         #endif
         .oaContactSheet($peerContactSheet, store: store)
+        .overlay(alignment: .top) {
+            if let err = chat.errorMessage, !err.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(err)
+                        .font(AppFont.f(12.5, .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            chat.errorMessage = nil
+                        }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             appleMessagesComposerBar
         }
@@ -1963,20 +1982,13 @@ struct OAChatThreadPane: View {
 
     private func withdrawBannerText(for msg: OAChatMessage) -> String {
         if msg.isDeletedMessage { return "该消息已删除" }
-        let myId = chat.currentUserId
-        let wUser = msg.withdrawUserId.isEmpty ? msg.fromUserId : msg.withdrawUserId
-        let wFrom = msg.withdrawFromUserId.isEmpty ? msg.fromUserId : msg.withdrawFromUserId
-        if wUser == myId {
-            if wFrom != myId && !wFrom.isEmpty {
-                return "你撤回了 \(liveConversation.title) 的一条消息"
-            }
-            return "你撤回了一条消息"
-        } else {
-            if wFrom == myId {
-                return "\(liveConversation.title) 撤回了你的一条消息"
-            }
-            return "\(liveConversation.title) 撤回了一条消息"
-        }
+        return OAChatStore.formatWithdrawText(
+            fromUserId: msg.fromUserId,
+            withdrawUserId: msg.withdrawUserId,
+            withdrawFromUserId: msg.withdrawFromUserId,
+            myUserId: chat.currentUserId,
+            peerTitle: liveConversation.title
+        )
     }
 
     private func openPeerContactProfile() {
