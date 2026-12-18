@@ -18,10 +18,10 @@ data class LookupSuggestion(
 )
 
 enum class LookupKind(val title: String, val hint: String) {
-    TEACHER("教师", "教师姓名或工号，如 张老师"),
-    CLASS("班级", "班级名称，如 网络26301"),
-    CLASSROOM("教室", "教室名称，如 博远楼102"),
-    COURSE("课程", "课程名称，如 Windows")
+    TEACHER("教师", "教师姓名 / 工号"),
+    CLASS("班级", "班级名称"),
+    CLASSROOM("教室", "教室名称"),
+    COURSE("课程", "课程名称")
 }
 
 // MARK: - 办公 OA 模型

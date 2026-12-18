@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -89,7 +90,7 @@ fun CustomShortcutsDialog(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("搜索教务 / OA / 学工任意入口（支持拼音）") },
+                    placeholder = { Text("搜索功能…", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -104,7 +105,7 @@ fun CustomShortcutsDialog(
                     if (search.isBlank()) {
                         item {
                             Text(
-                                "已添加（点击可调整顺序或移除，想放几个放几个）",
+                                "已选入口 (${draft.size} 项)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold

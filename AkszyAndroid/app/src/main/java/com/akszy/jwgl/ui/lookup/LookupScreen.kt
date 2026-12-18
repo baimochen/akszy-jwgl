@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.akszy.jwgl.data.*
@@ -171,7 +172,7 @@ fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER) {
                         selectedId = ""
                         triggerAutocomplete(it)
                     },
-                    placeholder = { Text(kind.hint) },
+                    placeholder = { Text(kind.hint, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),

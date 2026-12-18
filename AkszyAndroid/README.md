@@ -75,8 +75,8 @@ cd AkszyAndroid
 脚本会自动：
 1. 自动探测本机 JDK 17、`$HOME/Library/Android/sdk` 与本地代理（`127.0.0.1:7897`）；
 2. 运行单元测试 `testDebugUnitTest`；
-3. 编译输出安装包 `AkszyAndroid/AkszyJW-Android-v1.5.0.apk`；
-4. 若检测到已授权的 `adb` 在线设备，自动执行 `adb install -r AkszyJW-Android-v1.5.0.apk`。
+3. 编译输出安装包 `AkszyAndroid/AkszyJW-Android-v1.5.1.apk`；
+4. 若检测到已授权的 `adb` 在线设备，自动执行 `adb install -r AkszyJW-Android-v1.5.1.apk`。
 
 ### 3. 手动 ADB 安装 / 卸载命令
 ```bash
@@ -84,8 +84,8 @@ cd AkszyAndroid
 adb devices -l
 
 # 安装或覆盖升级
-adb install -r AkszyAndroid/AkszyJW-Android-v1.5.0.apk
+adb install -r AkszyAndroid/AkszyJW-Android-v1.5.1.apk
 
 # 如遇签名冲突先卸载再装
-adb uninstall com.akszy.jwgl && adb install AkszyAndroid/AkszyJW-Android-v1.5.0.apk
+adb uninstall com.akszy.jwgl && adb install AkszyAndroid/AkszyJW-Android-v1.5.1.apk
 ```

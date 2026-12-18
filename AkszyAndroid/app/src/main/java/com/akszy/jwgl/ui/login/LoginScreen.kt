@@ -23,6 +23,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -117,7 +118,7 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = state.username,
                         onValueChange = onUsernameChange,
-                        label = { Text("工号 / 学号") },
+                        label = { Text("工号 / 学号", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { Icon(Icons.Rounded.Person, null) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -128,7 +129,7 @@ fun LoginScreen(
                     OutlinedTextField(
                         value = state.password,
                         onValueChange = onPasswordChange,
-                        label = { Text("统一认证密码") },
+                        label = { Text("登录密码", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { Icon(Icons.Rounded.Lock, null) },
                         trailingIcon = {
                             IconButton(onClick = { showPassword = !showPassword }) {
@@ -153,8 +154,7 @@ fun LoginScreen(
                         OutlinedTextField(
                             value = state.captchaCode,
                             onValueChange = onCaptchaChange,
-                            label = { Text("验证码") },
-                            leadingIcon = { Icon(Icons.Rounded.VerifiedUser, null) },
+                            label = { Text("验证码", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = {
@@ -172,7 +172,7 @@ fun LoginScreen(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
                                 .height(48.dp)
-                                .width(136.dp)
+                                .width(118.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                 val bmp = state.captchaBitmap
@@ -202,8 +202,10 @@ fun LoginScreen(
                         Column {
                             Text("记住账号与密码", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "通过 Android KeyStore AES-GCM 加密保存在本机沙盒",
+                                "KeyStore 加密保存本机",
                                 style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

@@ -283,7 +283,7 @@ private fun XGAffairsTab(xgState: XGUiState, onOpenModule: (String, String) -> U
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("模糊搜索学工应用…") },
+            placeholder = { Text("搜索应用…", maxLines = 1, softWrap = false) },
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -341,7 +341,7 @@ private fun XGContactsTab(xgState: XGUiState) {
         OutlinedTextField(
             value = search,
             onValueChange = { search = it },
-            placeholder = { Text("搜索学院名称…") },
+            placeholder = { Text("搜索学院…", maxLines = 1, softWrap = false) },
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),

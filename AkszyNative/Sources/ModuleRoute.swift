@@ -541,7 +541,7 @@ struct QuickShortcutsEditorSheet: View {
                             }
                         }
                     } header: {
-                        Text("已选入口（\(draft.count) 项，可放任意数量）")
+                        Text("已选入口（\(draft.count) 项）")
                     }
                 }
 
@@ -575,7 +575,7 @@ struct QuickShortcutsEditorSheet: View {
                     Text("全部可选功能（\(filteredCandidates.count) 项）")
                 }
             }
-            .searchable(text: $query, prompt: "搜索教务 / OA / 学工功能（支持拼音）")
+            .searchable(text: $query, prompt: "搜索功能")
             .navigationTitle("自定义常用功能")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

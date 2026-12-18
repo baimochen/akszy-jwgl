@@ -168,16 +168,14 @@ struct IOSModulesHubView: View {
                                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                                         .listRowBackground(Color.clear)
                                 } header: {
-                                    Text("教务板块概览")
+                                    Text("教务板块")
                                         .font(.footnote.weight(.semibold))
                                 }
                             }
-                        }
-
-                        let oaCount = filteredOADestinations.count + filteredOAExtraItems.count
-                        if oaCount > 0 {
-                            Section {
-                                if isExpanded("办公 OA") {
+                        } else {
+                            let oaCount = filteredOADestinations.count + filteredOAExtraItems.count
+                            if oaCount > 0 {
+                                Section {
                                     ForEach(filteredOADestinations) { dest in
                                         Button {
                                             navPath.append(.oa(dest))
@@ -194,16 +192,14 @@ struct IOSModulesHubView: View {
                                         }
                                         .buttonStyle(.plain)
                                     }
+                                } header: {
+                                    Text("办公 OA").font(.footnote.weight(.semibold))
                                 }
-                            } header: {
-                                collapsibleHeader(title: "办公 OA", icon: "briefcase.fill", tint: .blue, count: oaCount)
                             }
-                        }
 
-                        let xgCount = filteredXGDestinations.count + filteredXGExtraApps.count
-                        if xgCount > 0 {
-                            Section {
-                                if isExpanded("移动学工") {
+                            let xgCount = filteredXGDestinations.count + filteredXGExtraApps.count
+                            if xgCount > 0 {
+                                Section {
                                     ForEach(filteredXGDestinations) { dest in
                                         Button {
                                             navPath.append(.xg(dest))
@@ -225,15 +221,13 @@ struct IOSModulesHubView: View {
                                         }
                                         .buttonStyle(.plain)
                                     }
+                                } header: {
+                                    Text("移动学工").font(.footnote.weight(.semibold))
                                 }
-                            } header: {
-                                collapsibleHeader(title: "移动学工", icon: "graduationcap.fill", tint: .indigo, count: xgCount)
                             }
-                        }
 
-                        ForEach(filteredGroups) { group in
-                            Section {
-                                if isExpanded(group.name) {
+                            ForEach(filteredGroups) { group in
+                                Section {
                                     ForEach(group.items) { item in
                                         Button {
                                             openItem(title: item.name, path: item.path)
@@ -242,14 +236,9 @@ struct IOSModulesHubView: View {
                                         }
                                         .buttonStyle(.plain)
                                     }
+                                } header: {
+                                    Text(group.name).font(.footnote.weight(.semibold))
                                 }
-                            } header: {
-                                collapsibleHeader(
-                                    title: group.name,
-                                    icon: ModuleRoute.groupIcon(for: group.name),
-                                    tint: ModuleRoute.groupTint(for: group.name),
-                                    count: group.items.count
-                                )
                             }
                         }
                     }
@@ -257,7 +246,7 @@ struct IOSModulesHubView: View {
                 }
             }
             .navigationTitle("教务大厅")
-            .searchable(text: $searchText, prompt: "模糊搜索全部功能（教务 / OA / 学工）…")
+            .searchable(text: $searchText, prompt: "搜索全部功能")
             .refreshable {
                 await store.loadMenuNatively()
             }
@@ -353,7 +342,7 @@ struct IOSModulesHubView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "plus.circle.fill")
                             .foregroundStyle(Color.accentColor)
-                        Text("点击自定义常用功能入口（可放任意数量）")
+                        Text("添加常用功能")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Spacer()

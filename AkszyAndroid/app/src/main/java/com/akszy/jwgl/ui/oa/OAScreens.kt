@@ -319,7 +319,7 @@ private fun OAContactsTab(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索姓名 / 部门 / 手机号…") },
+            placeholder = { Text("搜索联系人…", maxLines = 1, softWrap = false) },
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),

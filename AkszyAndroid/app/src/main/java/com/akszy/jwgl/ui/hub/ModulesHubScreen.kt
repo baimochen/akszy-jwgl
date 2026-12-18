@@ -18,7 +18,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akszy.jwgl.core.FuzzySearch
-import com.akszy.jwgl.core.SessionStorage
 import com.akszy.jwgl.data.*
 import com.akszy.jwgl.ui.components.CustomShortcutsDialog
 import com.akszy.jwgl.ui.components.shortcutIcon
@@ -43,21 +42,11 @@ fun ModulesHubScreen(
     onOpenXGApp: (String, String) -> Unit
 ) {
     var searchText by remember { mutableStateOf("") }
-    var expandedSections by remember { mutableStateOf(SessionStorage.loadExpandedSections()) }
     var showShortcutEditor by remember { mutableStateOf(false) }
     var sheetGroup by remember { mutableStateOf<MenuGroup?>(null) }
 
     val trimmed = searchText.trim()
     val isSearching = trimmed.isNotEmpty()
-
-    fun isExpanded(section: String): Boolean = isSearching || expandedSections.contains(section)
-
-    fun toggleSection(section: String) {
-        val next = expandedSections.toMutableSet()
-        if (next.contains(section)) next.remove(section) else next.add(section)
-        expandedSections = next
-        SessionStorage.saveExpandedSections(next)
-    }
 
     val oaDests = if (isSearching) {
         OADestination.entries.filter { FuzzySearch.matches(trimmed, listOf(it.title, "办公 OA", "oa")) }
@@ -113,7 +102,7 @@ fun ModulesHubScreen(
             OutlinedTextField(
                 value = searchText,
                 onValueChange = { searchText = it },
-                placeholder = { Text("模糊搜索全部功能（教务 / OA / 学工 / 拼音）") },
+                placeholder = { Text("搜索全部功能…", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
                 trailingIcon = {
                     if (searchText.isNotEmpty()) {
@@ -156,7 +145,7 @@ fun ModulesHubScreen(
                                 ) {
                                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Icon(Icons.Rounded.AddCircleOutline, null, tint = MaterialTheme.colorScheme.primary)
-                                        Text("点击添加你自己的常用功能入口", style = MaterialTheme.typography.bodySmall)
+                                        Text("添加常用功能", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             } else {
@@ -206,7 +195,7 @@ fun ModulesHubScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             PlatformBentoCard(
                                 title = "办公 OA",
-                                subtitle = if (oaTodo > 0) "待办 $oaTodo 项 · 工作台/通讯录" else "工作台 · 通讯录 · 消息",
+                                subtitle = if (oaTodo > 0) "待办 $oaTodo 项" else "工作台 · 通讯录",
                                 icon = Icons.Rounded.Work,
                                 tint = Color(0xFF1D4ED8),
                                 modifier = Modifier.weight(1f),
@@ -214,7 +203,7 @@ fun ModulesHubScreen(
                             )
                             PlatformBentoCard(
                                 title = "移动学工",
-                                subtitle = if (xgTodo > 0) "待办 $xgTodo 项 · 请假/统计" else "学工首页 · 请假 · 通讯录",
+                                subtitle = if (xgTodo > 0) "待办 $xgTodo 项" else "首页 · 请假 · 通讯录",
                                 icon = Icons.Rounded.School,
                                 tint = Color(0xFF4F46E5),
                                 modifier = Modifier.weight(1f),
@@ -223,11 +212,11 @@ fun ModulesHubScreen(
                         }
                     }
 
-                    // 3. 哪怕菜单不展开也呈现的 2 列教务功能板块 Bento 卡片网格
+                    // 3. 2 列教务功能板块 Bento 卡片网格（点击卡片弹出清单，不再平铺冗余列表）
                     if (menuGroups.isNotEmpty()) {
                         item(key = "academic-bento-title") {
                             Text(
-                                "教务板块概览（点击卡片直达功能）",
+                                "教务板块",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(top = 4.dp)
@@ -246,84 +235,75 @@ fun ModulesHubScreen(
                             }
                         }
                     }
-
-                    item(key = "full-dir-title") {
-                        Text(
-                            "全部折叠目录",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-                }
-
-                // 可折叠目录（默认全折叠；搜索时自动展开命中项）
-                val oaTotal = oaDests.size + oaExtras.size
-                if (oaTotal > 0) {
-                    item(key = "header-oa") {
-                        CollapsibleSectionCard(
-                            title = "办公 OA",
-                            icon = Icons.Rounded.Work,
-                            tint = Color(0xFF1D4ED8),
-                            count = oaTotal,
-                            expanded = isExpanded("办公 OA"),
-                            onToggle = { toggleSection("办公 OA") }
-                        ) {
-                            oaDests.forEach { d ->
-                                HubChildRow(title = d.title, icon = oaDestIcon(d), tint = Color(0xFF1D4ED8), tag = "OA") {
-                                    onOpenOADest(d)
+                } else {
+                    // 仅在搜索时展示跨平台匹配列表
+                    val oaTotal = oaDests.size + oaExtras.size
+                    if (oaTotal > 0) {
+                        item(key = "header-oa") {
+                            CollapsibleSectionCard(
+                                title = "办公 OA",
+                                icon = Icons.Rounded.Work,
+                                tint = Color(0xFF1D4ED8),
+                                count = oaTotal,
+                                expanded = true,
+                                onToggle = {}
+                            ) {
+                                oaDests.forEach { d ->
+                                    HubChildRow(title = d.title, icon = oaDestIcon(d), tint = Color(0xFF1D4ED8), tag = "OA") {
+                                        onOpenOADest(d)
+                                    }
                                 }
-                            }
-                            oaExtras.forEach { e ->
-                                HubChildRow(title = e.title, icon = Icons.Rounded.Apps, tint = Color(e.tintHex), tag = "OA") {
-                                    onOpenOAEntry(e)
+                                oaExtras.forEach { e ->
+                                    HubChildRow(title = e.title, icon = Icons.Rounded.Apps, tint = Color(e.tintHex), tag = "OA") {
+                                        onOpenOAEntry(e)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                val xgTotal = xgDests.size + xgExtras.size
-                if (xgTotal > 0) {
-                    item(key = "header-xg") {
-                        CollapsibleSectionCard(
-                            title = "移动学工",
-                            icon = Icons.Rounded.School,
-                            tint = Color(0xFF4F46E5),
-                            count = xgTotal,
-                            expanded = isExpanded("移动学工"),
-                            onToggle = { toggleSection("移动学工") }
-                        ) {
-                            xgDests.forEach { d ->
-                                HubChildRow(title = d.title, icon = xgDestIcon(d), tint = Color(0xFF4F46E5), tag = "学工") {
-                                    onOpenXGDest(d)
+                    val xgTotal = xgDests.size + xgExtras.size
+                    if (xgTotal > 0) {
+                        item(key = "header-xg") {
+                            CollapsibleSectionCard(
+                                title = "移动学工",
+                                icon = Icons.Rounded.School,
+                                tint = Color(0xFF4F46E5),
+                                count = xgTotal,
+                                expanded = true,
+                                onToggle = {}
+                            ) {
+                                xgDests.forEach { d ->
+                                    HubChildRow(title = d.title, icon = xgDestIcon(d), tint = Color(0xFF4F46E5), tag = "学工") {
+                                        onOpenXGDest(d)
+                                    }
                                 }
-                            }
-                            xgExtras.forEach { app ->
-                                HubChildRow(title = app.first, icon = Icons.Rounded.Apps, tint = Color(0xFF4F46E5), tag = "学工") {
-                                    onOpenXGApp(app.first, app.third)
+                                xgExtras.forEach { app ->
+                                    HubChildRow(title = app.first, icon = Icons.Rounded.Apps, tint = Color(0xFF4F46E5), tag = "学工") {
+                                        onOpenXGApp(app.first, app.third)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                items(filteredGroups, key = { "grp-${it.name}" }) { group ->
-                    CollapsibleSectionCard(
-                        title = group.name,
-                        icon = groupIcon(group.name),
-                        tint = groupTint(group.name),
-                        count = group.items.size,
-                        expanded = isExpanded(group.name),
-                        onToggle = { toggleSection(group.name) }
-                    ) {
-                        group.items.forEach { item ->
-                            HubChildRow(
-                                title = item.name,
-                                icon = itemIcon(item.name),
-                                tint = groupTint(group.name),
-                                tag = null
-                            ) { onOpenAcademicItem(item) }
+                    items(filteredGroups, key = { "grp-${it.name}" }) { group ->
+                        CollapsibleSectionCard(
+                            title = group.name,
+                            icon = groupIcon(group.name),
+                            tint = groupTint(group.name),
+                            count = group.items.size,
+                            expanded = true,
+                            onToggle = {}
+                        ) {
+                            group.items.forEach { item ->
+                                HubChildRow(
+                                    title = item.name,
+                                    icon = itemIcon(item.name),
+                                    tint = groupTint(group.name),
+                                    tag = null
+                                ) { onOpenAcademicItem(item) }
+                            }
                         }
                     }
                 }
@@ -428,7 +408,7 @@ private fun AcademicBentoCard(
                 }
             }
             Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(preview, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(preview, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
