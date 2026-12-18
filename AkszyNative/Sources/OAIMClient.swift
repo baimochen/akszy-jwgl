@@ -310,10 +310,12 @@ struct OAEmpUserDetail: Equatable {
 /// 跨平台语音录制器（8kHz 16-bit 单声道 PCM 录制后编码为标准 #!AMR\n，同时支持 #!AMR\n -> WAV 解码以实现 iOS/macOS 全平台稳定播放）
 @MainActor
 final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate {
+    static let liveBarCount = 48
+
     @Published var isRecording = false
     @Published var elapsedSeconds: Int = 0
     @Published var lastError: String? = nil
-    @Published var meterLevels: [CGFloat] = Array(repeating: 0.14, count: 24)
+    @Published var meterLevels: [CGFloat] = Array(repeating: 0.06, count: 48)
 
     private var recorder: AVAudioRecorder?
     private var rawPCMURL: URL?
@@ -321,7 +323,8 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
     private var startedAt: Date?
     private var isStarting = false
     private var pendingFinishMode: Bool? = nil // nil=none, false=send, true=cancel
-    private var onDeferredFinish: ((URL, Int) -> Void)?
+    private var onDeferredFinish: ((URL, Int, [CGFloat]) -> Void)?
+    private var rawRecordedLevels: [CGFloat] = []
 
     /// 当前是否已同步具备麦克风权限（已授权时避免挂起等待，确保按住即刻响应）
     static var hasImmediatePermission: Bool {
@@ -352,7 +355,7 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
     }
 
     @discardableResult
-    func startRecording(onDeferredFinish: ((URL, Int) -> Void)? = nil) async -> Bool {
+    func startRecording(onDeferredFinish: ((URL, Int, [CGFloat]) -> Void)? = nil) async -> Bool {
         guard !isRecording && !isStarting else { return true }
         lastError = nil
         pendingFinishMode = nil
@@ -417,19 +420,24 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
             rawPCMURL = url
             startedAt = Date()
             elapsedSeconds = 0
-            meterLevels = Array(repeating: 0.14, count: 24)
+            rawRecordedLevels = []
+            meterLevels = Array(repeating: 0.06, count: Self.liveBarCount)
             isRecording = true
             isStarting = false
 
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 0.045, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, let startedAt = self.startedAt, self.isRecording else { return }
                     self.elapsedSeconds = max(0, Int(Date().timeIntervalSince(startedAt)))
                     if let r = self.recorder {
                         r.updateMeters()
                         let power = r.averagePower(forChannel: 0) // -160...0
-                        let norm = CGFloat(max(0.12, min(1.0, (power + 52.0) / 48.0)))
+                        // 安静时保持接近底线圆点（0.06），说话时灵敏跃升至 1.0
+                        let linear = max(0.0, min(1.0, (power + 48.0) / 42.0))
+                        let curved = pow(linear, 1.35)
+                        let norm = CGFloat(max(0.06, min(1.0, curved)))
+                        self.rawRecordedLevels.append(norm)
                         var next = self.meterLevels
                         if !next.isEmpty { next.removeFirst() }
                         next.append(norm)
@@ -445,12 +453,11 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
                 if pendingCancel {
                     _ = stopRecording(cancel: true)
                 } else {
-                    // 短促点击后若刚刚完成启动，留 0.25s 采样避免空帧
                     Task { @MainActor [weak self] in
                         try? await Task.sleep(nanoseconds: 220_000_000)
                         guard let self else { return }
                         if let res = self.stopRecording(cancel: false) {
-                            deferredCb?(res.url, res.duration)
+                            deferredCb?(res.url, res.duration, res.bars)
                         }
                     }
                 }
@@ -465,7 +472,7 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
         }
     }
 
-    func stopRecording(cancel: Bool = false) -> (url: URL, duration: Int)? {
+    func stopRecording(cancel: Bool = false) -> (url: URL, duration: Int, bars: [CGFloat])? {
         if isStarting && !isRecording {
             pendingFinishMode = cancel
             return nil
@@ -474,12 +481,14 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
         timer = nil
         onDeferredFinish = nil
         let dur = max(1, Int(round(Date().timeIntervalSince(startedAt ?? Date()))))
+        let captured = Self.resampleBars(rawRecordedLevels, targetCount: 36)
         recorder?.stop()
         recorder = nil
         isRecording = false
         elapsedSeconds = 0
         startedAt = nil
-        meterLevels = Array(repeating: 0.14, count: 24)
+        rawRecordedLevels = []
+        meterLevels = Array(repeating: 0.06, count: Self.liveBarCount)
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -495,11 +504,66 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
             lastError = "语音编码为 AMR 失败"
             return nil
         }
-        return (amrURL, dur)
+        return (amrURL, dur, captured)
+    }
+
+    nonisolated static func resampleBars(_ samples: [CGFloat], targetCount: Int = 36) -> [CGFloat] {
+        guard targetCount > 0 else { return [] }
+        guard !samples.isEmpty else {
+            return Array(repeating: 0.08, count: targetCount)
+        }
+        var out: [CGFloat] = []
+        out.reserveCapacity(targetCount)
+        let n = samples.count
+        for i in 0..<targetCount {
+            let start = (i * n) / targetCount
+            let end = max(start + 1, ((i + 1) * n) / targetCount)
+            var peak: CGFloat = 0.06
+            for j in start..<min(n, end) {
+                if samples[j] > peak { peak = samples[j] }
+            }
+            out.append(peak)
+        }
+        return out
+    }
+
+    nonisolated static func computeWaveformBars(fromWAVData wav: Data, targetCount: Int = 34) -> [CGFloat] {
+        guard wav.count > 44, targetCount > 0 else {
+            return Array(repeating: 0.14, count: max(1, targetCount))
+        }
+        let pcmBytes = wav.count - 44
+        let sampleCount = pcmBytes / 2
+        guard sampleCount > 0 else { return Array(repeating: 0.14, count: targetCount) }
+        var peaks = [CGFloat](repeating: 0.06, count: targetCount)
+        wav.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.advanced(by: 44).assumingMemoryBound(to: Int16.self) else { return }
+            var globalMax: Int32 = 1
+            var bucketMax = [Int32](repeating: 0, count: targetCount)
+            for i in 0..<targetCount {
+                let s = (i * sampleCount) / targetCount
+                let e = max(s + 1, ((i + 1) * sampleCount) / targetCount)
+                let step = max(1, (e - s) / 32)
+                var m: Int32 = 0
+                var j = s
+                while j < min(sampleCount, e) {
+                    let v = abs(Int32(base[j]))
+                    if v > m { m = v }
+                    j += step
+                }
+                bucketMax[i] = m
+                if m > globalMax { globalMax = m }
+            }
+            let denom = max(Double(globalMax), 1800.0)
+            for i in 0..<targetCount {
+                let ratio = Double(bucketMax[i]) / denom
+                peaks[i] = CGFloat(max(0.06, min(1.0, pow(ratio, 0.85))))
+            }
+        }
+        return peaks
     }
 
     /// 将标准 #!AMR\n 语音数据解码为 8kHz 16-bit 单声道 WAV（保证 iOS / macOS 的 AVAudioPlayer 100% 可播放）
-    static func decodeAMRToWAVData(_ amrData: Data) -> Data? {
+    nonisolated static func decodeAMRToWAVData(_ amrData: Data) -> Data? {
         guard amrData.count > 6, amrData.starts(with: Data("#!AMR\n".utf8)) else { return nil }
         var pcmPtr: UnsafeMutablePointer<Int16>? = nil
         var sampleCount: Int = 0
@@ -741,6 +805,10 @@ final class OAChatStore: ObservableObject {
     @Published var shakeEventCount: Int = 0
     @Published var lastShakePeerId: String? = nil
     @Published var playingVoiceMsgId: String? = nil
+    @Published var playingVoiceProgress: Double = 0
+    @Published var playingVoiceCurrentTime: TimeInterval = 0
+    @Published var playingVoiceDuration: TimeInterval = 0
+    @Published var waveformBarsByMsgId: [String: [CGFloat]] = [:]
     @Published var onlineStatusByUser: [String: OAOnlineState] = [:]
     @Published var myEmpProfile: OAEmpUserDetail? = nil
     @Published var workCondPresets: [OAWorkCondPreset] = []
@@ -1354,7 +1422,7 @@ final class OAChatStore: ObservableObject {
     }
 
     /// 发送语音消息（RC:VcMsg）
-    func sendVoiceMessage(to conversation: OAChatConversation, audioURL: URL, durationSec: Int) async {
+    func sendVoiceMessage(to conversation: OAChatConversation, audioURL: URL, durationSec: Int, waveformBars: [CGFloat]? = nil) async {
         guard let audioData = try? Data(contentsOf: audioURL), !audioData.isEmpty else {
             errorMessage = "读取录音文件失败"
             return
@@ -1362,6 +1430,11 @@ final class OAChatStore: ObservableObject {
         let b64 = audioData.base64EncodedString()
         let safeDur = max(1, durationSec)
         let msgId = UUID().uuidString.lowercased()
+        if let bars = waveformBars, !bars.isEmpty {
+            waveformBarsByMsgId[msgId] = bars
+        } else if let wav = OAVoiceRecorder.decodeAMRToWAVData(audioData) {
+            waveformBarsByMsgId[msgId] = OAVoiceRecorder.computeWaveformBars(fromWAVData: wav, targetCount: 34)
+        }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         let pendingMsg = OAChatMessage(
             id: msgId,
@@ -1600,6 +1673,28 @@ final class OAChatStore: ObservableObject {
         return Self.decodeBase64Payload(msg.imageBase64)
     }
 
+    func ensureWaveformBars(for message: OAChatMessage) {
+        guard message.isVoiceMessage, waveformBarsByMsgId[message.id] == nil else { return }
+        let msgId = message.id
+        let localPath = message.localFilePath
+        let preDecodedB64 = Self.decodeBase64Payload(message.voiceBase64)
+        Task.detached(priority: .utility) { [weak self] in
+            var raw: Data? = nil
+            if !localPath.isEmpty, FileManager.default.fileExists(atPath: localPath) {
+                raw = try? Data(contentsOf: URL(fileURLWithPath: localPath))
+            }
+            if raw == nil || raw?.isEmpty == true {
+                raw = preDecodedB64
+            }
+            guard let payload = raw, payload.starts(with: Data("#!AMR\n".utf8)),
+                  let wav = OAVoiceRecorder.decodeAMRToWAVData(payload) else { return }
+            let bars = OAVoiceRecorder.computeWaveformBars(fromWAVData: wav, targetCount: 34)
+            await MainActor.run { [weak self] in
+                self?.waveformBarsByMsgId[msgId] = bars
+            }
+        }
+    }
+
     func togglePlayPreviewAudio(url: URL) {
         if playingVoiceMsgId == "__preview__" {
             stopVoicePlayback()
@@ -1634,19 +1729,13 @@ final class OAChatStore: ObservableObject {
             }
             voicePlayer = player
             playingVoiceMsgId = "__preview__"
-            voicePlayCheckTask = Task { [weak self] in
-                while !Task.isCancelled, let self, let p = self.voicePlayer {
-                    if !p.isPlaying {
-                        self.playingVoiceMsgId = nil
-                        self.voicePlayer = nil
-                        break
-                    }
-                    try? await Task.sleep(nanoseconds: 160_000_000)
-                }
-            }
+            playingVoiceDuration = max(0.1, player.duration)
+            playingVoiceCurrentTime = 0
+            playingVoiceProgress = 0
+            startVoicePlaybackTicker()
         } catch {
             errorMessage = "试听失败：\(error.localizedDescription)"
-            playingVoiceMsgId = nil
+            stopVoicePlayback()
         }
     }
 
@@ -1686,12 +1775,19 @@ final class OAChatStore: ObservableObject {
                 let playableURL: URL
                 if payload.starts(with: Data("#!AMR\n".utf8)) {
                     let wavURL = cacheDir.appendingPathComponent("\(message.id).wav")
+                    var wavDataCache: Data? = nil
                     if !FileManager.default.fileExists(atPath: wavURL.path) {
                         guard let wavData = OAVoiceRecorder.decodeAMRToWAVData(payload) else {
                             errorMessage = "AMR 语音解码失败"
                             return
                         }
                         try wavData.write(to: wavURL)
+                        wavDataCache = wavData
+                    } else if waveformBarsByMsgId[message.id] == nil {
+                        wavDataCache = try? Data(contentsOf: wavURL)
+                    }
+                    if let w = wavDataCache, waveformBarsByMsgId[message.id] == nil {
+                        waveformBarsByMsgId[message.id] = OAVoiceRecorder.computeWaveformBars(fromWAVData: w, targetCount: 34)
                     }
                     playableURL = wavURL
                 } else if let rawURL, rawURL.pathExtension.lowercased() != "amr" {
@@ -1719,19 +1815,30 @@ final class OAChatStore: ObservableObject {
                 }
                 voicePlayer = player
                 playingVoiceMsgId = message.id
-                voicePlayCheckTask = Task { [weak self] in
-                    while !Task.isCancelled, let self, let p = self.voicePlayer {
-                        if !p.isPlaying {
-                            self.playingVoiceMsgId = nil
-                            self.voicePlayer = nil
-                            break
-                        }
-                        try? await Task.sleep(nanoseconds: 200_000_000)
-                    }
-                }
+                playingVoiceDuration = max(0.1, player.duration)
+                playingVoiceCurrentTime = 0
+                playingVoiceProgress = 0
+                startVoicePlaybackTicker()
             } catch {
                 errorMessage = "语音播放失败：\(error.localizedDescription)"
-                playingVoiceMsgId = nil
+                stopVoicePlayback()
+            }
+        }
+    }
+
+    private func startVoicePlaybackTicker() {
+        voicePlayCheckTask?.cancel()
+        voicePlayCheckTask = Task { [weak self] in
+            while !Task.isCancelled, let self, let p = self.voicePlayer {
+                if !p.isPlaying {
+                    self.stopVoicePlayback()
+                    break
+                }
+                let dur = max(0.1, p.duration)
+                self.playingVoiceDuration = dur
+                self.playingVoiceCurrentTime = p.currentTime
+                self.playingVoiceProgress = min(1.0, max(0.0, p.currentTime / dur))
+                try? await Task.sleep(nanoseconds: 40_000_000)
             }
         }
     }
@@ -1742,6 +1849,9 @@ final class OAChatStore: ObservableObject {
         voicePlayer?.stop()
         voicePlayer = nil
         playingVoiceMsgId = nil
+        playingVoiceProgress = 0
+        playingVoiceCurrentTime = 0
+        playingVoiceDuration = 0
     }
 
     private func uploadMedia(
