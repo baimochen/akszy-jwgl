@@ -264,6 +264,7 @@ fun SettingsScreen(
     val oaState by vm.oa.collectAsState()
     var showAccounts by remember { mutableStateOf(false) }
     var showProfileEditor by remember { mutableStateOf(false) }
+    var showAppSettings by remember { mutableStateOf(false) }
     var avatarBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val profile = chatState.myEmpProfile
@@ -451,68 +452,26 @@ fun SettingsScreen(
             }
 
             item {
-                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("OA 消息后台保活通知", fontWeight = FontWeight.Bold)
-                                Text(
-                                    "保持通知栏常驻服务，息屏或退到后台时也能收到 OA 私信提醒",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(checked = keepAlive, onCheckedChange = vm::setKeepAliveEnabled)
+                OutlinedCard(
+                    onClick = { showAppSettings = true },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Settings, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("设置", fontWeight = FontWeight.Medium)
+                            Text(
+                                "消息通知保活、已读隐私、安全保护与版本信息",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        HorizontalDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("向对方显示消息已读状态", fontWeight = FontWeight.Bold)
-                                Text(
-                                    "关闭后，你点开同事私信不会回传已读（对方显示未读），但本地红点与角标仍正常清除",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(checked = chatState.sendReadReceipts, onCheckedChange = vm::setSendReadReceipts)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.BatteryChargingFull, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("前往系统电池优化设置（设为无限制）")
-                        }
-                    }
-                }
-            }
-
-            item {
-                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Rounded.Shield, null, tint = Color(0xFF0F766E))
-                            Text("只读安全保护", fontWeight = FontWeight.Bold)
-                        }
-                        Text(
-                            "个人调课送审、教室借用申请、成绩录入、修改密码等写接口均强制拦截为只读预览，不会向服务器发送真实写入。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            item {
-                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("版本信息", modifier = Modifier.weight(1f))
-                        Text("Android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -527,6 +486,99 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Logout, null)
                     Spacer(Modifier.width(8.dp))
                     Text("退出登录")
+                }
+            }
+        }
+    }
+
+    if (showAppSettings) {
+        Dialog(
+            onDismissRequest = { showAppSettings = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("设置", fontWeight = FontWeight.Bold) },
+                        navigationIcon = {
+                            IconButton(onClick = { showAppSettings = false }) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                            }
+                        }
+                    )
+                }
+            ) { innerPadding ->
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(innerPadding),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("OA 消息后台保活通知", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "保持通知栏常驻服务，息屏或退到后台时也能收到 OA 私信提醒",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(checked = keepAlive, onCheckedChange = vm::setKeepAliveEnabled)
+                                }
+                                HorizontalDivider()
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("向对方显示消息已读状态", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "关闭后，你点开同事私信不会回传已读（对方显示未读），但本地红点与角标仍正常清除",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(checked = chatState.sendReadReceipts, onCheckedChange = vm::setSendReadReceipts)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.BatteryChargingFull, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("前往系统电池优化设置（设为无限制）")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.Shield, null, tint = Color(0xFF0F766E))
+                                    Text("只读安全保护", fontWeight = FontWeight.Bold)
+                                }
+                                Text(
+                                    "个人调课送审、教室借用申请、成绩录入、修改密码等写接口均强制拦截为只读预览，不会向服务器发送真实写入。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("版本信息", modifier = Modifier.weight(1f))
+                                Text("Android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             }
         }

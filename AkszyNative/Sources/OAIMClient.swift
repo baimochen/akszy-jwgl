@@ -932,6 +932,13 @@ final class OAChatStore: ObservableObject {
         }
     }
 
+    private static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
     func ensureConnectedAndRefresh() async {
         isManualDisconnect = false
         isConflictDisconnect = false
@@ -941,7 +948,9 @@ final class OAChatStore: ObservableObject {
             try await connectIfNeeded()
             await refreshConversations()
         } catch {
-            errorMessage = error.localizedDescription
+            if !Self.isCancellationError(error) {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -993,8 +1002,17 @@ final class OAChatStore: ObservableObject {
         defer { isLoadingConversations = false }
         do {
             try await connectIfNeeded()
+            let iq: OAXMLNode
+            do {
+                iq = try await sendIQ(xmlns: "http://weaver.com.cn/getConversation", type: "get", jsonBody: "{}")
+            } catch {
+                if Self.isCancellationError(error) { return }
+                // 若旧 WebSocket 连接在后台已静默失效，自动重建连接并重试一次
+                tearDownTransport()
+                try await connectIfNeeded()
+                iq = try await sendIQ(xmlns: "http://weaver.com.cn/getConversation", type: "get", jsonBody: "{}")
+            }
             guard let session = empSession else { return }
-            let iq = try await sendIQ(xmlns: "http://weaver.com.cn/getConversation", type: "get", jsonBody: "{}")
             let rawText = iq.firstChild(named: "query")?.text ?? "{}"
             guard let data = rawText.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

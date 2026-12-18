@@ -485,45 +485,78 @@ fun OAChatThreadScreen(
     Scaffold(
         modifier = Modifier.offset { IntOffset(shakeOffsetX.value.roundToInt(), 0) },
         topBar = {
-            val online = if (!conversation.isGroup) chat.onlineState(conversation.id) else OAOnlineState.OFFLINE
+            val liveConv = chat.conversations.firstOrNull { it.id == conversation.id } ?: conversation
+            val online = if (!liveConv.isGroup) chat.onlineState(liveConv.id) else OAOnlineState.OFFLINE
+            val isTeacher = !liveConv.isGroup && (
+                liveConv.position.contains("教师") || liveConv.position.contains("老师")
+                    || liveConv.position.contains("讲师") || liveConv.position.contains("教授")
+                    || liveConv.position.contains("辅导员") || liveConv.position.contains("教研")
+                )
+            val statusLine = when {
+                liveConv.workStatus.isNotEmpty() -> liveConv.workStatus
+                liveConv.isGroup -> "群聊"
+                online.isOnline -> "在线"
+                else -> "离线"
+            }
             TopAppBar(
                 title = {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
+                            if (isTeacher) {
+                                Icon(
+                                    Icons.Rounded.School,
+                                    contentDescription = "教师",
+                                    tint = Color(0xFF007AFF),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             Text(
-                                conversation.title,
+                                liveConv.title,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (!conversation.isGroup) {
+                            if (!liveConv.isGroup && online.isOnline) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(if (online.isOnline) Color(0xFF22C55E) else MaterialTheme.colorScheme.outlineVariant)
-                                    )
-                                    Text(
-                                        online.badgeText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (online.isOnline) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
+                                    if (online == OAOnlineState.MOBILE || online == OAOnlineState.BOTH) {
+                                        Icon(
+                                            Icons.Rounded.Smartphone,
+                                            contentDescription = "手机在线",
+                                            tint = Color(0xFF16A34A),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    if (online == OAOnlineState.PC || online == OAOnlineState.BOTH) {
+                                        Icon(
+                                            Icons.Rounded.Laptop,
+                                            contentDescription = "电脑在线",
+                                            tint = Color(0xFF16A34A),
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
-                        val meta = listOf(conversation.position, conversation.workStatus).filter { it.isNotEmpty() }.joinToString(" · ")
-                        if (meta.isNotEmpty()) {
-                            Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        Text(
+                            statusLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (liveConv.workStatus.isNotEmpty()) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else if (online.isOnline) {
+                                Color(0xFF16A34A)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 },
                 navigationIcon = {

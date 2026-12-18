@@ -218,7 +218,7 @@ struct OAChatWorkspaceView: View {
                 if mobileSegment == .chat {
                     iosConversationList
                 } else {
-                    OAContactsView(store: store)
+                    OAContactsView(store: store, externalSearchText: $searchText)
                         .environment(\.oaStartDirectChat) { conv in
                             mobileSegment = .chat
                             pushedConv = conv
@@ -226,6 +226,14 @@ struct OAChatWorkspaceView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .automatic),
+                prompt: mobileSegment == .chat ? "搜索同事 / 消息" : "搜索姓名 / 部门 / 手机号…"
+            )
+            .onChange(of: mobileSegment) { _, _ in
+                searchText = ""
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -482,9 +490,10 @@ struct OAChatWorkspaceView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .searchable(text: $searchText, prompt: "搜索同事 / 消息")
         .refreshable {
-            await chat.ensureConnectedAndRefresh()
+            await Task { @MainActor in
+                await chat.ensureConnectedAndRefresh()
+            }.value
         }
     }
 }
@@ -1137,119 +1146,74 @@ struct OAChatThreadPane: View {
         #endif
     }
 
-    #if os(iOS)
-    /// 固定在顶部导航栏中：始终展示头像、姓名、在线状态（手机在线/电脑在线/双端在线/离线）与个人工作状态（学习中 等）
-    private var iosThreadHeaderPrincipal: some View {
+    private func isTeacherPosition(_ position: String) -> Bool {
+        let p = position.trimmingCharacters(in: .whitespacesAndNewlines)
+        return p.contains("教师") || p.contains("老师") || p.contains("讲师")
+            || p.contains("教授") || p.contains("辅导员") || p.contains("教研")
+    }
+
+    /// 统一的聊天顶部双行抬头（无头像）：
+    /// 第一行：[教师图标] 姓名 [手机在线图标][电脑在线图标]
+    /// 第二行：个人状态（如「学习中」）或 在线/离线
+    private func threadHeaderStack(alignment: HorizontalAlignment) -> some View {
         let conv = liveConversation
         let online = conv.isGroup ? OAOnlineState.offline : chat.onlineState(for: conv.id)
-        let statusParts = [
-            conv.isGroup ? "" : online.badgeText,
-            conv.workStatus,
-            conv.workStatus.isEmpty ? conv.position : "",
-        ].filter { !$0.isEmpty }
+        let statusLine: String = {
+            if !conv.workStatus.isEmpty { return conv.workStatus }
+            if conv.isGroup { return "群聊" }
+            return online.isOnline ? "在线" : "离线"
+        }()
 
-        return HStack(spacing: 8) {
-            ZStack(alignment: .bottomTrailing) {
-                Group {
-                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conv.avatarPath) {
-                        Image(platformImage: img).resizable().scaledToFill()
-                    } else {
-                        Circle()
-                            .fill(Self.iMessageBlue.opacity(0.16))
-                            .overlay {
-                                Text(conv.shortTitle)
-                                    .font(AppFont.f(11, .semibold))
-                                    .foregroundStyle(Self.iMessageBlue)
-                            }
-                    }
+        return VStack(alignment: alignment, spacing: 2) {
+            HStack(spacing: 5) {
+                if !conv.isGroup && isTeacherPosition(conv.position) {
+                    Image(systemName: "graduationcap.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Self.iMessageBlue)
                 }
-                .frame(width: 30, height: 30)
-                .clipShape(Circle())
 
-                if !conv.isGroup && online.isOnline {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 8.5, height: 8.5)
-                        .overlay(Circle().stroke(Color(UIColor.systemBackground), lineWidth: 1.5))
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 1) {
                 Text(conv.title)
-                    .font(AppFont.f(14.5, .semibold))
+                    .font(AppFont.f(15, .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
-                if !statusParts.isEmpty {
-                    HStack(spacing: 4) {
-                        if !conv.isGroup {
-                            Circle()
-                                .fill(online.isOnline ? Color.green : Color.secondary.opacity(0.45))
-                                .frame(width: 6, height: 6)
+                if !conv.isGroup && online.isOnline {
+                    HStack(spacing: 3) {
+                        if online == .mobile || online == .both {
+                            Image(systemName: "iphone")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.green)
                         }
-                        Text(statusParts.joined(separator: " · "))
-                            .font(AppFont.f(11))
-                            .foregroundStyle(online.isOnline ? Color.green : .secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                        if online == .pc || online == .both {
+                            Image(systemName: "laptopcomputer")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.green)
+                        }
                     }
                 }
             }
+
+            Text(statusLine)
+                .font(AppFont.f(11))
+                .foregroundStyle(
+                    !conv.workStatus.isEmpty
+                        ? Color.secondary
+                        : (online.isOnline ? Color.green : Color.secondary)
+                )
+                .lineLimit(1)
         }
+    }
+
+    #if os(iOS)
+    private var iosThreadHeaderPrincipal: some View {
+        threadHeaderStack(alignment: .center)
     }
     #endif
 
     #if os(macOS)
     private var macThreadHeader: some View {
-        let conv = liveConversation
-        let online = conv.isGroup ? OAOnlineState.offline : chat.onlineState(for: conv.id)
         return HStack(spacing: 10) {
-            ZStack(alignment: .bottomTrailing) {
-                Group {
-                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conv.avatarPath) {
-                        Image(platformImage: img).resizable().scaledToFill()
-                    } else {
-                        Circle()
-                            .fill(Color.blue.opacity(0.15))
-                            .overlay {
-                                Text(conv.shortTitle)
-                                    .font(AppFont.f(12, .semibold))
-                                    .foregroundStyle(.blue)
-                            }
-                    }
-                }
-                .frame(width: 30, height: 30)
-                .clipShape(Circle())
-
-                if !conv.isGroup && online.isOnline {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 8.5, height: 8.5)
-                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(conv.title)
-                    .font(AppFont.f(14, .bold))
-                let metaParts = [
-                    conv.isGroup ? "" : online.badgeText,
-                    conv.workStatus,
-                    conv.position,
-                ].filter { !$0.isEmpty }
-                if !metaParts.isEmpty {
-                    HStack(spacing: 4) {
-                        if !conv.isGroup {
-                            Circle()
-                                .fill(online.isOnline ? Color.green : Color.secondary.opacity(0.45))
-                                .frame(width: 6, height: 6)
-                        }
-                        Text(metaParts.joined(separator: " · "))
-                            .font(AppFont.f(11))
-                            .foregroundStyle(online.isOnline ? Color.green : .secondary)
-                    }
-                }
-            }
+            threadHeaderStack(alignment: .leading)
             Spacer()
             if chat.loadingHistoryPeerId == conversation.id {
                 ProgressView().scaleEffect(0.75)
@@ -2367,16 +2331,66 @@ private struct OADirectChatSheet: View {
 
 struct OAContactsView: View {
     @ObservedObject var store: OAStore
+    var externalSearchText: Binding<String>? = nil
 
-    @State private var searchText = ""
+    @State private var localSearchText = ""
     @State private var searchResults: [OAContactPerson] = []
     @State private var recentContacts: [OAContactPerson] = []
     @State private var searching = false
     @State private var selectedPerson: OAContactPerson?
+    @State private var searchDebounceTask: Task<Void, Never>? = nil
+
+    private var activeSearchText: String {
+        externalSearchText?.wrappedValue ?? localSearchText
+    }
 
     var body: some View {
+        contactsList
+            .modifier(OptionalSearchableModifier(
+                enabled: externalSearchText == nil,
+                text: $localSearchText,
+                prompt: "搜索姓名 / 部门 / 手机号…"
+            ))
+            .onChange(of: activeSearchText) { _, q in
+                searchDebounceTask?.cancel()
+                let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    searchResults = []
+                    searching = false
+                    return
+                }
+                searchDebounceTask = Task {
+                    try? await Task.sleep(nanoseconds: 260_000_000)
+                    guard !Task.isCancelled else { return }
+                    await runSearch(query: trimmed)
+                }
+            }
+            .onSubmit(of: .search) {
+                let q = activeSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task { await runSearch(query: q) }
+            }
+            .refreshable {
+                await Task { @MainActor in
+                    await store.loadOverview(force: true)
+                    await loadRecent()
+                    let q = activeSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !q.isEmpty {
+                        await runSearch(query: q)
+                    }
+                }.value
+            }
+            .task {
+                await store.loadOverview()
+                if recentContacts.isEmpty {
+                    await loadRecent()
+                }
+            }
+            .oaContactSheet($selectedPerson, store: store)
+    }
+
+    private var contactsList: some View {
         List {
-            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !activeSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Section("搜索结果（\(searchResults.count)）") {
                     if searching {
                         HStack { Spacer(); ProgressView("正在搜索…"); Spacer() }
@@ -2434,25 +2448,6 @@ struct OAContactsView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .searchable(text: $searchText, prompt: "搜索姓名 / 部门 / 手机号…")
-        .onChange(of: searchText) { _, q in
-            if q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                searchResults = []
-            }
-        }
-        .onSubmit(of: .search) {
-            Task { await runSearch() }
-        }
-        .refreshable {
-            await loadRecent()
-        }
-        .task {
-            await store.loadOverview()
-            if recentContacts.isEmpty {
-                await loadRecent()
-            }
-        }
-        .oaContactSheet($selectedPerson, store: store)
     }
 
     private func entryRow(title: String, icon: String, tint: Color) -> some View {
@@ -2477,12 +2472,26 @@ struct OAContactsView: View {
         }
     }
 
-    private func runSearch() async {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func runSearch(query: String) async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         searching = true
         defer { searching = false }
         searchResults = (try? await store.fetchContactsByCmd("search", keyword: q)) ?? []
+    }
+}
+
+private struct OptionalSearchableModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var text: String
+    let prompt: String
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $text, prompt: prompt)
+        } else {
+            content
+        }
     }
 }
 
@@ -2544,7 +2553,12 @@ struct OAMyDepartmentView: View {
         .listStyle(.insetGrouped)
         #endif
         .searchable(text: $searchText, prompt: "搜索部门成员…")
-        .refreshable { await load() }
+        .refreshable {
+            await Task { @MainActor in
+                await store.loadOverview(force: true)
+                await load()
+            }.value
+        }
         .task {
             await store.loadOverview()
             await load()
@@ -2669,7 +2683,11 @@ struct OAOrgTreeView: View {
         #if os(iOS)
         .listStyle(.insetGrouped)
         #endif
-        .refreshable { await loadRoot() }
+        .refreshable {
+            await Task { @MainActor in
+                await loadRoot()
+            }.value
+        }
         .task {
             if categories.isEmpty { await loadRoot() }
         }
