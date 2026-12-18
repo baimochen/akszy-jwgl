@@ -444,6 +444,44 @@ struct HomeView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
+                // OA 即时私信（来自 E-Mobile 7 IM 网关）
+                if !oaStore.chat.conversations.isEmpty {
+                    ForEach(oaStore.chat.conversations.prefix(2)) { conv in
+                        Button {
+                            onOpenOA(.messages)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: conv.unreadCount > 0 ? "bubble.left.and.exclamationmark.bubble.right.fill" : "bubble.left.and.bubble.right.fill")
+                                    .font(AppFont.f(12))
+                                    .foregroundStyle(conv.unreadCount > 0 ? .red : .blue)
+                                Text("\(conv.title)：\(conv.lastContent)")
+                                    .font(AppFont.f(11.5, .medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if conv.unreadCount > 0 {
+                                    Text("\(conv.unreadCount) 未读")
+                                        .font(AppFont.f(10, .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.red, in: Capsule())
+                                } else {
+                                    Text("OA 私信")
+                                        .font(AppFont.f(10, .semibold))
+                                        .foregroundStyle(.blue)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.blue.opacity(0.12), in: Capsule())
+                                }
+                            }
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
                 // OA 待办与未读消息入口
                 Button {
                     onOpenOA(todoCount > 0 ? .todo : .messages)

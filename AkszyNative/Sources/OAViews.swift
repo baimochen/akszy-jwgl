@@ -148,13 +148,38 @@ struct OAWorkbenchView: View {
     }
 }
 
-// MARK: - OA 消息视图
+// MARK: - OA 消息视图（同事即时通讯 IM + 待办与系统通知）
 
 struct OAMessagesView: View {
     @ObservedObject var store: OAStore
+    @ObservedObject var chat: OAChatStore
     var onOpenTodo: () -> Void
 
+    @State private var mode = 0   // 0=同事私信, 1=待办与通知
     @State private var searchText = ""
+    @State private var selectedConvId: String?
+    @State private var showPeerPicker = false
+
+    init(store: OAStore, onOpenTodo: @escaping () -> Void) {
+        self.store = store
+        self._chat = ObservedObject(wrappedValue: store.chat)
+        self.onOpenTodo = onOpenTodo
+    }
+
+    private var filteredConversations: [OAChatConversation] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return chat.conversations }
+        return chat.conversations.filter {
+            FuzzySearch.matches(q, in: [$0.title, $0.lastContent, $0.position])
+        }
+    }
+
+    private var selectedConversation: OAChatConversation? {
+        if let id = selectedConvId, let hit = chat.conversations.first(where: { $0.id == id }) {
+            return hit
+        }
+        return chat.conversations.first
+    }
 
     private var filteredGroups: [OAMessageGroupItem] {
         let active = store.msgGroups.filter { $0.count > 0 }
@@ -165,6 +190,202 @@ struct OAMessagesView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            #if os(macOS)
+            topSwitcherBar
+            Divider()
+            if mode == 0 {
+                macChatWorkspace
+            } else {
+                noticesList
+            }
+            #else
+            noticesList
+            #endif
+        }
+        .task {
+            await store.loadOverview()
+            if selectedConvId == nil {
+                selectedConvId = chat.conversations.first?.id
+            }
+        }
+        .onChange(of: chat.conversations) { _, next in
+            if selectedConvId == nil, let first = next.first {
+                selectedConvId = first.id
+            }
+        }
+        .sheet(isPresented: $showPeerPicker) {
+            OAChatPeerPickerSheet(store: store) { person in
+                let conv = chat.openOrCreateConversation(with: person)
+                selectedConvId = conv.id
+                showPeerPicker = false
+                Task { await chat.loadHistory(for: conv) }
+            }
+        }
+    }
+
+    #if os(macOS)
+    private var topSwitcherBar: some View {
+        HStack(spacing: 12) {
+            Picker("", selection: $mode) {
+                Text(chat.totalUnreadCount > 0 ? "同事私信 (\(chat.totalUnreadCount))" : "同事私信").tag(0)
+                let noticeCnt = (store.flowCounts["1"] ?? 0) + store.msgCount
+                Text(noticeCnt > 0 ? "待办与系统通知 (\(noticeCnt))" : "待办与系统通知").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 340)
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(chat.isConnected ? Color.green : (chat.isConnecting ? Color.orange : Color.secondary.opacity(0.4)))
+                    .frame(width: 7, height: 7)
+                Text(chat.isConnected ? "IM 已连接" : (chat.isConnecting ? "正在连接…" : "未连接"))
+                    .font(AppFont.f(11))
+                    .foregroundStyle(.secondary)
+            }
+
+            if mode == 0 {
+                Button {
+                    showPeerPicker = true
+                } label: {
+                    Label("发起聊天", systemImage: "square.and.pencil")
+                        .font(AppFont.f(11.5, .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            Button {
+                Task {
+                    await chat.ensureConnectedAndRefresh()
+                    await store.refreshCountsAndMessages()
+                }
+            } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+                    .font(AppFont.f(11.5))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private var macChatWorkspace: some View {
+        HStack(spacing: 0) {
+            // 左侧会话列表
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(AppFont.f(11.5))
+                        .foregroundStyle(.secondary)
+                    TextField("搜索同事 / 聊天记录…", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(AppFont.f(12.5))
+                    if !searchText.isEmpty {
+                        Button { searchText = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(AppFont.f(11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                .padding(10)
+
+                if let err = chat.errorMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .font(AppFont.f(11))
+                        Text(err)
+                            .font(AppFont.f(11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("重连") { Task { await chat.ensureConnectedAndRefresh() } }
+                            .font(AppFont.f(11))
+                            .buttonStyle(.link)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+                }
+
+                Divider()
+
+                if chat.isLoadingConversations && chat.conversations.isEmpty {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在同步会话…")
+                            .font(AppFont.f(12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if filteredConversations.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "bubble.left.and.bubble.right")
+                            .font(.system(size: 30))
+                            .foregroundStyle(.secondary.opacity(0.4))
+                        Text("暂无会话记录")
+                            .font(AppFont.f(13, .medium))
+                            .foregroundStyle(.secondary)
+                        Button("从通讯录找同事聊天") {
+                            showPeerPicker = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding()
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(filteredConversations) { conv in
+                                let active = selectedConversation?.id == conv.id
+                                Button {
+                                    selectedConvId = conv.id
+                                    Task { await chat.loadHistory(for: conv) }
+                                } label: {
+                                    OAConversationListRow(conv: conv, store: store, isSelected: active)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(6)
+                    }
+                }
+            }
+            .frame(width: 268)
+            .background(Color.primary.opacity(0.02))
+
+            Divider()
+
+            // 右侧聊天详情与发送框
+            if let conv = selectedConversation {
+                OAChatThreadPane(store: store, chat: chat, conversation: conv)
+                    .id(conv.id)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "bubble.left.and.text.bubble.right")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.secondary.opacity(0.35))
+                    Text("选择左侧同事查看消息或发送私信")
+                        .font(AppFont.f(13))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+    #endif
+
+    private var noticesList: some View {
         List {
             Section("办公提醒") {
                 Button(action: onOpenTodo) {
@@ -178,7 +399,7 @@ struct OAMessagesView: View {
                             Text("待办事宜")
                                 .font(AppFont.f(14, .semibold))
                                 .foregroundStyle(.primary)
-                            Text("待办 \(store.flowCounts["1"] ?? 0) 项 · 未读消息 \(store.msgCount) 条")
+                            Text("待办 \(store.flowCounts["1"] ?? 0) 项 · 系统消息 \(store.msgCount) 条")
                                 .font(AppFont.f(12))
                                 .foregroundStyle(.secondary)
                         }
@@ -254,14 +475,327 @@ struct OAMessagesView: View {
         }
         #if os(iOS)
         .listStyle(.insetGrouped)
-        #endif
         .searchable(text: $searchText, prompt: "搜索消息…")
+        #endif
         .refreshable {
             await store.refreshCountsAndMessages()
         }
-        .task {
-            await store.loadOverview()
+    }
+}
+
+private struct OAConversationListRow: View {
+    let conv: OAChatConversation
+    @ObservedObject var store: OAStore
+    let isSelected: Bool
+    @State private var avatarImg: PlatformImage?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if let img = avatarImg ?? store.cachedAvatarImage(path: conv.avatarPath) {
+                    Image(platformImage: img).resizable().scaledToFill()
+                } else {
+                    Circle()
+                        .fill((conv.isGroup ? Color.indigo : Color.blue).opacity(0.16))
+                        .overlay {
+                            Text(conv.shortTitle)
+                                .font(AppFont.f(12, .semibold))
+                                .foregroundStyle(conv.isGroup ? .indigo : .blue)
+                        }
+                }
+            }
+            .frame(width: 38, height: 38)
+            .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(conv.title)
+                        .font(AppFont.f(13, .semibold))
+                        .foregroundStyle(isSelected ? .white : .primary)
+                        .lineLimit(1)
+                    if !conv.workStatus.isEmpty {
+                        Text(conv.workStatus)
+                            .font(AppFont.f(10))
+                            .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Text(conv.formattedTime)
+                        .font(AppFont.f(10.5))
+                        .foregroundStyle(isSelected ? .white.opacity(0.8) : .secondary)
+                }
+
+                HStack {
+                    Text(conv.lastContent)
+                        .font(AppFont.f(11.5))
+                        .foregroundStyle(isSelected ? .white.opacity(0.9) : .secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    if conv.unreadCount > 0 {
+                        Text("\(conv.unreadCount)")
+                            .font(AppFont.f(10, .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.red, in: Capsule())
+                    }
+                }
+            }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            isSelected ? Color.accentColor : Color.clear,
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .contentShape(Rectangle())
+        .task(id: conv.avatarPath) {
+            if !conv.avatarPath.isEmpty {
+                avatarImg = await store.loadAvatarImage(path: conv.avatarPath)
+            }
+        }
+    }
+}
+
+struct OAChatThreadPane: View {
+    @ObservedObject var store: OAStore
+    @ObservedObject var chat: OAChatStore
+    let conversation: OAChatConversation
+
+    @State private var draft = ""
+    @State private var peerAvatar: PlatformImage?
+
+    private var messages: [OAChatMessage] {
+        chat.messagesByPeer[conversation.id] ?? []
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 顶部对端信息栏
+            HStack(spacing: 10) {
+                Group {
+                    if let img = peerAvatar ?? store.cachedAvatarImage(path: conversation.avatarPath) {
+                        Image(platformImage: img).resizable().scaledToFill()
+                    } else {
+                        Circle()
+                            .fill(Color.accentColor.opacity(0.16))
+                            .overlay {
+                                Text(conversation.shortTitle)
+                                    .font(AppFont.f(12, .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                    }
+                }
+                .frame(width: 30, height: 30)
+                .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(conversation.title)
+                        .font(AppFont.f(14, .bold))
+                    let meta = [conversation.position, conversation.workStatus].filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(AppFont.f(11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if chat.loadingHistoryPeerId == conversation.id {
+                    ProgressView().scaleEffect(0.75)
+                }
+                Button {
+                    Task { await chat.loadHistory(for: conversation) }
+                } label: {
+                    Label("拉取记录", systemImage: "arrow.clockwise")
+                        .font(AppFont.f(11.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.bar)
+
+            Divider()
+
+            // 消息气泡列表
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        if messages.isEmpty && chat.loadingHistoryPeerId != conversation.id {
+                            Text("暂无历史消息，在下方输入文字即可发送 OA 消息")
+                                .font(AppFont.f(12))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 36)
+                        }
+                        ForEach(messages) { msg in
+                            let isMine = msg.fromUserId == chat.currentUserId
+                            HStack(alignment: .bottom, spacing: 8) {
+                                if isMine { Spacer(minLength: 48) }
+
+                                VStack(alignment: isMine ? .trailing : .leading, spacing: 3) {
+                                    Text(msg.content)
+                                        .font(AppFont.f(13))
+                                        .foregroundStyle(isMine ? .white : .primary)
+                                        .textSelection(.enabled)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            isMine ? Color.accentColor : Color.primary.opacity(0.08),
+                                            in: RoundedRectangle(cornerRadius: 12)
+                                        )
+
+                                    HStack(spacing: 6) {
+                                        if msg.isSending {
+                                            Text("发送中…")
+                                        } else if let err = msg.sendError {
+                                            Text(err).foregroundStyle(.red)
+                                        }
+                                        Text(msg.formattedTime)
+                                    }
+                                    .font(AppFont.f(10))
+                                    .foregroundStyle(.secondary)
+                                }
+
+                                if !isMine { Spacer(minLength: 48) }
+                            }
+                            .id(msg.id)
+                        }
+                    }
+                    .padding(14)
+                }
+                .onChange(of: messages.count) { _, _ in
+                    if let last = messages.last {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    }
+                }
+                .onAppear {
+                    if let last = messages.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+
+            Divider()
+
+            // 底部发送栏
+            HStack(spacing: 10) {
+                TextField("给 \(conversation.title) 发送 OA 消息…", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(AppFont.f(13))
+                    .onSubmit { submit() }
+
+                Button("发送") {
+                    submit()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(12)
+            .background(.bar)
+        }
+        .task(id: conversation.id) {
+            if !conversation.avatarPath.isEmpty {
+                peerAvatar = await store.loadAvatarImage(path: conversation.avatarPath)
+            }
+            await chat.loadHistory(for: conversation)
+        }
+    }
+
+    private func submit() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        draft = ""
+        Task { await chat.sendTextMessage(to: conversation, text: text) }
+    }
+}
+
+private struct OAChatPeerPickerSheet: View {
+    @ObservedObject var store: OAStore
+    var onSelect: (OAContactPerson) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var query = ""
+    @State private var deptPeople: [OAContactPerson] = []
+    @State private var results: [OAContactPerson] = []
+    @State private var loading = true
+
+    private var list: [OAContactPerson] {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? deptPeople : results
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索同事姓名 / 工号 / 手机号…", text: $query)
+                        .textFieldStyle(.plain)
+                        .onSubmit { Task { await search() } }
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                .padding(12)
+
+                Divider()
+
+                if loading {
+                    ProgressView("加载同事列表…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(list) { p in
+                        Button {
+                            onSelect(p)
+                        } label: {
+                            OAContactRow(person: p, store: store) { onSelect(p) }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("选择聊天对象")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .task {
+                deptPeople = (try? await store.fetchContactsByCmd("underling")) ?? []
+                loading = false
+            }
+            .onChange(of: query) { _, val in
+                let q = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                if q.isEmpty { results = []; return }
+                Task { await search() }
+            }
+        }
+        .desktopMinFrame(width: 440, height: 500)
+    }
+
+    private func search() async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        results = (try? await store.fetchContactsByCmd("search", keyword: q)) ?? []
+    }
+}
+
+private struct OADirectChatSheet: View {
+    @ObservedObject var store: OAStore
+    let conversation: OAChatConversation
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            OAChatThreadPane(store: store, chat: store.chat, conversation: conversation)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("关闭") { dismiss() }
+                    }
+                }
+        }
+        .desktopMinFrame(width: 520, height: 560)
     }
 }
 
@@ -776,6 +1310,7 @@ struct OAContactDetailSheet: View {
 
     @State private var avatarImg: PlatformImage?
     @State private var copiedHint = ""
+    @State private var directChatConv: OAChatConversation?
 
     private var orgLine: String {
         [person.department, person.jobTitle].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -816,29 +1351,30 @@ struct OAContactDetailSheet: View {
                     }
                     .padding(.top, 8)
 
-                    // 快捷操作按钮栏（Apple Contacts 风格）
-                    if !person.mobile.isEmpty || !person.email.isEmpty {
-                        HStack(spacing: 10) {
-                            if !person.mobile.isEmpty {
-                                actionPill(title: "拨号", icon: "phone.fill", tint: .green) {
-                                    if let u = URL(string: "tel:\(person.mobile)") {
-                                        PlatformActions.openURL(u)
-                                    }
-                                }
-                                actionPill(title: "信息", icon: "message.fill", tint: .blue) {
-                                    if let u = URL(string: "sms:\(person.mobile)") {
-                                        PlatformActions.openURL(u)
-                                    }
-                                }
-                                actionPill(title: "复制号码", icon: "doc.on.doc.fill", tint: .teal) {
-                                    copyField(person.mobile, label: "已复制手机号")
+                    // 快捷操作按钮栏（Apple Contacts 风格 + OA 私信）
+                    HStack(spacing: 10) {
+                        actionPill(title: "OA 私信", icon: "bubble.left.and.bubble.right.fill", tint: .blue) {
+                            directChatConv = store.chat.openOrCreateConversation(with: person)
+                        }
+                        if !person.mobile.isEmpty {
+                            actionPill(title: "拨号", icon: "phone.fill", tint: .green) {
+                                if let u = URL(string: "tel:\(person.mobile)") {
+                                    PlatformActions.openURL(u)
                                 }
                             }
-                            if !person.email.isEmpty {
-                                actionPill(title: "邮件", icon: "envelope.fill", tint: .indigo) {
-                                    if let u = URL(string: "mailto:\(person.email)") {
-                                        PlatformActions.openURL(u)
-                                    }
+                            actionPill(title: "短信", icon: "message.fill", tint: .teal) {
+                                if let u = URL(string: "sms:\(person.mobile)") {
+                                    PlatformActions.openURL(u)
+                                }
+                            }
+                            actionPill(title: "复制号码", icon: "doc.on.doc.fill", tint: .secondary) {
+                                copyField(person.mobile, label: "已复制手机号")
+                            }
+                        }
+                        if !person.email.isEmpty {
+                            actionPill(title: "邮件", icon: "envelope.fill", tint: .indigo) {
+                                if let u = URL(string: "mailto:\(person.email)") {
+                                    PlatformActions.openURL(u)
                                 }
                             }
                         }
@@ -910,6 +1446,9 @@ struct OAContactDetailSheet: View {
                 if !person.avatarPath.isEmpty {
                     avatarImg = await store.loadAvatarImage(path: person.avatarPath)
                 }
+            }
+            .sheet(item: $directChatConv) { conv in
+                OADirectChatSheet(store: store, conversation: conv)
             }
         }
         .desktopMinFrame(width: 420, height: 440)

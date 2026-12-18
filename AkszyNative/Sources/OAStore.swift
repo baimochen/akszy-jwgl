@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 
@@ -209,10 +210,19 @@ final class OAStore: ObservableObject {
     @Published var loadedOverview = false
     @Published var statusError: String?
 
+    let chat = OAChatStore()
+    private var chatCancellable: AnyCancellable?
     private static let avatarCache = NSCache<NSString, PlatformImage>()
+
+    init() {
+        chatCancellable = chat.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+    }
 
     func reset() {
         OANet.reloadForActiveAccount()
+        chat.reset()
         user = OAUserProfile()
         flowCounts = [:]
         msgCount = 0
@@ -285,9 +295,10 @@ final class OAStore: ObservableObject {
     func refreshCountsAndMessages() async {
         async let flowTask: Void = loadPortalFlowCounts()
         async let msgTask: Void = loadMessageSummary()
+        async let imTask: Void = chat.ensureConnectedAndRefresh()
         async let todoTask: [OATableRow]? = try? fetchWorkflows(scope: .doing)
         async let newsTask: [OATableRow]? = try? fetchNews()
-        let (_, _, todos, news) = await (flowTask, msgTask, todoTask, newsTask)
+        let (_, _, _, todos, news) = await (flowTask, msgTask, imTask, todoTask, newsTask)
         if let todos { recentTodoItems = Array(todos.prefix(5)) }
         if let news { recentNewsItems = Array(news.prefix(5)) }
     }
