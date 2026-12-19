@@ -248,23 +248,37 @@ private struct NativeFormCard: View {
     var onSubmit: ([String: String], [(String, URL)]) -> Void
     var onOpenWeb: () -> Void
 
+    @ObservedObject private var safetyUnlock = AppSafetyUnlock.shared
     @State private var textValues: [String: String] = [:]
     @State private var boolValues: [String: Bool] = [:]
     @State private var fileURLs: [String: URL] = [:]
     @State private var previewItems: [(String, String)]?
+    @State private var showSubmitConfirm = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !form.isReadOnlyQuery {
-                HStack(spacing: 6) {
-                    Image(systemName: "lock.fill").foregroundStyle(.blue)
-                    Text("安全保护：当前表单属于数据提交/修改操作，原生模式仅预览参数，不发送真实请求；如需提交请点「网页模式」。")
-                        .font(AppFont.f(10.5))
-                        .foregroundStyle(.secondary)
+                if safetyUnlock.isUnlocked {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.open.fill").foregroundStyle(.orange)
+                        Text("已通过隐藏口令临时解锁写操作：可预览或直接提交到教务，请核对参数后谨慎操作。")
+                            .font(AppFont.f(10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.fill").foregroundStyle(.blue)
+                        Text("安全保护：当前表单属于数据提交/修改操作，原生模式仅预览参数，不发送真实请求；如需提交请点「网页模式」或先解锁隐藏口令。")
+                            .font(AppFont.f(10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
             }
 
             ForEach(form.visibleFields) { f in
@@ -298,6 +312,23 @@ private struct NativeFormCard: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy)
+                } else if safetyUnlock.isUnlocked {
+                    Button(form.submitLabel.isEmpty ? "提交" : form.submitLabel) {
+                        showSubmitConfirm = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .disabled(busy)
+                    Button("预览参数") {
+                        previewOnly()
+                    }
+                    .buttonStyle(.bordered)
+                    .alert("确认发送真实写请求？", isPresented: $showSubmitConfirm) {
+                        Button("确认提交", role: .destructive) { submit() }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("即将向教务系统提交表单（\(form.jsTarget.isEmpty ? form.action : form.jsTarget)），请确认所有参数无误。")
+                    }
                 } else {
                     Button("预览参数（不提交）") {
                         previewOnly()

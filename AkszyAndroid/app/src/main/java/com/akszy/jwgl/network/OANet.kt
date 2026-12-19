@@ -274,6 +274,18 @@ object OANet {
 
     suspend fun getOAJSON(path: String): JSONObject = requestOAJSON(path, method = "GET", form = null)
 
+    suspend fun getOABytes(pathOrUrl: String): ByteArray? = runCatching {
+        val trimmed = pathOrUrl.trim()
+        if (trimmed.isEmpty()) return null
+        val url = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            URL(trimmed)
+        } else {
+            URL(URL(OA_BASE), trimmed)
+        }
+        val resp = follow(url)
+        if (resp.status == 200 && resp.body.isNotEmpty()) resp.body else null
+    }.getOrNull()
+
     suspend fun postOAJSON(path: String, form: Map<String, String> = emptyMap()): JSONObject =
         requestOAJSON(path, method = "POST", form = form)
 

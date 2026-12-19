@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.akszy.jwgl.BuildConfig
+import com.akszy.jwgl.core.AppReleaseCheckResult
+import com.akszy.jwgl.core.AppUpdateChecker
 import com.akszy.jwgl.core.SafetyLock
 import com.akszy.jwgl.core.SessionStorage
 import com.akszy.jwgl.data.*
@@ -61,8 +63,10 @@ fun GenericAcademicScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val fullPath = if (path.startsWith("http") || path.startsWith("/jsxsd")) path else "/jsxsd$path"
     val fullUrl = if (fullPath.startsWith("http")) fullPath else "${CASClient.JWGL_BASE}$fullPath"
+    val safetyUnlocked by SafetyLock.unlockedFlow.collectAsState()
 
     var loading by remember { mutableStateOf(true) }
     var pageData by remember { mutableStateOf<ParsedPageData?>(null) }
@@ -70,17 +74,25 @@ fun GenericAcademicScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var openWeb by remember { mutableStateOf(false) }
     var safetyPreview by remember { mutableStateOf<SafetyLock.ReadOnlyPreview?>(null) }
+    var editableValues by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var showSubmitConfirm by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var submitResult by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(fullPath) {
         loading = true
         error = null
+        submitResult = null
         runCatching {
             val html = AcademicNet.get(fullPath)
             if (fullPath.contains("jxzl_query")) {
                 weeksList = TimetableParser.parseWeeks(html)
             }
             HTMLHelper.parsePage(html, fullPath)
-        }.onSuccess { pageData = it }.onFailure { error = it.message }
+        }.onSuccess {
+            pageData = it
+            editableValues = it.fields.associate { f -> f.name to f.value }
+        }.onFailure { error = it.message }
         loading = false
     }
 
@@ -153,7 +165,7 @@ fun GenericAcademicScreen(
                     if (isProtected) {
                         item {
                             Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                color = if (safetyUnlocked) Color(0xFFFFF3E0) else MaterialTheme.colorScheme.tertiaryContainer,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -162,37 +174,95 @@ fun GenericAcademicScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Rounded.VerifiedUser, null)
+                                    Icon(
+                                        if (safetyUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.VerifiedUser,
+                                        null,
+                                        tint = if (safetyUnlocked) Color(0xFFE65100) else LocalContentColor.current
+                                    )
                                     Text(
-                                        "已开启写操作安全保护：仅支持只读浏览与参数预览，不会向服务器发送写入提交。",
-                                        style = MaterialTheme.typography.bodySmall
+                                        if (safetyUnlocked) {
+                                            "已通过隐藏口令临时解锁写操作：可修改下方字段并直接提交到教务，请核对后谨慎操作。"
+                                        } else {
+                                            "已开启写操作安全保护：仅支持只读浏览与参数预览，不会向服务器发送写入提交。"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (safetyUnlocked) Color(0xFF4E2600) else LocalContentColor.current
                                     )
                                 }
+                            }
+                        }
+                    }
+                    if (!submitResult.isNullOrEmpty()) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    submitResult.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(12.dp)
+                                )
                             }
                         }
                     }
                     if (pd.fields.isNotEmpty()) {
                         item {
                             OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("页面字段（只读）", fontWeight = FontWeight.Bold)
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        if (isProtected && safetyUnlocked) "页面字段（已解锁可编辑）" else "页面字段（只读）",
+                                        fontWeight = FontWeight.Bold
+                                    )
                                     pd.fields.forEach { f ->
-                                        Row(modifier = Modifier.fillMaxWidth()) {
-                                            Text(f.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                            Text(f.value.ifEmpty { "-" }, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                        if (isProtected && safetyUnlocked) {
+                                            OutlinedTextField(
+                                                value = editableValues[f.name] ?: f.value,
+                                                onValueChange = { v -> editableValues = editableValues + (f.name to v) },
+                                                label = { Text(f.label.ifEmpty { f.name }) },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        } else {
+                                            Row(modifier = Modifier.fillMaxWidth()) {
+                                                Text(f.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                                Text(f.value.ifEmpty { "-" }, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                            }
                                         }
                                     }
                                     if (isProtected) {
-                                        Button(
-                                            onClick = {
-                                                safetyPreview = SafetyLock.ReadOnlyPreview(
-                                                    actionTitle = title,
-                                                    targetPath = pd.formAction ?: fullPath,
-                                                    payloadPreview = pd.fields.associate { it.name to it.value }
-                                                )
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) { Text("只读校验参数预览") }
+                                        if (safetyUnlocked) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Button(
+                                                    onClick = { showSubmitConfirm = true },
+                                                    enabled = !submitting,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text(if (submitting) "提交中…" else "提交到教务") }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        safetyPreview = SafetyLock.ReadOnlyPreview(
+                                                            actionTitle = title,
+                                                            targetPath = pd.formAction ?: fullPath,
+                                                            payloadPreview = editableValues
+                                                        )
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                ) { Text("预览参数") }
+                                            }
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    safetyPreview = SafetyLock.ReadOnlyPreview(
+                                                        actionTitle = title,
+                                                        targetPath = pd.formAction ?: fullPath,
+                                                        payloadPreview = pd.fields.associate { it.name to it.value }
+                                                    )
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) { Text("只读校验参数预览") }
+                                        }
                                     }
                                 }
                             }
@@ -227,6 +297,42 @@ fun GenericAcademicScreen(
                 WebFallbackScreen(title, fullUrl, onBack)
             }
         }
+    }
+
+    if (showSubmitConfirm && pageData != null) {
+        val targetPath = pageData!!.formAction?.takeIf { it.isNotBlank() } ?: fullPath
+        AlertDialog(
+            onDismissRequest = { showSubmitConfirm = false },
+            icon = { Icon(Icons.Rounded.Warning, null, tint = Color(0xFFE65100)) },
+            title = { Text("确认发送真实写请求？") },
+            text = {
+                Text(
+                    "即将向教务接口提交表单：$targetPath\n请确认所有字段填写无误。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSubmitConfirm = false
+                    submitting = true
+                    submitResult = null
+                    scope.launch {
+                        runCatching {
+                            val respHtml = AcademicNet.post(targetPath, editableValues)
+                            HTMLHelper.strip(respHtml).take(180).ifEmpty { "请求已返回（HTTP 200）" }
+                        }.onSuccess { msg ->
+                            submitResult = "已提交，服务器返回：$msg"
+                        }.onFailure { err ->
+                            submitResult = "提交失败：${err.message ?: "未知错误"}"
+                        }
+                        submitting = false
+                    }
+                }) { Text("确认提交", color = Color(0xFFE65100)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSubmitConfirm = false }) { Text("取消") }
+            }
+        )
     }
 
     if (safetyPreview != null) {
@@ -270,6 +376,10 @@ fun SettingsScreen(
     var showAppSettings by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var avatarBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val safetyUnlocked by SafetyLock.unlockedFlow.collectAsState()
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var updateRelease by remember { mutableStateOf<AppReleaseCheckResult?>(null) }
 
     val profile = chatState.myEmpProfile
     val resolvedWorkCode = remember(profile?.workCode, oaState.user.loginId, auth.activeUsername) {
@@ -388,16 +498,6 @@ fun SettingsScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (resolvedWorkCode.isNotEmpty()) {
-                                        Text(
-                                            "工号 $resolvedWorkCode",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
                                 }
                                 if (oaState.loaded || chatState.isConnected || profile != null) {
                                     FilledTonalButton(
@@ -597,11 +697,22 @@ fun SettingsScreen(
                         OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Rounded.Shield, null, tint = Color(0xFF0F766E))
-                                    Text("只读安全保护", fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        if (safetyUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Shield,
+                                        null,
+                                        tint = if (safetyUnlocked) Color(0xFFE65100) else Color(0xFF0F766E)
+                                    )
+                                    Text(
+                                        if (safetyUnlocked) "写操作保护已临时解锁" else "只读安全保护",
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                                 Text(
-                                    "个人调课送审、教室借用申请、成绩录入、修改密码等写接口均强制拦截为只读预览，不会向服务器发送真实写入。",
+                                    if (safetyUnlocked) {
+                                        "当前已通过隐藏口令临时解锁受保护写接口；在工作台再次连续点击 5 次即可重新锁定。"
+                                    } else {
+                                        "个人调课送审、教室借用申请、成绩录入、修改密码等写接口均强制拦截为只读预览，不会向服务器发送真实写入。"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -611,15 +722,89 @@ fun SettingsScreen(
 
                     item {
                         OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                            Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("版本信息", modifier = Modifier.weight(1f))
-                                Text("Android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("版本信息", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                    Text("Android ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                OutlinedButton(
+                                    enabled = !checkingUpdate,
+                                    onClick = {
+                                        checkingUpdate = true
+                                        updateStatusText = null
+                                        scope.launch {
+                                            AppUpdateChecker.check(BuildConfig.VERSION_NAME)
+                                                .onSuccess { res ->
+                                                    if (res.hasUpdate) {
+                                                        updateRelease = res
+                                                        updateStatusText = "发现新版本 ${res.tagName}"
+                                                    } else {
+                                                        updateStatusText = "当前已是最新版本（v${res.currentVersion}）"
+                                                    }
+                                                }
+                                                .onFailure { err ->
+                                                    updateStatusText = "检查失败：${err.message ?: "网络异常"}"
+                                                }
+                                            checkingUpdate = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (checkingUpdate) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("正在检查…")
+                                    } else {
+                                        Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("检查新版本")
+                                    }
+                                }
+                                updateStatusText?.let { status ->
+                                    Text(
+                                        status,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (status.startsWith("发现新版本")) MaterialTheme.colorScheme.primary
+                                        else if (status.startsWith("检查失败")) MaterialTheme.colorScheme.error
+                                        else Color(0xFF0F766E)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (updateRelease != null) {
+        val rel = updateRelease!!
+        AlertDialog(
+            onDismissRequest = { updateRelease = null },
+            icon = { Icon(Icons.Rounded.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("发现新版本 ${rel.tagName}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("当前版本：v${rel.currentVersion} → 最新版本：v${rel.latestVersion}", style = MaterialTheme.typography.labelMedium)
+                    if (rel.notes.isNotEmpty()) {
+                        Text(rel.notes, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val url = rel.downloadUrl
+                    updateRelease = null
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                }) { Text("前往下载") }
+            },
+            dismissButton = {
+                TextButton(onClick = { updateRelease = null }) { Text("稍后") }
+            }
+        )
     }
 
     if (showProfileEditor) {

@@ -337,12 +337,14 @@ object OAIMClient {
             .any { code -> code.reversed().equals(entered, ignoreCase = true) }
         if (matched) {
             _state.update { it.copy(secretRecallUnlocked = true) }
+            com.akszy.jwgl.core.SafetyLock.setUnlocked(true)
         }
         return matched
     }
 
     fun lockSecretRecall() {
         _state.update { it.copy(secretRecallUnlocked = false, autoWithdrawPeerId = null) }
+        com.akszy.jwgl.core.SafetyLock.setUnlocked(false)
     }
 
     fun toggleAutoWithdraw(peerId: String) {
@@ -383,6 +385,7 @@ object OAIMClient {
     fun reset() {
         disconnect()
         empSession = null
+        com.akszy.jwgl.core.SafetyLock.setUnlocked(false)
         _state.update { OAChatUiState(sendReadReceipts = it.sendReadReceipts) }
     }
 

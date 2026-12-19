@@ -1510,11 +1510,17 @@ struct OAChatThreadPane: View {
                             .transition(.scale(scale: 0.7).combined(with: .opacity))
 
                             appleMessagesPreviewPill(preview)
-                                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                                .transition(.asymmetric(
+                                    insertion: .scale(scale: 0.90, anchor: .trailing).combined(with: .opacity),
+                                    removal: .scale(scale: 0.94, anchor: .trailing).combined(with: .opacity)
+                                ))
                         } else if isAudioRecordingUI {
                             // State 2（录音中变粗至 54pt）：纯净液态玻璃粗胶囊 · 100% 横向铺满红色声波 + 红计时 + 浅粉圆底红方块停止钮
                             appleMessagesRecordingPill
-                                .transition(.scale(scale: 0.97).combined(with: .opacity))
+                                .transition(.asymmetric(
+                                    insertion: .scale(scale: 0.86, anchor: .trailing).combined(with: .opacity),
+                                    removal: .scale(scale: 0.94, anchor: .trailing).combined(with: .opacity)
+                                ))
                         } else {
                             // State 1（默认输入态 40pt 细胶囊）：左悬浮 + 圆钮 · 右悬浮输入胶囊
                             Button {
@@ -1589,6 +1595,8 @@ struct OAChatThreadPane: View {
                     persistentAudioGestureHitTarget
                 }
             }
+            .animation(.spring(response: 0.34, dampingFraction: 0.78), value: isAudioRecordingUI)
+            .animation(.spring(response: 0.32, dampingFraction: 0.82), value: recordedPreview != nil)
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .padding(.bottom, 8)
@@ -1624,9 +1632,13 @@ struct OAChatThreadPane: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         if !isHoldingAudioTouch {
-                            isHoldingAudioTouch = true
                             audioTouchDownAt = Date()
                             isCancelVoiceDrag = false
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                                isHoldingAudioTouch = true
+                                showMorePanel = false
+                                isRecordingSession = true
+                            }
                             startVoiceRecordingSession()
                         }
                         let shouldCancel = value.translation.width < -72 || value.translation.height < -60

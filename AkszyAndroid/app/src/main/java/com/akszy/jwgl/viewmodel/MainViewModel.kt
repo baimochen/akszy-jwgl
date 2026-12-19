@@ -779,7 +779,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val searchRes = OANet.postOAJSON("/api/hrm/search/getHrmSearchResult", form)
         val key = searchRes.optString("sessionkey")
         if (key.isEmpty()) return emptyList()
-        val rows = fetchEcTable(key)
+        val rows = fetchEcTable(key, pageSize = 200)
         return rows.map { row ->
             OAContactPerson(
                 id = row.id,
@@ -830,8 +830,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return extractResourceArray(res.opt("datas")).map { parseOAPerson(it) }
     }
 
-    private suspend fun fetchEcTable(sessionKey: String): List<OATableRow> {
-        val res = OANet.postOAJSON("/api/ec/dev/table/datas", mapOf("dataKey" to sessionKey, "current" to "1", "pageSize" to "30"))
+    private suspend fun fetchEcTable(sessionKey: String, pageSize: Int = 30): List<OATableRow> {
+        val res = OANet.postOAJSON(
+            "/api/ec/dev/table/datas",
+            mapOf("dataKey" to sessionKey, "current" to "1", "pageSize" to pageSize.toString())
+        )
         return jsonArrayToRows(res.optJSONArray("datas"), sessionKey)
     }
 
@@ -857,15 +860,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun parseOAPerson(o: JSONObject): OAContactPerson {
         fun clean(k: String) = HTMLHelper.strip(o.optString(k))
+        val name = clean("lastname").ifEmpty { clean("lastnamespan") }.ifEmpty { clean("name") }
+        var shortName = name.takeLast(2)
+        var avatarPath = o.optString("icon")
+            .ifEmpty { o.optString("messagerurl") }
+            .ifEmpty { o.optString("img") }
+        val reqParamsStr = o.optString("requestParams")
+        if (reqParamsStr.isNotEmpty()) {
+            runCatching { JSONObject(reqParamsStr) }.getOrNull()?.let { rp ->
+                val rpShort = rp.optString("shortname").trim()
+                if (rpShort.isNotEmpty()) shortName = rpShort
+                val rpPic = rp.optString("messagerurl").trim()
+                if (rpPic.isNotEmpty()) avatarPath = rpPic
+            }
+        }
         return OAContactPerson(
             id = o.optString("id").ifEmpty { o.optString("userid") },
-            name = clean("lastname").ifEmpty { clean("lastnamespan") }.ifEmpty { clean("name") },
+            name = name,
             workcode = o.optString("workcode"),
             department = clean("departmentname").ifEmpty { clean("departmentidspan") },
             subCompany = clean("subcompanyname").ifEmpty { clean("subcompanyid1span") },
             jobTitle = clean("jobtitlename").ifEmpty { clean("jobtitlespan") }.ifEmpty { clean("jobtitle") },
             mobile = o.optString("mobile"),
-            email = o.optString("email")
+            email = o.optString("email"),
+            avatarPath = avatarPath.trim(),
+            shortName = shortName.ifEmpty { "人" }
         )
     }
 

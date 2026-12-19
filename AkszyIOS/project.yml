@@ -29,8 +29,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.akszy.jwgl.ios
         PRODUCT_NAME: AkszyJW
-        MARKETING_VERSION: "1.5.16"
-        CURRENT_PROJECT_VERSION: "25"
+        MARKETING_VERSION: "1.5.17"
+        CURRENT_PROJECT_VERSION: "26"
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: "$(PROJECT_DIR)/../AkszyNative/Vendor/amrnb/akszy_amr_helper.h"
         HEADER_SEARCH_PATHS:

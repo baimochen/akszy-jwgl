@@ -197,6 +197,7 @@ private struct IOSAccountManagementView: View {
 private struct IOSAppSettingsSubView: View {
     @AppStorage("fontScale") private var fontScale: Double = 1.0
     @AppStorage("oa_send_read_receipts") private var sendReadReceipts = true
+    @ObservedObject private var safetyUnlock = AppSafetyUnlock.shared
 
     @State private var cacheMsg = ""
 
@@ -242,13 +243,15 @@ private struct IOSAppSettingsSubView: View {
 
             Section {
                 HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "shield.checkered")
-                        .foregroundStyle(.green)
+                    Image(systemName: safetyUnlock.isUnlocked ? "lock.open.fill" : "shield.checkered")
+                        .foregroundStyle(safetyUnlock.isUnlocked ? .orange : .green)
                         .font(.title3)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("只读写操作安全护栏已启用")
+                        Text(safetyUnlock.isUnlocked ? "写操作保护已临时解锁" : "只读写操作安全护栏已启用")
                             .font(.subheadline.weight(.semibold))
-                        Text("任何调课送审、修改密码、成绩保存或教务申请提交默认转为本地校验预览，不会向学校服务器发送真实写入。")
+                        Text(safetyUnlock.isUnlocked
+                             ? "当前已通过隐藏口令解锁受保护的写接口；在工作台再次连续点击 5 次即可重新锁定。"
+                             : "任何调课送审、修改密码、成绩保存或教务申请提交默认转为本地校验预览，不会向学校服务器发送真实写入。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -273,6 +276,7 @@ private struct IOSAppSettingsSubView: View {
             Section("关于应用") {
                 LabeledContent("应用名称", value: "阿克苏教务 iOS")
                 LabeledContent("版本", value: appVersionText)
+                AppUpdateCheckRow()
             }
         }
         .navigationTitle("设置")

@@ -921,6 +921,7 @@ final class OAChatStore: ObservableObject {
         notifiedMsgIds.removeAll()
         lastShakeSentAt.removeAll()
         secretRecallUnlocked = false
+        AppSafetyUnlock.shared.isUnlocked = false
         autoWithdrawPeerId = nil
         transientNoticeTask?.cancel()
         transientNoticeTask = nil
@@ -1361,6 +1362,7 @@ final class OAChatStore: ObservableObject {
         }
         if matched {
             secretRecallUnlocked = true
+            AppSafetyUnlock.shared.isUnlocked = true
         }
         return matched
     }
@@ -1382,6 +1384,7 @@ final class OAChatStore: ObservableObject {
 
     func lockSecretRecall() {
         secretRecallUnlocked = false
+        AppSafetyUnlock.shared.isUnlocked = false
         autoWithdrawPeerId = nil
     }
 

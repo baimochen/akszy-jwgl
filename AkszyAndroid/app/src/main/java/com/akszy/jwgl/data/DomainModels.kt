@@ -109,7 +109,9 @@ data class OAContactPerson(
     val subCompany: String,
     val jobTitle: String,
     val mobile: String,
-    val email: String
+    val email: String,
+    val avatarPath: String = "",
+    val shortName: String = ""
 )
 
 data class OAOrgNode(

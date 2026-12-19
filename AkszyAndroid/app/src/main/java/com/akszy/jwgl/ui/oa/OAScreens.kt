@@ -1,8 +1,12 @@
 package com.akszy.jwgl.ui.oa
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,11 +24,15 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.akszy.jwgl.core.FuzzySearch
 import com.akszy.jwgl.data.*
@@ -33,8 +41,13 @@ import com.akszy.jwgl.network.OANet
 import com.akszy.jwgl.ui.components.WebFallbackScreen
 import com.akszy.jwgl.viewmodel.MainViewModel
 import com.akszy.jwgl.viewmodel.OAUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.util.Collections
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -317,8 +330,8 @@ internal fun OAContactsTab(
         if (isPullRefresh) refreshing = true else loading = true
         loadError = null
         runCatching {
-            val newly = vm.fetchOAContacts("newly")
-            if (newly.isNotEmpty()) newly else vm.fetchOAContacts("branch")
+            val newly = runCatching { vm.fetchOAContacts("newly") }.getOrDefault(emptyList())
+            if (newly.isNotEmpty()) newly else vm.fetchOAContacts("underling").take(15)
         }.onSuccess {
             recentPeople = it
         }.onFailure { e ->
@@ -538,7 +551,10 @@ internal fun OAMyDepartmentScreen(
     suspend fun loadMembers(pull: Boolean = false) {
         if (pull) refreshing = true else loading = true
         errorMsg = null
-        runCatching { vm.fetchOAContacts("branch") }
+        if (oaState.user.department.isEmpty() || pull) {
+            vm.loadOAOverview(force = pull)
+        }
+        runCatching { vm.fetchOAContacts("underling") }
             .onSuccess { members = it }
             .onFailure { errorMsg = it.message ?: "获取部门成员失败" }
         loading = false
@@ -557,6 +573,7 @@ internal fun OAMyDepartmentScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = 50.dp,
                 title = {
                     Text(
                         "${oaState.user.department.ifEmpty { "我的部门" }} (${members.size})",
@@ -593,6 +610,20 @@ internal fun OAMyDepartmentScreen(
                         Text(errorMsg ?: "", color = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.height(10.dp))
                         Button(onClick = { scope.launch { loadMembers(false) } }) { Text("重试") }
+                    }
+                    filtered.isEmpty() -> Column(
+                        modifier = Modifier.fillMaxSize().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            if (query.isBlank()) "暂无部门成员数据" else "未匹配到「${query.trim()}」",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (query.isBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(onClick = { scope.launch { loadMembers(true) } }) { Text("重新加载") }
+                        }
                     }
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -834,6 +865,100 @@ private fun OAMessagesTab(oaState: OAUiState, onOpenTodo: () -> Unit) {
     }
 }
 
+private object OAContactAvatarLoader {
+    private val cache = LruCache<String, Bitmap>(180)
+    private val failed = Collections.synchronizedSet(mutableSetOf<String>())
+    private val semaphore = Semaphore(6)
+
+    private fun normalize(rawPath: String): String? {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty() || trimmed.contains("icon_m_wev8") || trimmed.contains("icon_w_wev8")) {
+            return null
+        }
+        return trimmed
+    }
+
+    fun cached(rawPath: String): Bitmap? {
+        val key = normalize(rawPath) ?: return null
+        return cache.get(key)
+    }
+
+    suspend fun load(rawPath: String): Bitmap? {
+        val key = normalize(rawPath) ?: return null
+        cache.get(key)?.let { return it }
+        if (failed.contains(key)) return null
+        return withContext(Dispatchers.IO) {
+            semaphore.withPermit {
+                cache.get(key)?.let { return@withPermit it }
+                if (failed.contains(key)) return@withPermit null
+                val bytes = OANet.getOABytes(key)
+                if (bytes == null || bytes.isEmpty()) {
+                    failed.add(key)
+                    return@withPermit null
+                }
+                val bmp = runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                    var sample = 1
+                    while (bounds.outWidth / sample > 240 || bounds.outHeight / sample > 240) {
+                        sample *= 2
+                    }
+                    BitmapFactory.decodeByteArray(
+                        bytes,
+                        0,
+                        bytes.size,
+                        BitmapFactory.Options().apply { inSampleSize = sample }
+                    )
+                }.getOrNull()
+                if (bmp != null) {
+                    cache.put(key, bmp)
+                } else {
+                    failed.add(key)
+                }
+                bmp
+            }
+        }
+    }
+}
+
+@Composable
+private fun OAContactAvatar(person: OAContactPerson, size: Dp = 42.dp) {
+    val path = person.avatarPath
+    var bitmap by remember(path) { mutableStateOf(OAContactAvatarLoader.cached(path)) }
+    LaunchedEffect(path) {
+        if (bitmap == null && path.isNotBlank()) {
+            bitmap = OAContactAvatarLoader.load(path)
+        }
+    }
+    Surface(
+        modifier = Modifier.size(size),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = person.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(CircleShape)
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                val initials = person.shortName.ifEmpty { person.name.takeLast(2) }.ifEmpty { "人" }
+                Text(
+                    initials,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun PersonRow(p: OAContactPerson, onClick: () -> Unit) {
     OutlinedCard(onClick = onClick, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
@@ -842,20 +967,16 @@ private fun PersonRow(p: OAContactPerson, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(modifier = Modifier.size(40.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(p.name.takeLast(2), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                }
-            }
+            OAContactAvatar(person = p, size = 42.dp)
             Column(modifier = Modifier.weight(1f)) {
-                Text(p.name, fontWeight = FontWeight.SemiBold)
+                Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val meta = listOf(p.department, p.jobTitle).filter { it.isNotEmpty() }.joinToString(" · ")
                 if (meta.isNotEmpty()) {
-                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (p.mobile.isNotEmpty()) {
-                Text(p.mobile, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(p.mobile, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -871,7 +992,15 @@ internal fun PersonDetailDialog(
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(p.name, fontWeight = FontWeight.Bold) },
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OAContactAvatar(person = p, size = 46.dp)
+                Text(p.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (p.subCompany.isNotEmpty()) Text("分部：${p.subCompany}")

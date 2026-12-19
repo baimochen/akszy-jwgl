@@ -90,6 +90,13 @@ struct SettingsView: View {
                                 .font(AppFont.f(10)).foregroundStyle(.secondary)
                         }
 
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("版本与更新").font(AppFont.f(12, .semibold))
+                            AppUpdateCheckRow()
+                        }
+
                     case .account:
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
