@@ -1,5 +1,6 @@
 package com.akszy.jwgl.ui.xg
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,6 +64,22 @@ fun XGHubScreen(
 
     LaunchedEffect(Unit) { vm.loadXGOverview() }
 
+    val handleSubRouteBack: () -> Unit = {
+        if (initialApp != null || initialDest in listOf(XGDestination.PROCESS_CENTER, XGDestination.HOLIDAY, XGDestination.STUDENT_STATS)) {
+            subRoute = null
+            onBack()
+        } else {
+            subRoute = null
+        }
+    }
+
+    BackHandler(enabled = webTarget != null || subRoute != null) {
+        when {
+            webTarget != null -> webTarget = null
+            subRoute != null -> handleSubRouteBack()
+        }
+    }
+
     if (webTarget != null) {
         WebFallbackScreen(webTarget!!.first, webTarget!!.second) { webTarget = null }
         return
@@ -74,16 +91,7 @@ fun XGHubScreen(
             xgState = xgState,
             vm = vm,
             onOpenWeb = { url -> webTarget = subRoute!!.first to url },
-            onBack = {
-                if (initialDest == XGDestination.HOME || initialDest == XGDestination.AFFAIRS || initialApp == null && subRoute == null) {
-                    subRoute = null
-                } else {
-                    subRoute = null
-                    if (initialApp != null || initialDest in listOf(XGDestination.PROCESS_CENTER, XGDestination.HOLIDAY, XGDestination.STUDENT_STATS)) {
-                        onBack()
-                    }
-                }
-            }
+            onBack = handleSubRouteBack
         )
         return
     }
@@ -91,6 +99,7 @@ fun XGHubScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                expandedHeight = 50.dp,
                 title = { Text("移动学工", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {

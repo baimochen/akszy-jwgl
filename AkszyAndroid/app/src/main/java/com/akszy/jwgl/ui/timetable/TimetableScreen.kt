@@ -88,8 +88,10 @@ fun TimetableScreen() {
     LaunchedEffect(Unit) { load() }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = 50.dp,
                 title = { Text("我的课表", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(onClick = { showGrid = !showGrid }) {

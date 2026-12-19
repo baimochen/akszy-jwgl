@@ -1,9 +1,11 @@
 package com.akszy.jwgl
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -133,8 +136,26 @@ fun AkszyAppRoot(
         }
         AuthPhase.READY -> {
             var currentTab by remember { mutableIntStateOf(0) }
+            var tabBackStack by remember { mutableStateOf<List<Int>>(emptyList()) }
             var chatInitialSegment by remember { mutableIntStateOf(0) }
-            var overlay by remember { mutableStateOf<AppOverlayRoute?>(null) }
+            var overlayStack by remember { mutableStateOf<List<AppOverlayRoute>>(emptyList()) }
+            var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+            fun selectTab(nextTab: Int) {
+                if (nextTab == currentTab) return
+                tabBackStack = (tabBackStack.filterNot { it == currentTab } + currentTab).takeLast(6)
+                currentTab = nextTab
+            }
+
+            fun pushOverlay(route: AppOverlayRoute) {
+                overlayStack = overlayStack + route
+            }
+
+            fun popOverlay() {
+                if (overlayStack.isNotEmpty()) {
+                    overlayStack = overlayStack.dropLast(1)
+                }
+            }
 
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
@@ -158,10 +179,10 @@ fun AkszyAppRoot(
 
             LaunchedEffect(requestedTab, requestedChatPeerId, chat.conversations) {
                 if (requestedTab > 0 || requestedChatPeerId != null) {
-                    currentTab = 1
+                    selectTab(1)
                     requestedChatPeerId?.let { pid ->
                         chat.conversations.firstOrNull { it.id == pid }?.let { conv ->
-                            overlay = AppOverlayRoute.OAChat(conv)
+                            pushOverlay(AppOverlayRoute.OAChat(conv))
                         }
                     }
                     onConsumedIntent()
@@ -170,86 +191,106 @@ fun AkszyAppRoot(
 
             fun openShortcut(sc: QuickShortcutItem) {
                 when (sc.kind) {
-                    ShortcutTargetKind.TIMETABLE -> currentTab = 2
+                    ShortcutTargetKind.TIMETABLE -> selectTab(2)
                     ShortcutTargetKind.LOOKUP -> {
                         val kind = runCatching { LookupKind.valueOf(sc.target) }.getOrDefault(LookupKind.TEACHER)
-                        overlay = AppOverlayRoute.Lookup(kind)
+                        pushOverlay(AppOverlayRoute.Lookup(kind))
                     }
                     ShortcutTargetKind.ACADEMIC_PATH -> {
-                        if (sc.target.contains("jskb_list")) currentTab = 2
-                        else overlay = AppOverlayRoute.Academic(sc.title, sc.target)
+                        if (sc.target.contains("jskb_list")) selectTab(2)
+                        else pushOverlay(AppOverlayRoute.Academic(sc.title, sc.target))
                     }
                     ShortcutTargetKind.OA_DEST -> {
                         val dest = runCatching { OADestination.valueOf(sc.target) }.getOrDefault(OADestination.WORKBENCH)
                         when (dest) {
-                            OADestination.CHAT -> { chatInitialSegment = 0; currentTab = 1 }
-                            OADestination.CONTACTS -> { chatInitialSegment = 1; currentTab = 1 }
-                            else -> overlay = AppOverlayRoute.OA(dest)
+                            OADestination.CHAT -> { chatInitialSegment = 0; selectTab(1) }
+                            OADestination.CONTACTS -> { chatInitialSegment = 1; selectTab(1) }
+                            else -> pushOverlay(AppOverlayRoute.OA(dest))
                         }
                     }
                     ShortcutTargetKind.OA_ENTRY -> {
                         val entry = OAWorkbenchCatalog.allItems.firstOrNull { it.id == sc.target }
                             ?: OAWorkbenchCatalog.allItems.first()
-                        overlay = AppOverlayRoute.OAEntry(entry)
+                        pushOverlay(AppOverlayRoute.OAEntry(entry))
                     }
                     ShortcutTargetKind.XG_DEST -> {
                         val dest = runCatching { XGDestination.valueOf(sc.target) }.getOrDefault(XGDestination.HOME)
-                        overlay = AppOverlayRoute.XG(dest)
+                        pushOverlay(AppOverlayRoute.XG(dest))
                     }
                     ShortcutTargetKind.XG_APP -> {
                         val parts = sc.target.split("|", limit = 2)
                         val title = parts.getOrNull(0)?.ifEmpty { sc.title } ?: sc.title
                         val route = parts.getOrNull(1) ?: "#/index"
-                        overlay = AppOverlayRoute.XGApp(title, route)
+                        pushOverlay(AppOverlayRoute.XGApp(title, route))
                     }
                 }
             }
 
-            BackHandler(enabled = overlay != null) {
-                overlay = null
+            BackHandler(enabled = true) {
+                when {
+                    overlayStack.isNotEmpty() -> popOverlay()
+                    tabBackStack.isNotEmpty() -> {
+                        val prev = tabBackStack.last()
+                        tabBackStack = tabBackStack.dropLast(1)
+                        currentTab = prev
+                    }
+                    currentTab != 0 -> currentTab = 0
+                    else -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastBackPressMs < 2000L) {
+                            (context as? Activity)?.finish()
+                        } else {
+                            lastBackPressMs = now
+                            Toast.makeText(context, "再按一次退出应用", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
             }
 
-            if (overlay != null) {
-                when (val r = overlay!!) {
-                    is AppOverlayRoute.Academic -> GenericAcademicScreen(r.title, r.path) { overlay = null }
-                    is AppOverlayRoute.Lookup -> LookupScreen(r.kind) { overlay = null }
-                    is AppOverlayRoute.OAChat -> OAChatThreadScreen(r.conv, chat, vm) { overlay = null }
+            val topOverlay = overlayStack.lastOrNull()
+            if (topOverlay != null) {
+                when (val r: AppOverlayRoute = topOverlay) {
+                    is AppOverlayRoute.Academic -> GenericAcademicScreen(r.title, r.path) { popOverlay() }
+                    is AppOverlayRoute.Lookup -> LookupScreen(r.kind) { popOverlay() }
+                    is AppOverlayRoute.OAChat -> OAChatThreadScreen(r.conv, chat, vm) { popOverlay() }
                     is AppOverlayRoute.OA -> OAHubScreen(
                         initialDest = r.dest,
                         oaState = oa,
                         vm = vm,
-                        onOpenChat = { conv -> overlay = AppOverlayRoute.OAChat(conv) }
-                    ) { overlay = null }
+                        onOpenChat = { conv -> pushOverlay(AppOverlayRoute.OAChat(conv)) }
+                    ) { popOverlay() }
                     is AppOverlayRoute.OAEntry -> OAModuleDetailScreen(
                         entry = r.entry,
                         vm = vm,
-                        onOpenWeb = { url -> overlay = AppOverlayRoute.Academic(r.entry.title, url) },
-                        onBack = { overlay = null }
+                        onOpenWeb = { url -> pushOverlay(AppOverlayRoute.Academic(r.entry.title, url)) },
+                        onBack = { popOverlay() }
                     )
-                    is AppOverlayRoute.XG -> XGHubScreen(initialDest = r.dest, xgState = xg, vm = vm) { overlay = null }
+                    is AppOverlayRoute.XG -> XGHubScreen(initialDest = r.dest, xgState = xg, vm = vm) { popOverlay() }
                     is AppOverlayRoute.XGApp -> XGHubScreen(
                         initialDest = XGDestination.HOME,
                         initialApp = r.title to r.route,
                         xgState = xg,
                         vm = vm
-                    ) { overlay = null }
+                    ) { popOverlay() }
                 }
                 return
             }
 
-            // 手机底栏顺序：工作台 · OA 消息 · 课表 · 教务 · 我的
+            // 手机底栏顺序：工作台 · 信息 · 课表 · 教务 · 我的
+            // 外层 Scaffold 禁用 contentWindowInsets，避免与各 Tab 内层 TopAppBar 的状态栏 inset 叠加产生超大顶部留白
             Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
                 bottomBar = {
                     NavigationBar {
                         NavigationBarItem(
                             selected = currentTab == 0,
-                            onClick = { currentTab = 0 },
+                            onClick = { selectTab(0) },
                             icon = { Icon(Icons.Rounded.Home, null) },
                             label = { Text("工作台") }
                         )
                         NavigationBarItem(
                             selected = currentTab == 1,
-                            onClick = { currentTab = 1 },
+                            onClick = { selectTab(1) },
                             icon = {
                                 BadgedBox(
                                     badge = {
@@ -263,26 +304,26 @@ fun AkszyAppRoot(
                         )
                         NavigationBarItem(
                             selected = currentTab == 2,
-                            onClick = { currentTab = 2 },
+                            onClick = { selectTab(2) },
                             icon = { Icon(Icons.Rounded.CalendarMonth, null) },
                             label = { Text("课表") }
                         )
                         NavigationBarItem(
                             selected = currentTab == 3,
-                            onClick = { currentTab = 3 },
+                            onClick = { selectTab(3) },
                             icon = { Icon(Icons.Rounded.GridView, null) },
                             label = { Text("教务") }
                         )
                         NavigationBarItem(
                             selected = currentTab == 4,
-                            onClick = { currentTab = 4 },
+                            onClick = { selectTab(4) },
                             icon = { Icon(Icons.Rounded.Person, null) },
                             label = { Text("我的") }
                         )
                     }
                 }
             ) { padding ->
-                Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                Box(modifier = Modifier.fillMaxSize().padding(bottom = padding.calculateBottomPadding())) {
                     when (currentTab) {
                         0 -> HomeScreen(
                             username = auth.activeUsername,
@@ -296,20 +337,20 @@ fun AkszyAppRoot(
                             onResetShortcuts = vm::resetCustomShortcuts,
                             onOpenShortcut = ::openShortcut,
                             onRefresh = vm::loadDashboard,
-                            onOpenTimetable = { currentTab = 2 },
-                            onOpenLookup = { k -> overlay = AppOverlayRoute.Lookup(k) },
-                            onOpenAcademicPath = { t, p -> overlay = AppOverlayRoute.Academic(t, p) },
+                            onOpenTimetable = { selectTab(2) },
+                            onOpenLookup = { k -> pushOverlay(AppOverlayRoute.Lookup(k)) },
+                            onOpenAcademicPath = { t, p -> pushOverlay(AppOverlayRoute.Academic(t, p)) },
                             onOpenOA = { d ->
                                 when (d) {
-                                    OADestination.CHAT -> { chatInitialSegment = 0; currentTab = 1 }
-                                    OADestination.CONTACTS -> { chatInitialSegment = 1; currentTab = 1 }
-                                    else -> overlay = AppOverlayRoute.OA(d)
+                                    OADestination.CHAT -> { chatInitialSegment = 0; selectTab(1) }
+                                    OADestination.CONTACTS -> { chatInitialSegment = 1; selectTab(1) }
+                                    else -> pushOverlay(AppOverlayRoute.OA(d))
                                 }
                             },
                             onOpenOAChat = { conv ->
-                                if (conv != null) overlay = AppOverlayRoute.OAChat(conv) else currentTab = 1
+                                if (conv != null) pushOverlay(AppOverlayRoute.OAChat(conv)) else selectTab(1)
                             },
-                            onOpenXG = { d -> overlay = AppOverlayRoute.XG(d) },
+                            onOpenXG = { d -> pushOverlay(AppOverlayRoute.XG(d)) },
                             onVerifySecretRecall = vm::verifyAndUnlockSecretRecall,
                             onLockSecretRecall = vm::lockSecretRecall
                         )
@@ -319,7 +360,7 @@ fun AkszyAppRoot(
                             vm = vm,
                             initialSegment = chatInitialSegment,
                             onSegmentConsumed = { chatInitialSegment = 0 },
-                            onOpenConversation = { conv -> overlay = AppOverlayRoute.OAChat(conv) }
+                            onOpenConversation = { conv -> pushOverlay(AppOverlayRoute.OAChat(conv)) }
                         )
                         2 -> TimetableScreen()
                         3 -> ModulesHubScreen(
@@ -333,21 +374,21 @@ fun AkszyAppRoot(
                             onOpenShortcut = ::openShortcut,
                             onOpenAcademicItem = { item ->
                                 if (item.path.contains("jskb_list")) {
-                                    currentTab = 2
+                                    selectTab(2)
                                 } else {
-                                    overlay = AppOverlayRoute.Academic(item.name, item.path)
+                                    pushOverlay(AppOverlayRoute.Academic(item.name, item.path))
                                 }
                             },
                             onOpenOADest = { d ->
                                 when (d) {
-                                    OADestination.CHAT -> { chatInitialSegment = 0; currentTab = 1 }
-                                    OADestination.CONTACTS -> { chatInitialSegment = 1; currentTab = 1 }
-                                    else -> overlay = AppOverlayRoute.OA(d)
+                                    OADestination.CHAT -> { chatInitialSegment = 0; selectTab(1) }
+                                    OADestination.CONTACTS -> { chatInitialSegment = 1; selectTab(1) }
+                                    else -> pushOverlay(AppOverlayRoute.OA(d))
                                 }
                             },
-                            onOpenOAEntry = { e -> overlay = AppOverlayRoute.OAEntry(e) },
-                            onOpenXGDest = { d -> overlay = AppOverlayRoute.XG(d) },
-                            onOpenXGApp = { title, route -> overlay = AppOverlayRoute.XGApp(title, route) }
+                            onOpenOAEntry = { e -> pushOverlay(AppOverlayRoute.OAEntry(e)) },
+                            onOpenXGDest = { d -> pushOverlay(AppOverlayRoute.XG(d)) },
+                            onOpenXGApp = { title, route -> pushOverlay(AppOverlayRoute.XGApp(title, route)) }
                         )
                         else -> SettingsScreen(auth, vm)
                     }

@@ -1931,7 +1931,14 @@ object OAIMClient {
         val detail = OAEmpUserDetail(
             userId = session.userId,
             name = u.optString("name").ifEmpty { infoJSON.optString("base_user_name") },
-            workCode = u.optString("workcode"),
+            workCode = listOf(
+                u.optString("workcode"),
+                u.optString("work_code"),
+                u.optString("workCode"),
+                u.optString("loginid"),
+                u.optString("login_id"),
+                u.optString("emp_no")
+            ).firstOrNull { it.isNotBlank() }.orEmpty(),
             department = deptNames.joinToString(" · "),
             position = u.optString("position"),
             gender = u.optInt("gender", 1),

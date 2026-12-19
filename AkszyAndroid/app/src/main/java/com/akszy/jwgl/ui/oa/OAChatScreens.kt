@@ -14,6 +14,7 @@ import android.os.VibratorManager
 import android.webkit.MimeTypeMap
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,10 +99,16 @@ fun OAChatTabScreen(
     onSegmentConsumed: () -> Unit = {},
     onOpenConversation: (OAChatConversation) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var segment by remember { mutableIntStateOf(initialSegment) }
     var contactSubMode by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var showPeerPicker by remember { mutableStateOf(false) }
+    var isRefreshingChats by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = segment == 1 && contactSubMode != 0) {
+        contactSubMode = 0
+    }
 
     LaunchedEffect(initialSegment) {
         if (initialSegment != 0) {
@@ -146,8 +154,10 @@ fun OAChatTabScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = 50.dp,
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (segment == 0) "信息" else "通讯录", fontWeight = FontWeight.Bold)
@@ -238,102 +248,122 @@ fun OAChatTabScreen(
                 }
             }
 
-            if (chat.isLoadingConversations && chat.conversations.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            } else if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.Forum, null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.outline)
-                        Text("暂无同事私信记录", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FilledTonalButton(onClick = { showPeerPicker = true }) {
-                            Icon(Icons.Rounded.PersonAdd, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("发起聊天")
-                        }
+            PullToRefreshBox(
+                isRefreshing = isRefreshingChats || chat.isLoadingConversations,
+                onRefresh = {
+                    scope.launch {
+                        isRefreshingChats = true
+                        vm.refreshIMConversations()
+                        delay(450L)
+                        isRefreshingChats = false
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(filtered, key = { it.id }) { conv ->
-                        OutlinedCard(
-                            onClick = { onOpenConversation(conv) },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            val onlineState = if (!conv.isGroup) chat.onlineState(conv.id) else OAOnlineState.OFFLINE
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                if (chat.isLoadingConversations && chat.conversations.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                } else if (filtered.isEmpty()) {
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 80.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(modifier = Modifier.size(44.dp)) {
-                                    Surface(
-                                        modifier = Modifier.fillMaxSize(),
-                                        shape = CircleShape,
-                                        color = (if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)).copy(alpha = 0.14f)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                conv.shortTitle,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)
-                                            )
-                                        }
-                                    }
-                                    if (onlineState.isOnline) {
-                                        Surface(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .align(Alignment.BottomEnd),
-                                            shape = CircleShape,
-                                            color = Color(0xFF22C55E),
-                                            border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface)
-                                        ) {}
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Icon(Icons.Rounded.Forum, null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.outline)
+                                    Text("暂无同事私信记录，下拉刷新同步", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    FilledTonalButton(onClick = { showPeerPicker = true }) {
+                                        Icon(Icons.Rounded.PersonAdd, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("发起聊天")
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(conv.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (onlineState.shortLabel.isNotEmpty()) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = Color(0xFF22C55E).copy(alpha = 0.14f)
-                                            ) {
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filtered, key = { it.id }) { conv ->
+                            OutlinedCard(
+                                onClick = { onOpenConversation(conv) },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val onlineState = if (!conv.isGroup) chat.onlineState(conv.id) else OAOnlineState.OFFLINE
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(44.dp)) {
+                                        Surface(
+                                            modifier = Modifier.fillMaxSize(),
+                                            shape = CircleShape,
+                                            color = (if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)).copy(alpha = 0.14f)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
                                                 Text(
-                                                    onlineState.shortLabel,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color(0xFF16A34A),
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                                    maxLines = 1
+                                                    conv.shortTitle,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (conv.isGroup) Color(0xFF4F46E5) else Color(0xFF1D4ED8)
                                                 )
                                             }
                                         }
-                                        if (conv.workStatus.isNotEmpty()) {
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(conv.workStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        if (onlineState.isOnline) {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .align(Alignment.BottomEnd),
+                                                shape = CircleShape,
+                                                color = Color(0xFF22C55E),
+                                                border = BorderStroke(2.dp, MaterialTheme.colorScheme.surface)
+                                            ) {}
                                         }
-                                        Spacer(Modifier.weight(1f))
-                                        Text(conv.formattedTime(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            conv.lastContent,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (conv.unreadCount > 0) {
-                                            Spacer(Modifier.width(8.dp))
-                                            Badge { Text("${conv.unreadCount}") }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(conv.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (onlineState.shortLabel.isNotEmpty()) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = Color(0xFF22C55E).copy(alpha = 0.14f)
+                                                ) {
+                                                    Text(
+                                                        onlineState.shortLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color(0xFF16A34A),
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                            if (conv.workStatus.isNotEmpty()) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(conv.workStatus, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                            }
+                                            Spacer(Modifier.weight(1f))
+                                            Text(conv.formattedTime(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                conv.lastContent,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (conv.unreadCount > 0) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Badge { Text("${conv.unreadCount}") }
+                                            }
                                         }
                                     }
                                 }

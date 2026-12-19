@@ -84,8 +84,10 @@ fun ModulesHubScreen(
     } else menuGroups
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = 50.dp,
                 title = { Text("教务大厅", fontWeight = FontWeight.Bold) },
                 actions = {
                     TextButton(onClick = { showShortcutEditor = true }) {

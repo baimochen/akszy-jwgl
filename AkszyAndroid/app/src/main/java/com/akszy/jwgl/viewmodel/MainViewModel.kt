@@ -766,7 +766,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val res = OANet.getOAJSON(path)
         val arr = extractResourceArray(res.opt("datas"))
-        return arr.map { parseOAPerson(it) }.filter { it.name.isNotEmpty() }
+        val parsed = arr.map { parseOAPerson(it) }.filter { it.name.isNotEmpty() }
+        if (parsed.isNotEmpty() || cmd == "branch" || cmd == "newly") {
+            return parsed
+        }
+        // 兜底：与 Apple 端一致，调用 HRM 通讯录检索接口
+        val form = linkedMapOf(
+            "tabkey" to if (cmd == "underling") "default_1" else "default_3",
+            "showAllLevel" to "1"
+        )
+        if (q.isNotEmpty()) form["resourcename"] = q
+        val searchRes = OANet.postOAJSON("/api/hrm/search/getHrmSearchResult", form)
+        val key = searchRes.optString("sessionkey")
+        if (key.isEmpty()) return emptyList()
+        val rows = fetchEcTable(key)
+        return rows.map { row ->
+            OAContactPerson(
+                id = row.id,
+                name = row.firstValue(listOf("lastname", "lastnameSpan", "name")),
+                workcode = row.firstValue(listOf("workcode")),
+                department = row.firstValue(listOf("departmentid", "departmentidspan", "departmentname")),
+                subCompany = row.firstValue(listOf("subcompanyid1", "subcompanyid1span", "subcompanyname")),
+                jobTitle = row.firstValue(listOf("jobtitle", "jobtitlespan", "jobtitlename")),
+                mobile = row.firstValue(listOf("mobile")),
+                email = row.firstValue(listOf("email"))
+            )
+        }.filter { it.name.isNotEmpty() }
     }
 
     suspend fun fetchOAOrgRoot(): Triple<String, Int?, List<OAOrgNode>> {
@@ -811,11 +836,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun extractResourceArray(any: Any?): List<JSONObject> {
-        if (any is JSONArray) return (0 until any.length()).mapNotNull { any.optJSONObject(it) }
+        if (any is JSONArray) {
+            return (0 until any.length()).mapNotNull { idx ->
+                val obj = any.optJSONObject(idx) ?: return@mapNotNull null
+                val t = obj.optString("type")
+                if (t.isEmpty() || t == "resource") obj else null
+            }
+        }
         if (any is JSONObject) {
-            for (k in listOf("users", "resources", "children", "list", "datas")) {
-                val sub = any.optJSONArray(k)
-                if (sub != null) return (0 until sub.length()).mapNotNull { sub.optJSONObject(it) }
+            for (k in listOf("children", "users", "resources", "list", "datas")) {
+                val sub = any.opt(k)
+                if (sub != null) {
+                    val found = extractResourceArray(sub)
+                    if (found.isNotEmpty()) return found
+                }
             }
         }
         return emptyList()
@@ -825,11 +859,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fun clean(k: String) = HTMLHelper.strip(o.optString(k))
         return OAContactPerson(
             id = o.optString("id").ifEmpty { o.optString("userid") },
-            name = clean("lastname").ifEmpty { clean("name") },
+            name = clean("lastname").ifEmpty { clean("lastnamespan") }.ifEmpty { clean("name") },
             workcode = o.optString("workcode"),
             department = clean("departmentname").ifEmpty { clean("departmentidspan") },
             subCompany = clean("subcompanyname").ifEmpty { clean("subcompanyid1span") },
-            jobTitle = clean("jobtitlename").ifEmpty { clean("jobtitlespan") },
+            jobTitle = clean("jobtitlename").ifEmpty { clean("jobtitlespan") }.ifEmpty { clean("jobtitle") },
             mobile = o.optString("mobile"),
             email = o.optString("email")
         )

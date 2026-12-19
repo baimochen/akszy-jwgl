@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +28,8 @@ import com.akszy.jwgl.ui.components.shortcutIcon
 import com.akszy.jwgl.viewmodel.HomeUiState
 import com.akszy.jwgl.viewmodel.OAUiState
 import com.akszy.jwgl.viewmodel.XGUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -55,6 +58,8 @@ fun HomeScreen(
     onVerifySecretRecall: (String) -> Boolean = { false },
     onLockSecretRecall: () -> Unit = {}
 ) {
+    val scope = rememberCoroutineScope()
+    var isPullRefreshing by remember { mutableStateOf(false) }
     var showShortcutEditor by remember { mutableStateOf(false) }
     var secretTapCount by remember { mutableStateOf(0) }
     var lastSecretTapMs by remember { mutableStateOf(0L) }
@@ -73,6 +78,7 @@ fun HomeScreen(
             showSecretDialog = true
         }
     }
+
     val todayDayOfWeek = LocalDate.now().dayOfWeek.value // 1..7
     val tomorrowDayOfWeek = if (todayDayOfWeek == 7) 1 else todayDayOfWeek + 1
     val cw = home.currentWeek
@@ -95,8 +101,10 @@ fun HomeScreen(
     val todayStr = LocalDate.now().format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINESE))
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                expandedHeight = 50.dp,
                 title = {
                     Text(
                         "工作台",
@@ -108,10 +116,6 @@ fun HomeScreen(
                     )
                 },
                 actions = {
-                    if (home.loading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(12.dp))
-                    }
                     IconButton(onClick = onRefresh) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
                     }
@@ -119,185 +123,290 @@ fun HomeScreen(
             )
         }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing || home.loading,
+            onRefresh = {
+                scope.launch {
+                    isPullRefreshing = true
+                    onRefresh()
+                    delay(650)
+                    isPullRefreshing = false
+                }
+            },
+            modifier = Modifier.fillMaxSize().padding(padding)
         ) {
-            // 欢迎卡
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 欢迎卡片
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() }
+                                ) { handleSecretTap() },
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val display = home.realName.ifEmpty { username.ifEmpty { "老师" } }
+                            Text(
+                                "$greeting，$display",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                listOf(todayStr, home.termName).filter { it.isNotEmpty() }.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (cw != null) {
+                            Surface(
+                                onClick = { onOpenAcademicPath("教学周历", "/jsxsd/jxzl/jxzl_query") },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    "第 $cw 周",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 自定义快捷入口栏
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() }
-                            ) { handleSecretTap() },
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val display = home.realName.ifEmpty { username.ifEmpty { "老师" } }
-                        Text("$greeting，$display", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text(
-                            listOf(todayStr, home.termName).filter { it.isNotEmpty() }.joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    shortcuts.forEach { sc ->
+                        QuickChip(sc.title, shortcutIcon(sc)) { onOpenShortcut(sc) }
                     }
-                    if (cw != null) {
-                        AssistChip(
-                            onClick = { onOpenAcademicPath("教学周历", "/jsxsd/jxzl/jxzl_query") },
-                            label = { Text("第 $cw 周", fontWeight = FontWeight.SemiBold) }
-                        )
-                    }
+                    AssistChip(
+                        onClick = { showShortcutEditor = true },
+                        label = { Text("自定义", maxLines = 1, softWrap = false) },
+                        leadingIcon = { Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(16.dp)) }
+                    )
                 }
-            }
 
-            // 自定义快捷芯片栏
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                shortcuts.forEach { sc ->
-                    QuickChip(sc.title, shortcutIcon(sc)) { onOpenShortcut(sc) }
+                // 2×2 关键指标
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MetricBox("今日课程", "${todayCourses.size} 节", Icons.Rounded.WbSunny, Color(0xFFF57C00), Modifier.weight(1f), onOpenTimetable)
+                    MetricBox("明日课程", "${tomorrowCourses.size} 节", Icons.Rounded.WbTwilight, Color(0xFF00897B), Modifier.weight(1f), onOpenTimetable)
                 }
-                AssistChip(
-                    onClick = { showShortcutEditor = true },
-                    label = { Text("自定义") },
-                    leadingIcon = { Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(16.dp)) }
-                )
-            }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MetricBox("本周授课", "$thisWeekCount 节", Icons.Rounded.DateRange, Color(0xFF1D4ED8), Modifier.weight(1f), onOpenTimetable)
+                    MetricBox(
+                        "调课记录",
+                        if (home.pendingReschedules > 0) "待审 ${home.pendingReschedules}" else "${home.rescheduleCount} 条",
+                        Icons.Rounded.SwapHoriz,
+                        Color(0xFF7C3AED),
+                        Modifier.weight(1f)
+                    ) { onOpenAcademicPath("个人调课", "/jsxsd/kbxx/jstksqcx_sd") }
+                }
 
-            // 四宫格概览
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MetricBox("今日课程", "${todayCourses.size} 节", Icons.Rounded.WbSunny, Color(0xFFF57C00), Modifier.weight(1f), onOpenTimetable)
-                MetricBox("明日课程", "${tomorrowCourses.size} 节", Icons.Rounded.WbTwilight, Color(0xFF00897B), Modifier.weight(1f), onOpenTimetable)
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MetricBox("本周授课", "$thisWeekCount 节", Icons.Rounded.DateRange, Color(0xFF1D4ED8), Modifier.weight(1f), onOpenTimetable)
-                MetricBox(
-                    "调课记录",
-                    if (home.pendingReschedules > 0) "待审 ${home.pendingReschedules}" else "${home.rescheduleCount} 条",
-                    Icons.Rounded.SwapHoriz,
-                    Color(0xFF7C3AED),
-                    Modifier.weight(1f)
-                ) { onOpenAcademicPath("个人调课", "/jsxsd/kbxx/jstksqcx_sd") }
-            }
-
-            // 今日课程卡片
-            OutlinedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("今日课程", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onOpenTimetable) { Text("完整课表") }
-                    }
-                    if (todayCourses.isEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Rounded.WbSunny, null, tint = Color(0xFFF57C00))
+                // 今日课程卡片
+                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("今日课程", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.weight(1f))
                             Text(
-                                if (tomorrowCourses.isEmpty()) "今天与明天均无排课" else "今日无课 · 明日共 ${tomorrowCourses.size} 节",
-                                style = MaterialTheme.typography.bodyMedium,
+                                "完整课表",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clickable(onClick = onOpenTimetable)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (todayCourses.isEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Rounded.WbSunny, null, tint = Color(0xFFF57C00), modifier = Modifier.size(18.dp))
+                                Text(
+                                    if (tomorrowCourses.isEmpty()) "今天与明天均无排课" else "今日无课 · 明日共 ${tomorrowCourses.size} 节",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (tomorrowCourses.isNotEmpty()) {
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                tomorrowCourses.take(2).forEach { CourseMiniRow(it, home.table.periods) }
+                            }
+                        } else {
+                            todayCourses.forEach { CourseMiniRow(it, home.table.periods) }
+                        }
+                    }
+                }
+
+                // 办公与消息动态（清晰分区：顶部 3 枚状态入口 + 精简真实动态列表）
+                val oaTodo = oa.flowCounts["1"] ?: 0
+                val xgTodo = xg.audit.todoCount
+                val xgUnread = xg.msgBadgeCount
+                val chatUnread = chat.totalUnreadCount
+
+                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("消息与待办", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            StatusPillTile(
+                                title = "私信",
+                                value = if (chatUnread > 0) "$chatUnread 未读" else "查看",
+                                tint = if (chatUnread > 0) Color(0xFFDC2626) else Color(0xFF1D4ED8),
+                                icon = Icons.Rounded.Forum,
+                                modifier = Modifier.weight(1f)
+                            ) { onOpenOAChat(null) }
+
+                            StatusPillTile(
+                                title = "OA 待办",
+                                value = when {
+                                    oaTodo > 0 -> "$oaTodo 项"
+                                    oa.msgCount > 0 -> "${oa.msgCount} 通知"
+                                    else -> "无待办"
+                                },
+                                tint = if (oaTodo > 0) Color(0xFFF57C00) else Color(0xFF0F766E),
+                                icon = Icons.Rounded.PendingActions,
+                                modifier = Modifier.weight(1f)
+                            ) { onOpenOA(if (oaTodo > 0) OADestination.TODO else OADestination.MESSAGES) }
+
+                            StatusPillTile(
+                                title = "移动学工",
+                                value = when {
+                                    xgTodo > 0 -> "$xgTodo 待办"
+                                    xgUnread > 0 -> "$xgUnread 提醒"
+                                    else -> "进入"
+                                },
+                                tint = if (xgTodo > 0) Color(0xFFF57C00) else Color(0xFF4F46E5),
+                                icon = Icons.Rounded.School,
+                                modifier = Modifier.weight(1f)
+                            ) { onOpenXG(if (xgTodo > 0) XGDestination.PROCESS_CENTER else XGDestination.HOME) }
+                        }
+
+                        val dynamicRows = buildList<@Composable () -> Unit> {
+                            chat.conversations.take(2).forEach { conv ->
+                                add {
+                                    NoticeRow(
+                                        icon = Icons.Rounded.Forum,
+                                        tint = if (conv.unreadCount > 0) Color(0xFFDC2626) else Color(0xFF1D4ED8),
+                                        title = "${conv.title}：${conv.lastContent}",
+                                        sub = if (conv.unreadCount > 0) "${conv.unreadCount} 未读" else "OA 私信"
+                                    ) { onOpenOAChat(conv) }
+                                }
+                            }
+                            oa.recentTodos.take(2).forEach { row ->
+                                add {
+                                    NoticeRow(
+                                        icon = Icons.Rounded.TaskAlt,
+                                        tint = Color(0xFFF57C00),
+                                        title = row.firstValue(listOf("requestname", "requestnamenew", "workflowname")).ifEmpty { "OA 流程" },
+                                        sub = row.firstValue(listOf("createdate")).ifEmpty { "OA 待办" }
+                                    ) { onOpenOA(OADestination.TODO) }
+                                }
+                            }
+                            xg.notices.take(2).forEach { n ->
+                                add {
+                                    NoticeRow(
+                                        icon = Icons.Rounded.Campaign,
+                                        tint = Color(0xFF4F46E5),
+                                        title = n.title,
+                                        sub = n.subtitle.ifEmpty { "学工公告" }
+                                    ) { onOpenXG(XGDestination.HOME) }
+                                }
+                            }
+                            xg.reminds.take(1).forEach { n ->
+                                add {
+                                    NoticeRow(
+                                        icon = Icons.Rounded.NotificationsActive,
+                                        tint = Color(0xFF00ACC1),
+                                        title = n.title,
+                                        sub = n.subtitle.ifEmpty { "学工提醒" }
+                                    ) { onOpenXG(XGDestination.HOME) }
+                                }
+                            }
+                            oa.recentNews.take(2).forEach { news ->
+                                val title = news.firstValue(listOf("subject", "docsubject", "title", "name"))
+                                if (title.isNotEmpty()) {
+                                    add {
+                                        NoticeRow(
+                                            icon = Icons.Rounded.Newspaper,
+                                            tint = Color(0xFF7C3AED),
+                                            title = title,
+                                            sub = news.firstValue(listOf("doclastmoddate", "createdate")).ifEmpty { "OA 新闻" }
+                                        ) { onOpenOA(OADestination.WORKBENCH) }
+                                    }
+                                }
+                            }
+                            home.notices.take(3).forEach { n ->
+                                add {
+                                    NoticeRow(
+                                        icon = Icons.Rounded.Campaign,
+                                        tint = Color(0xFF0F766E),
+                                        title = n.title,
+                                        sub = n.subtitle.ifEmpty { home.noticeTitle }
+                                    ) { onOpenAcademicPath(home.noticeTitle, n.path) }
+                                }
+                            }
+                        }
+
+                        if (dynamicRows.isNotEmpty()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                            Column {
+                                dynamicRows.forEachIndexed { idx, rowContent ->
+                                    rowContent()
+                                    if (idx < dynamicRows.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "暂无最新公告或未读动态，下拉可刷新",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (tomorrowCourses.isNotEmpty()) {
-                            HorizontalDivider()
-                            tomorrowCourses.take(2).forEach { CourseMiniRow(it, home.table.periods) }
-                        }
-                    } else {
-                        todayCourses.forEach { CourseMiniRow(it, home.table.periods) }
                     }
                 }
-            }
 
-            // 聚合公告与消息（教务 + OA + 移动学工）
-            val oaTodo = oa.flowCounts["1"] ?: 0
-            val xgTodo = xg.audit.todoCount
-            val xgUnread = xg.msgBadgeCount
-            OutlinedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("最近公告与消息", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { onOpenOAChat(null) }) { Text("私信") }
-                        TextButton(onClick = { onOpenOA(OADestination.MESSAGES) }) { Text("通知") }
-                        TextButton(onClick = { onOpenXG(XGDestination.HOME) }) { Text("学工") }
-                    }
-
-                    chat.conversations.take(2).forEach { conv ->
-                        NoticeRow(
-                            icon = Icons.Rounded.Forum,
-                            tint = if (conv.unreadCount > 0) Color(0xFFDC2626) else Color(0xFF1D4ED8),
-                            title = "${conv.title}：${conv.lastContent}",
-                            sub = if (conv.unreadCount > 0) "${conv.unreadCount} 未读" else "OA 私信"
-                        ) { onOpenOAChat(conv) }
-                    }
-
-                    NoticeRow(
-                        icon = if (oaTodo > 0) Icons.Rounded.PendingActions else Icons.Rounded.Notifications,
-                        tint = if (oaTodo > 0) Color(0xFFF57C00) else Color(0xFF1D4ED8),
-                        title = when {
-                            oaTodo > 0 -> "OA 待办事宜（$oaTodo 项）"
-                            oa.msgCount > 0 -> "OA 未读消息（${oa.msgCount} 条）"
-                            else -> "OA 暂无待办与未读消息"
-                        },
-                        sub = "办公 OA"
-                    ) { onOpenOA(if (oaTodo > 0) OADestination.TODO else OADestination.MESSAGES) }
-
-                    NoticeRow(
-                        icon = Icons.Rounded.School,
-                        tint = if (xgTodo > 0) Color(0xFFF57C00) else Color(0xFF4F46E5),
-                        title = when {
-                            xgTodo > 0 -> "学工待办事务（$xgTodo 项）"
-                            xgUnread > 0 -> "学工未读提醒（$xgUnread 条）"
-                            else -> "学工暂无待办与新消息"
-                        },
-                        sub = "移动学工"
-                    ) { onOpenXG(if (xgTodo > 0) XGDestination.PROCESS_CENTER else XGDestination.HOME) }
-
-                    xg.notices.take(2).forEach { n ->
-                        NoticeRow(Icons.Rounded.Campaign, Color(0xFF4F46E5), n.title, n.subtitle.ifEmpty { "学工公告" }) {
-                            onOpenXG(XGDestination.HOME)
-                        }
-                    }
-                    xg.reminds.take(2).forEach { n ->
-                        NoticeRow(Icons.Rounded.NotificationsActive, Color(0xFF00ACC1), n.title, n.subtitle.ifEmpty { "学工提醒" }) {
-                            onOpenXG(XGDestination.HOME)
-                        }
-                    }
-                    oa.recentTodos.take(2).forEach { row ->
-                        NoticeRow(
-                            Icons.Rounded.TaskAlt,
-                            Color(0xFFF57C00),
-                            row.firstValue(listOf("requestname", "requestnamenew", "workflowname")).ifEmpty { "OA 流程" },
-                            row.firstValue(listOf("createdate")).ifEmpty { "OA待办" }
-                        ) { onOpenOA(OADestination.TODO) }
-                    }
-                    oa.recentNews.take(2).forEach { news ->
-                        NoticeRow(
-                            Icons.Rounded.Newspaper,
-                            Color(0xFF7C3AED),
-                            news.firstValue(listOf("subject", "docsubject", "title", "name")),
-                            news.firstValue(listOf("doclastmoddate", "createdate")).ifEmpty { "OA新闻" }
-                        ) { onOpenOA(OADestination.WORKBENCH) }
-                    }
-                    home.notices.take(3).forEach { n ->
-                        NoticeRow(Icons.Rounded.Announcement, Color(0xFF0F766E), n.title, n.subtitle.ifEmpty { home.noticeTitle }) {
-                            onOpenAcademicPath(home.noticeTitle, n.path)
-                        }
-                    }
-                }
+                Spacer(Modifier.height(6.dp))
             }
         }
     }
@@ -376,8 +485,8 @@ fun HomeScreen(
 private fun QuickChip(title: String, icon: ImageVector, onClick: () -> Unit) {
     ElevatedAssistChip(
         onClick = onClick,
-        label = { Text(title, maxLines = 1) },
-        leadingIcon = { Icon(icon, null, modifier = Modifier.size(18.dp)) }
+        label = { Text(title, maxLines = 1, softWrap = false) },
+        leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) }
     )
 }
 
@@ -390,14 +499,70 @@ private fun MetricBox(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    OutlinedCard(onClick = onClick, shape = RoundedCornerShape(16.dp), modifier = modifier) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    OutlinedCard(onClick = onClick, shape = RoundedCornerShape(14.dp), modifier = modifier) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.weight(1f))
-                Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
             }
-            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(
+                value,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusPillTile(
+    title: String,
+    value: String,
+    tint: Color,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = tint.copy(alpha = 0.09f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                value,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -413,17 +578,21 @@ private fun CourseMiniRow(course: KBCourse, periods: List<Pair<String, String>>)
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(68.dp)) {
-                Text(pName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(64.dp)) {
+                Text(pName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 if (pTime.isNotEmpty()) {
-                    Text(pTime, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(pTime, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(course.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(course.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (meta.isNotEmpty()) {
-                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -436,17 +605,17 @@ private fun NoticeRow(icon: ImageVector, tint: Color, title: String, sub: String
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 7.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (sub.isNotEmpty()) {
-                Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
     }
 }

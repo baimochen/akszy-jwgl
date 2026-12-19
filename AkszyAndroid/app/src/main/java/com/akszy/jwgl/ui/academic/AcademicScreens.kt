@@ -19,8 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +32,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -265,9 +268,16 @@ fun SettingsScreen(
     var showAccounts by remember { mutableStateOf(false) }
     var showProfileEditor by remember { mutableStateOf(false) }
     var showAppSettings by remember { mutableStateOf(false) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var avatarBmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
 
     val profile = chatState.myEmpProfile
+    val resolvedWorkCode = remember(profile?.workCode, oaState.user.loginId, auth.activeUsername) {
+        profile?.workCode?.takeIf { it.isNotBlank() }
+            ?: oaState.user.loginId.takeIf { it.isNotBlank() }
+            ?: auth.activeUsername.takeIf { it.isNotBlank() && it != "网页登录" }
+            ?: ""
+    }
     LaunchedEffect(oaState.loaded, chatState.isConnected) {
         if ((oaState.loaded || chatState.isConnected) && chatState.myEmpProfile == null) {
             vm.fetchMyOAProfileDetail()
@@ -285,57 +295,85 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("我的", fontWeight = FontWeight.Bold) }) }
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                expandedHeight = 50.dp,
+                title = { Text("我的", fontWeight = FontWeight.Bold) },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                isRefreshing = true
+                                vm.loadOAOverview(force = true)
+                                vm.fetchMyOAProfileDetail()
+                                isRefreshing = false
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "刷新")
+                    }
+                }
+            )
+        }
     ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    vm.loadOAOverview(force = true)
+                    vm.fetchMyOAProfileDetail()
+                    isRefreshing = false
+                }
+            },
+            modifier = Modifier.fillMaxSize().padding(padding)
         ) {
-            item {
-                val displayName = profile?.name?.ifEmpty { null }
-                    ?: oaState.user.name.ifEmpty { null }
-                    ?: auth.activeUsername.ifEmpty { "未登录" }
-                val deptRole = listOf(profile?.department.orEmpty(), profile?.position.orEmpty())
-                    .filter { it.isNotEmpty() }
-                    .joinToString(" · ")
-                    .ifEmpty { "CAS + 教务 + OA + 智慧学工" }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    val displayName = profile?.name?.ifEmpty { null }
+                        ?: oaState.user.name.ifEmpty { null }
+                        ?: auth.activeUsername.ifEmpty { "未登录" }
+                    val deptRole = listOf(profile?.department.orEmpty(), profile?.position.orEmpty())
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" · ")
+                        .ifEmpty { "CAS · 教务 · OA · 学工" }
 
-                OutlinedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Surface(
-                                modifier = Modifier.size(58.dp),
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer
+                    OutlinedCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (avatarBmp != null) {
-                                    Image(
-                                        bitmap = avatarBmp!!.asImageBitmap(),
-                                        contentDescription = "个人头像",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize().clip(CircleShape)
-                                    )
-                                } else {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        val initials = profile?.avatarShowName?.ifEmpty { null }
-                                            ?: profile?.name?.takeLast(2)?.ifEmpty { null }
-                                        if (initials != null) {
-                                            Text(initials, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        } else {
-                                            Icon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.primary)
+                                Surface(
+                                    modifier = Modifier.size(54.dp),
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    if (avatarBmp != null) {
+                                        Image(
+                                            bitmap = avatarBmp!!.asImageBitmap(),
+                                            contentDescription = "个人头像",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            val initials = profile?.avatarShowName?.ifEmpty { null }
+                                                ?: profile?.name?.takeLast(2)?.ifEmpty { null }
+                                            if (initials != null) {
+                                                Text(initials, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            } else {
+                                                Icon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.primary)
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
                                         displayName,
                                         style = MaterialTheme.typography.titleMedium,
@@ -343,149 +381,149 @@ fun SettingsScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val wc = profile?.workCode.orEmpty()
-                                    if (wc.isNotEmpty()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer
-                                        ) {
-                                            Text(
-                                                "工号 $wc",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                maxLines = 1
-                                            )
+                                    Text(
+                                        deptRole,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (resolvedWorkCode.isNotEmpty()) {
+                                        Text(
+                                            "工号 $resolvedWorkCode",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                if (oaState.loaded || chatState.isConnected || profile != null) {
+                                    FilledTonalButton(
+                                        onClick = { showProfileEditor = true },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("编辑", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+
+                            if (profile != null || resolvedWorkCode.isNotEmpty()) {
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    if (resolvedWorkCode.isNotEmpty()) {
+                                        OAProfileInfoRow(label = "工号", value = resolvedWorkCode)
+                                    }
+                                    if (profile != null) {
+                                        OAProfileInfoRow(
+                                            label = "工作状态",
+                                            value = profile.workCondText.ifEmpty { "在线（未设置自定义状态）" }
+                                        )
+                                        if (profile.mobile.isNotEmpty()) {
+                                            OAProfileInfoRow(label = "手机号码", value = profile.mobile)
+                                        }
+                                        if (profile.telephone.isNotEmpty()) {
+                                            OAProfileInfoRow(label = "办公电话", value = profile.telephone)
+                                        }
+                                        if (profile.email.isNotEmpty()) {
+                                            OAProfileInfoRow(label = "电子邮箱", value = profile.email)
+                                        }
+                                        if (profile.nickName.isNotEmpty()) {
+                                            OAProfileInfoRow(label = "个人昵称", value = profile.nickName)
                                         }
                                     }
                                 }
-                                Text(
-                                    deptRole,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (oaState.loaded || chatState.isConnected || profile != null) {
-                                FilledTonalButton(
-                                    onClick = { showProfileEditor = true },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            } else if (oaState.loaded || chatState.isConnected) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("编辑资料", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        "正在同步 OA 个人资料…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    TextButton(onClick = { scope.launch { vm.fetchMyOAProfileDetail() } }) {
+                                        Text("刷新")
+                                    }
                                 }
                             }
                         }
+                    }
+                }
 
-                        if (profile != null) {
-                            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OAProfileInfoRow(
-                                    label = "工作状态",
-                                    value = profile.workCondText.ifEmpty { "在线（未设置自定义状态）" }
-                                )
-                                if (profile.mobile.isNotEmpty()) {
-                                    OAProfileInfoRow(label = "手机号码", value = profile.mobile)
-                                }
-                                if (profile.telephone.isNotEmpty()) {
-                                    OAProfileInfoRow(label = "办公电话", value = profile.telephone)
-                                }
-                                if (profile.email.isNotEmpty()) {
-                                    OAProfileInfoRow(label = "电子邮箱", value = profile.email)
-                                }
-                                if (profile.nickName.isNotEmpty()) {
-                                    OAProfileInfoRow(label = "个人昵称", value = profile.nickName)
+                item {
+                    OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { showAccounts = !showAccounts }.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.SwitchAccount, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(12.dp))
+                                Text("切换账号（保留本机登录缓存）", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                Icon(if (showAccounts) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                            }
+                            if (showAccounts) {
+                                HorizontalDivider()
+                                auth.savedUsernames.forEach { u ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { vm.switchAccount(u) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(u, modifier = Modifier.weight(1f))
+                                        val hint = if (u == auth.activeUsername) "当前" else if (SessionStorage.hasCachedJwglCookies(u)) "已缓存" else "需校验"
+                                        Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
                                 }
                             }
-                        } else if (oaState.loaded || chatState.isConnected) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
+                        }
+                    }
+                }
+
+                item {
+                    OutlinedCard(
+                        onClick = { showAppSettings = true },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Settings, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("设置", fontWeight = FontWeight.Medium)
                                 Text(
-                                    "正在同步 OA 个人资料…",
+                                    "消息通知保活、已读隐私、安全保护与版本信息",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                TextButton(onClick = { scope.launch { vm.fetchMyOAProfileDetail() } }) {
-                                    Text("刷新")
-                                }
                             }
+                            Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
-            }
 
-            item {
-                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { showAccounts = !showAccounts }.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.SwitchAccount, null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(12.dp))
-                            Text("切换账号（保留本机登录缓存）", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                            Icon(if (showAccounts) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
-                        }
-                        if (showAccounts) {
-                            HorizontalDivider()
-                            auth.savedUsernames.forEach { u ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { vm.switchAccount(u) }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(u, modifier = Modifier.weight(1f))
-                                    val hint = if (u == auth.activeUsername) "当前" else if (SessionStorage.hasCachedJwglCookies(u)) "已缓存" else "需校验"
-                                    Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                OutlinedCard(
-                    onClick = { showAppSettings = true },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                item {
+                    Button(
+                        onClick = { vm.logout() },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Rounded.Settings, null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("设置", fontWeight = FontWeight.Medium)
-                            Text(
-                                "消息通知保活、已读隐私、安全保护与版本信息",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.AutoMirrored.Rounded.Logout, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("退出登录")
                     }
-                }
-            }
-
-            item {
-                Button(
-                    onClick = { vm.logout() },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.Logout, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("退出登录")
                 }
             }
         }
@@ -587,6 +625,7 @@ fun SettingsScreen(
     if (showProfileEditor) {
         AndroidOAProfileEditorDialog(
             initialProfile = profile,
+            fallbackWorkCode = resolvedWorkCode,
             initialAvatarBmp = avatarBmp,
             presets = chatState.workCondPresets,
             vm = vm,
@@ -600,10 +639,24 @@ private fun OAProfileInfoRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -611,6 +664,7 @@ private fun OAProfileInfoRow(label: String, value: String) {
 @Composable
 private fun AndroidOAProfileEditorDialog(
     initialProfile: OAEmpUserDetail?,
+    fallbackWorkCode: String,
     initialAvatarBmp: android.graphics.Bitmap?,
     presets: List<OAWorkCondPreset>,
     vm: MainViewModel,
@@ -772,12 +826,14 @@ private fun AndroidOAProfileEditorDialog(
                             Text("更换头像")
                         }
                         val dept = loadedDetail?.department.orEmpty()
-                        val wc = loadedDetail?.workCode.orEmpty()
+                        val wc = loadedDetail?.workCode?.takeIf { it.isNotBlank() } ?: fallbackWorkCode
                         if (dept.isNotEmpty() || wc.isNotEmpty()) {
                             Text(
                                 listOf(dept, if (wc.isNotEmpty()) "工号 $wc" else "").filter { it.isNotEmpty() }.joinToString(" · "),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

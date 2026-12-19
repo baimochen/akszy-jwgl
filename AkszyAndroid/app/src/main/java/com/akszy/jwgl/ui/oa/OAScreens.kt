@@ -2,6 +2,7 @@ package com.akszy.jwgl.ui.oa
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +33,8 @@ import com.akszy.jwgl.network.OANet
 import com.akszy.jwgl.ui.components.WebFallbackScreen
 import com.akszy.jwgl.viewmodel.MainViewModel
 import com.akszy.jwgl.viewmodel.OAUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +65,14 @@ fun OAHubScreen(
     var webTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(Unit) { vm.loadOAOverview() }
+
+    BackHandler(enabled = webTarget != null || detailEntry != null || contactSubMode != 0) {
+        when {
+            webTarget != null -> webTarget = null
+            detailEntry != null -> detailEntry = null
+            contactSubMode != 0 -> contactSubMode = 0
+        }
+    }
 
     if (webTarget != null) {
         WebFallbackScreen(webTarget!!.first, webTarget!!.second) { webTarget = null }
@@ -283,6 +295,7 @@ fun OAModuleDetailScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun OAContactsTab(
     vm: MainViewModel,
@@ -290,54 +303,203 @@ internal fun OAContactsTab(
     onOpenOrgTree: () -> Unit,
     onStartChat: (OAContactPerson) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
-    var people by remember { mutableStateOf<List<OAContactPerson>>(emptyList()) }
+    var recentPeople by remember { mutableStateOf<List<OAContactPerson>>(emptyList()) }
+    var searchResults by remember { mutableStateOf<List<OAContactPerson>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var selectedPerson by remember { mutableStateOf<OAContactPerson?>(null) }
 
-    LaunchedEffect(Unit) {
-        loading = true
-        runCatching { vm.fetchOAContacts("newly") }.onSuccess { people = it }
+    suspend fun loadRecent(isPullRefresh: Boolean = false) {
+        if (isPullRefresh) refreshing = true else loading = true
+        loadError = null
+        runCatching {
+            val newly = vm.fetchOAContacts("newly")
+            if (newly.isNotEmpty()) newly else vm.fetchOAContacts("branch")
+        }.onSuccess {
+            recentPeople = it
+        }.onFailure { e ->
+            loadError = e.message ?: "通讯录加载失败"
+        }
         loading = false
+        refreshing = false
     }
 
-    val filtered = remember(query, people) {
-        if (query.isBlank()) people
-        else people.filter { FuzzySearch.matches(query, listOf(it.name, it.department, it.mobile, it.jobTitle)) }
+    suspend fun runServerSearch(q: String) {
+        searching = true
+        loadError = null
+        runCatching { vm.fetchOAContacts("search", q) }
+            .onSuccess { searchResults = it }
+            .onFailure { e ->
+                // 服务端搜索异常时回退本地模糊过滤
+                searchResults = recentPeople.filter {
+                    FuzzySearch.matches(q, listOf(it.name, it.department, it.mobile, it.jobTitle))
+                }
+                if (searchResults.isEmpty()) loadError = e.message ?: "搜索失败"
+            }
+        searching = false
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LaunchedEffect(Unit) {
+        loadRecent(isPullRefresh = false)
+    }
+
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            searchResults = emptyList()
+            searching = false
+            return@LaunchedEffect
+        }
+        delay(260L)
+        runServerSearch(q)
+    }
+
+    val displayed = if (query.isBlank()) recentPeople else searchResults
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 固定搜索框（置于 PullToRefreshBox 外侧，下拉刷新时不随列表移动）
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索联系人…", maxLines = 1, softWrap = false) },
+            placeholder = { Text("搜索全校同事姓名 / 部门 / 手机号…", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Rounded.Clear, contentDescription = "清空")
+                    }
+                }
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp)
         )
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedCard(onClick = onOpenMyDept, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
-                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Badge, null, tint = MaterialTheme.colorScheme.primary)
-                    Text("我的部门", fontWeight = FontWeight.Medium)
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                scope.launch {
+                    val q = query.trim()
+                    if (q.isEmpty()) {
+                        loadRecent(isPullRefresh = true)
+                    } else {
+                        refreshing = true
+                        runServerSearch(q)
+                        refreshing = false
+                    }
                 }
-            }
-            OutlinedCard(onClick = onOpenOrgTree, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
-                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.AccountTree, null, tint = Color(0xFF00897B))
-                    Text("组织结构", fontWeight = FontWeight.Medium)
+            },
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (query.isBlank()) {
+                    item(key = "quick_entries") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedCard(
+                                onClick = onOpenMyDept,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Badge, null, tint = MaterialTheme.colorScheme.primary)
+                                    Text("我的部门", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            OutlinedCard(
+                                onClick = onOpenOrgTree,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.AccountTree, null, tint = Color(0xFF00897B))
+                                    Text("组织结构", fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
                 }
-            }
-        }
 
-        if (loading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(filtered) { p ->
-                    PersonRow(p) { selectedPerson = p }
+                if (loadError != null) {
+                    item(key = "error") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Warning, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                                Text(
+                                    loadError ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { scope.launch { loadRecent(isPullRefresh = false) } }) {
+                                    Text("重试")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                when {
+                    loading || searching -> {
+                        item(key = "loading") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                    }
+                    displayed.isEmpty() -> {
+                        item(key = "empty") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (query.isBlank()) "暂无常用联系人，可下拉刷新或进入「我的部门 / 组织结构」查看" else "未找到匹配的同事",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        items(displayed, key = { it.id.ifEmpty { "${it.name}_${it.mobile}" } }) { p ->
+                            PersonRow(p) { selectedPerson = p }
+                        }
+                    }
                 }
             }
         }
@@ -364,33 +526,84 @@ internal fun OAMyDepartmentScreen(
     onOpenChat: (OAChatConversation) -> Unit = {},
     onBack: () -> Unit
 ) {
+    BackHandler(onBack = onBack)
+    val scope = rememberCoroutineScope()
     var members by remember { mutableStateOf<List<OAContactPerson>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<OAContactPerson?>(null) }
 
-    LaunchedEffect(Unit) {
-        loading = true
-        runCatching { vm.fetchOAContacts("branch") }.onSuccess { members = it }
+    suspend fun loadMembers(pull: Boolean = false) {
+        if (pull) refreshing = true else loading = true
+        errorMsg = null
+        runCatching { vm.fetchOAContacts("branch") }
+            .onSuccess { members = it }
+            .onFailure { errorMsg = it.message ?: "获取部门成员失败" }
         loading = false
+        refreshing = false
+    }
+
+    LaunchedEffect(Unit) { loadMembers(false) }
+
+    val filtered = remember(query, members) {
+        val q = query.trim()
+        if (q.isEmpty()) members
+        else members.filter { FuzzySearch.matches(q, listOf(it.name, it.jobTitle, it.mobile, it.workcode)) }
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text("${oaState.user.department.ifEmpty { "我的部门" }} (${members.size})") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) } }
+                title = {
+                    Text(
+                        "${oaState.user.department.ifEmpty { "我的部门" }} (${members.size})",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回") } }
             )
         }
     ) { padding ->
-        if (loading) {
-            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("筛选部门同事…", maxLines = 1, softWrap = false) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = { scope.launch { loadMembers(true) } },
+                modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
-                items(members) { p -> PersonRow(p) { selected = p } }
+                when {
+                    loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    errorMsg != null && members.isEmpty() -> Column(
+                        modifier = Modifier.fillMaxSize().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(errorMsg ?: "", color = MaterialTheme.colorScheme.error)
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = { scope.launch { loadMembers(false) } }) { Text("重试") }
+                    }
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filtered, key = { it.id.ifEmpty { "${it.name}_${it.mobile}" } }) { p ->
+                            PersonRow(p) { selected = p }
+                        }
+                    }
+                }
             }
         }
     }
@@ -414,82 +627,168 @@ internal fun OAOrgTreeScreen(
     onOpenChat: (OAChatConversation) -> Unit = {},
     onBack: () -> Unit
 ) {
-    var rootName by remember { mutableStateOf("组织结构") }
-    var nodes by remember { mutableStateOf<List<OAOrgNode>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+    var levelStack by remember { mutableStateOf<List<Pair<String, List<OAOrgNode>>>>(emptyList()) }
     var members by remember { mutableStateOf<List<OAContactPerson>?>(null) }
     var selectedDeptName by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var refreshing by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     var selectedPerson by remember { mutableStateOf<OAContactPerson?>(null) }
+    var activeDeptId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        loading = true
-        runCatching { vm.fetchOAOrgRoot() }.onSuccess { (name, _, list) ->
-            rootName = name
-            nodes = list
+    fun handleBack() {
+        when {
+            members != null -> {
+                members = null
+                selectedDeptName = null
+                activeDeptId = null
+            }
+            levelStack.size > 1 -> {
+                levelStack = levelStack.dropLast(1)
+            }
+            else -> onBack()
         }
-        loading = false
     }
 
+    BackHandler(onBack = ::handleBack)
+
+    suspend fun loadRoot(pull: Boolean = false) {
+        if (pull) refreshing = true else loading = true
+        errorMsg = null
+        runCatching { vm.fetchOAOrgRoot() }
+            .onSuccess { (name, _, list) ->
+                levelStack = listOf(name to list)
+                members = null
+                selectedDeptName = null
+                activeDeptId = null
+            }
+            .onFailure { errorMsg = it.message ?: "加载组织结构失败" }
+        loading = false
+        refreshing = false
+    }
+
+    LaunchedEffect(Unit) { loadRoot(false) }
+
+    val currentTitle = selectedDeptName ?: levelStack.lastOrNull()?.first ?: "组织结构"
+    val currentNodes = levelStack.lastOrNull()?.second ?: emptyList()
+
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text(selectedDeptName ?: rootName) },
+                title = { Text(currentTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        if (members != null) {
-                            members = null
-                            selectedDeptName = null
-                        } else {
-                            onBack()
-                        }
-                    }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, null) }
+                    IconButton(onClick = ::handleBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
                 }
             )
         }
     ) { padding ->
-        if (loading) {
-            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else if (members != null) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(members!!) { p -> PersonRow(p) { selectedPerson = p } }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(nodes) { node ->
-                    OutlinedCard(
-                        onClick = {
-                            loading = true
-                            selectedDeptName = node.name
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.FolderOpen, null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(10.dp))
-                            Text(node.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                            Icon(Icons.Rounded.ChevronRight, null)
-                        }
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                scope.launch {
+                    val deptId = activeDeptId
+                    if (members != null && deptId != null) {
+                        refreshing = true
+                        runCatching { vm.fetchOADeptMembers(deptId) }
+                            .onSuccess { members = it }
+                            .onFailure { errorMsg = it.message }
+                        refreshing = false
+                    } else {
+                        loadRoot(true)
                     }
-                    if (loading && selectedDeptName == node.name) {
-                        LaunchedEffect(node.id) {
-                            runCatching {
-                                if (node.isDepartment) {
-                                    members = vm.fetchOADeptMembers(node.id)
-                                } else {
-                                    val sub = vm.fetchOASubCompanyDepts(node.id)
-                                    if (sub.isNotEmpty()) nodes = sub else members = emptyList()
+                }
+            },
+            modifier = Modifier.fillMaxSize().padding(padding)
+        ) {
+            when {
+                loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                errorMsg != null && currentNodes.isEmpty() && members == null -> Column(
+                    modifier = Modifier.fillMaxSize().padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(errorMsg ?: "", color = MaterialTheme.colorScheme.error)
+                    Spacer(Modifier.height(10.dp))
+                    Button(onClick = { scope.launch { loadRoot(false) } }) { Text("重试") }
+                }
+                members != null -> {
+                    val list = members!!
+                    if (list.isEmpty()) {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("该部门暂无成员", color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
-                            loading = false
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(list, key = { it.id.ifEmpty { "${it.name}_${it.mobile}" } }) { p ->
+                                PersonRow(p) { selectedPerson = p }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(currentNodes, key = { "${it.isDepartment}_${it.id}" }) { node ->
+                            OutlinedCard(
+                                onClick = {
+                                    scope.launch {
+                                        loading = true
+                                        errorMsg = null
+                                        runCatching {
+                                            if (node.isDepartment) {
+                                                val list = vm.fetchOADeptMembers(node.id)
+                                                members = list
+                                                selectedDeptName = "${node.name} (${list.size})"
+                                                activeDeptId = node.id
+                                            } else {
+                                                val sub = vm.fetchOASubCompanyDepts(node.id)
+                                                if (sub.isNotEmpty()) {
+                                                    levelStack = levelStack + (node.name to sub)
+                                                } else {
+                                                    val list = vm.fetchOADeptMembers(node.id)
+                                                    members = list
+                                                    selectedDeptName = "${node.name} (${list.size})"
+                                                    activeDeptId = node.id
+                                                }
+                                            }
+                                        }.onFailure { e ->
+                                            errorMsg = e.message ?: "加载部门失败"
+                                        }
+                                        loading = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        if (node.isDepartment) Icons.Rounded.Groups else Icons.Rounded.FolderOpen,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(node.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                    Icon(Icons.Rounded.ChevronRight, null)
+                                }
+                            }
                         }
                     }
                 }
