@@ -4,6 +4,7 @@ import com.akszy.jwgl.core.OACookieRecord
 import com.akszy.jwgl.core.SessionStorage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -76,13 +77,17 @@ object OANet {
         url: URL,
         method: String = "GET",
         form: Map<String, String>? = null,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        stopAtPortalCallback: Boolean = false
     ): HttpReply {
         var cur = rawRequest(url, method = method, form = form, headers = headers)
         var hops = 0
         while (cur.status in 300..399 && hops < 12) {
             val loc = cur.location() ?: break
             val next = URL(cur.url, loc)
+            if (stopAtPortalCallback && next.host == "portal.akszy.com" && next.toString().contains("password=")) {
+                return HttpReply(cur.status, next, cur.headers, cur.body)
+            }
             cur = rawRequest(next)
             hops++
         }
@@ -137,48 +142,79 @@ object OANet {
 
     private suspend fun performBootstrap(forceRefreshPortal: Boolean) {
         var force = forceRefreshPortal
-        for (attempt in 0 until 2) {
-            if (force || jar.value("Authorization") == null) {
-                if (force) {
+        var lastError: Throwable? = null
+        for (attempt in 0 until 3) {
+            try {
+                if (force || jar.value("Authorization") == null) {
+                    // 每次重新换取 Portal 票据前都清理旧 auth.akszy.com 会话 Cookie，避免新设备/重登复用半残会话
+                    jar.removeAll { rec ->
+                        rec.domain.contains("auth.akszy.com") ||
+                            (force && rec.domain.contains("portal.akszy.com") && rec.name == "Authorization")
+                    }
+                    val resp = follow(URL(AUTH_ENTRY), stopAtPortalCallback = true)
+                    val body = resp.text()
+                    if (resp.url.host == "portal.akszy.com") {
+                        exchangePortalToken(resp.url)
+                    } else if (resp.url.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login")) {
+                        throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
+                    } else if (jar.value("Authorization") == null) {
+                        throw OANetException("未跳转到 Portal 换票地址 (${resp.url.host})")
+                    }
+                }
+                if (jar.value("Authorization") == null) {
+                    throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
+                }
+                val tokResp = follow(URL("$PORTAL_BASE/api/portal/fanwei/getTokenPC?type=1"))
+                if (tokResp.status == 401) {
+                    throw OANetException("Portal Token 已过期 (HTTP 401)")
+                }
+                val tokObj = runCatching { JSONObject(tokResp.text()) }.getOrNull()
+                val ssoUrlStr = tokObj?.optString("data")?.takeIf { it.startsWith("http") }
+                if (tokResp.status != 200 || ssoUrlStr == null) {
+                    throw OANetException("OA 单点换票失败，请重新登录教务账号")
+                }
+                follow(URL(ssoUrlStr))
+                if (jar.value("ecology_JSessionid") == null && attempt < 2) {
+                    jar.removeAll { it.domain.contains("oa.akszy.com") }
+                    throw OANetException("OA 会话 Cookie 未就绪，正在重试")
+                }
+                SessionStorage.saveOACookies(jar.snapshot(), SessionStorage.activeUsername.takeIf { it.isNotEmpty() })
+                return
+            } catch (e: OANetException) {
+                lastError = e
+                // 若明确缺少 CAS TGC 票据（停留在 sso.akszy.com 登录页），无需无意义重试
+                if (e.message?.contains("需要统一认证（CAS）票据") == true) {
+                    throw e
+                }
+                if (attempt < 2) {
+                    force = true
                     jar.removeAll { rec ->
                         rec.domain.contains("auth.akszy.com") ||
                             (rec.domain.contains("portal.akszy.com") && rec.name == "Authorization")
                     }
+                    delay(350L * (attempt + 1))
                 }
-                val resp = follow(URL(AUTH_ENTRY))
-                val body = resp.text()
-                if (resp.url.host == "portal.akszy.com") {
-                    exchangePortalToken(resp.url)
-                } else if (resp.url.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login")) {
-                    throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
-                }
-            }
-            if (jar.value("Authorization") == null) {
-                throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
-            }
-            val tokResp = follow(URL("$PORTAL_BASE/api/portal/fanwei/getTokenPC?type=1"))
-            if (tokResp.status == 401 && attempt == 0 && !force) {
-                force = true
-                continue
-            }
-            val tokObj = runCatching { JSONObject(tokResp.text()) }.getOrNull()
-            val ssoUrlStr = tokObj?.optString("data")?.takeIf { it.startsWith("http") }
-            if (tokResp.status != 200 || ssoUrlStr == null) {
-                if (attempt == 0 && !force) {
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < 2) {
                     force = true
-                    continue
+                    delay(350L * (attempt + 1))
                 }
-                throw OANetException("OA 单点换票失败，请重新登录教务账号")
             }
-            follow(URL(ssoUrlStr))
-            SessionStorage.saveOACookies(jar.snapshot(), SessionStorage.activeUsername.takeIf { it.isNotEmpty() })
-            return
         }
+        throw (lastError ?: OANetException("OA 单点换票失败，请重新登录教务账号"))
     }
 
     private suspend fun exchangePortalToken(callbackUrl: URL) {
-        val query = callbackUrl.query ?: ""
-        val params = query.split("&").mapNotNull { pair ->
+        val queryParts = buildList {
+            callbackUrl.query?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            val ref = callbackUrl.ref.orEmpty()
+            val qIdx = ref.indexOf('?')
+            if (qIdx >= 0 && qIdx + 1 < ref.length) {
+                add(ref.substring(qIdx + 1))
+            }
+        }
+        val params = queryParts.flatMap { it.split("&") }.mapNotNull { pair ->
             val eq = pair.indexOf('=')
             if (eq <= 0) null
             else {

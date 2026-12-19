@@ -3,6 +3,8 @@ package com.akszy.jwgl.network
 import com.akszy.jwgl.core.SessionStorage
 import com.akszy.jwgl.core.XGSavedSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URL
@@ -31,6 +33,7 @@ object XGNet {
 
     private var saved: XGSavedSession = SessionStorage.loadXGSession()
     val jar = DomainCookieJar(saved.cookies)
+    private val bootstrapMutex = Mutex()
 
     var userId: String
         get() = saved.userId
@@ -85,7 +88,7 @@ object XGNet {
         return cur
     }
 
-    suspend fun bootstrapFromCAS(forceRefresh: Boolean = false): JSONObject {
+    suspend fun bootstrapFromCAS(forceRefresh: Boolean = false): JSONObject = bootstrapMutex.withLock {
         if (!forceRefresh && tokenId.isNotEmpty() && userId.isNotEmpty()) {
             val probe = runCatching {
                 rawRequest(URL("$XG_BASE/tryLoginUserInfo?priority=token"), method = "POST")
@@ -100,7 +103,7 @@ object XGNet {
                         userId = data.optString("userId")
                         orgId = data.optString("orgId", "-1")
                         persist()
-                        return data
+                        return@withLock data
                     }
                 }
             }
@@ -126,7 +129,7 @@ object XGNet {
         userId = uid
         orgId = data.optString("orgId", "-1")
         persist()
-        return data
+        data
     }
 
     suspend fun getAPI(path: String): JSONObject = requestAPI(path, "GET", null)

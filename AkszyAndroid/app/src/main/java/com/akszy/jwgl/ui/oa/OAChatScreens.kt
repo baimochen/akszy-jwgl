@@ -639,6 +639,17 @@ fun OAChatThreadScreen(
                                         openPeerProfile()
                                     }
                                 )
+                                if (chat.secretRecallUnlocked) {
+                                    val isAutoWithdrawOn = chat.autoWithdrawPeerId == liveConv.id
+                                    DropdownMenuItem(
+                                        text = { Text(if (isAutoWithdrawOn) "关闭鬼畜撤回模式" else "开启鬼畜撤回模式（仅对此人）") },
+                                        leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
+                                        onClick = {
+                                            showTopMenu = false
+                                            vm.toggleIMAutoWithdraw(liveConv.id)
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(if (chat.sendReadReceipts) "发送已读回执：已开启" else "发送已读回执：已关闭") },
                                     leadingIcon = {
@@ -1260,44 +1271,91 @@ fun OAChatThreadScreen(
                 }
             }
         }
-        chat.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(14.dp),
-                tonalElevation = 4.dp,
-                shadowElevation = 4.dp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (!liveConv.isGroup && chat.secretRecallUnlocked && chat.autoWithdrawPeerId == liveConv.id) {
+                Surface(
+                    onClick = { vm.toggleIMAutoWithdraw(liveConv.id) },
+                    color = Color(0xFFF97316),
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 3.dp
                 ) {
-                    Icon(
-                        Icons.Rounded.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        err,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = { vm.clearIMError() },
-                        modifier = Modifier.size(24.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.Close,
-                            contentDescription = "关闭提示",
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(16.dp)
+                            Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
                         )
+                        Text(
+                            "鬼畜撤回中 · 点此关闭",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            chat.transientNotice?.takeIf { it.isNotBlank() }?.let { toast ->
+                Surface(
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(999.dp),
+                    shadowElevation = 4.dp
+                ) {
+                    Text(
+                        toast,
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+            chat.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            err,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { vm.clearIMError() },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "关闭提示",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }

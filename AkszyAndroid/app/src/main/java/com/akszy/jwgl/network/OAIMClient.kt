@@ -213,6 +213,7 @@ data class OAChatUiState(
     val isLoadingConversations: Boolean = false,
     val loadingHistoryPeerId: String? = null,
     val errorMessage: String? = null,
+    val transientNotice: String? = null,
     val currentUserId: String = "",
     val currentUserName: String = "",
     val sendReadReceipts: Boolean = true,
@@ -224,7 +225,8 @@ data class OAChatUiState(
     val myEmpProfile: OAEmpUserDetail? = null,
     val workCondPresets: List<OAWorkCondPreset> = emptyList(),
     val withdrawingMsgIds: Set<String> = emptySet(),
-    val secretRecallUnlocked: Boolean = false
+    val secretRecallUnlocked: Boolean = false,
+    val autoWithdrawPeerId: String? = null
 ) {
     val totalUnreadCount: Int get() = conversations.sumOf { it.unreadCount.coerceAtLeast(0) }
     fun onlineState(userId: String): OAOnlineState = onlineStatusByUser[userId] ?: OAOnlineState.OFFLINE
@@ -278,6 +280,7 @@ object OAIMClient {
     private var receiveJob: Job? = null
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
+    private var transientNoticeJob: Job? = null
     private val connectMutex = Mutex()
 
     private sealed class WithdrawServerOutcome {
@@ -314,6 +317,17 @@ object OAIMClient {
         _state.update { it.copy(errorMessage = null) }
     }
 
+    fun showTransientNotice(message: String, durationMs: Long = 2600L) {
+        val trimmed = message.trim()
+        if (trimmed.isEmpty()) return
+        transientNoticeJob?.cancel()
+        _state.update { it.copy(transientNotice = trimmed) }
+        transientNoticeJob = scope.launch {
+            delay(durationMs)
+            _state.update { cur -> if (cur.transientNotice == trimmed) cur.copy(transientNotice = null) else cur }
+        }
+    }
+
     fun verifyAndUnlockSecretRecall(input: String, candidateWorkCodes: List<String>): Boolean {
         val entered = input.trim()
         if (entered.isEmpty()) return false
@@ -328,7 +342,17 @@ object OAIMClient {
     }
 
     fun lockSecretRecall() {
-        _state.update { it.copy(secretRecallUnlocked = false) }
+        _state.update { it.copy(secretRecallUnlocked = false, autoWithdrawPeerId = null) }
+    }
+
+    fun toggleAutoWithdraw(peerId: String) {
+        _state.update { cur ->
+            if (!cur.secretRecallUnlocked) {
+                cur.copy(autoWithdrawPeerId = null)
+            } else {
+                cur.copy(autoWithdrawPeerId = if (cur.autoWithdrawPeerId == peerId) null else peerId)
+            }
+        }
     }
 
     fun enterConversation(conversation: OAChatConversation) {
@@ -709,7 +733,7 @@ object OAIMClient {
         if (msg.isWithdrawMessage || msg.isDeletedMessage) return
         if (_state.value.withdrawingMsgIds.contains(msg.id)) return
         if (msg.isSending || msg.sendError != null) {
-            _state.update { it.copy(errorMessage = "撤回失败：该消息尚未成功送达") }
+            showTransientNotice("撤回失败：该消息尚未成功送达")
             return
         }
         _state.update { it.copy(withdrawingMsgIds = it.withdrawingMsgIds + msg.id) }
@@ -760,11 +784,11 @@ object OAIMClient {
             when (outcome) {
                 is WithdrawServerOutcome.Rejected -> {
                     val reason = outcome.reason.trim()
-                    _state.update { it.copy(errorMessage = if (reason.isEmpty()) "撤回失败" else "撤回失败：$reason") }
+                    showTransientNotice(if (reason.isEmpty()) "撤回失败" else "撤回失败：$reason")
                     return
                 }
                 WithdrawServerOutcome.Timeout -> {
-                    _state.update { it.copy(errorMessage = "撤回失败：服务端未响应") }
+                    showTransientNotice("撤回失败：服务端未响应")
                     return
                 }
                 WithdrawServerOutcome.Acknowledged -> Unit
@@ -790,15 +814,15 @@ object OAIMClient {
                             "撤回失败：已超过可撤回时限（${formatDurationLimit(limit)}）"
                         else -> "撤回失败"
                     }
-                    _state.update { it.copy(errorMessage = errMsg) }
+                    showTransientNotice(errMsg)
                 }
                 WithdrawVerifyResult.Unknown -> {
-                    _state.update { it.copy(errorMessage = "撤回失败") }
+                    showTransientNotice("撤回失败")
                 }
             }
         } catch (e: Exception) {
             val m = e.message?.trim().orEmpty()
-            _state.update { it.copy(errorMessage = if (m.isEmpty()) "撤回失败" else "撤回失败：$m") }
+            showTransientNotice(if (m.isEmpty()) "撤回失败" else "撤回失败：$m")
         } finally {
             _state.update { it.copy(withdrawingMsgIds = it.withdrawingMsgIds - msg.id) }
         }
@@ -1379,51 +1403,67 @@ object OAIMClient {
     // MARK: - EMP 认证与令牌获取
 
     private suspend fun authenticateEMPAndGetToken(): OAEmpIMSession = withContext(Dispatchers.IO) {
-        val appTest = OANet.getOAJSON("/api/ec/dev/app/test")
-        val ssoObj = OANet.getOAJSON("/api/ec/dev/app/getSSOCode")
+        var lastError: Throwable? = null
+        for (attempt in 0 until 2) {
+            try {
+                if (attempt > 0) {
+                    OANet.bootstrapFromCAS(forceRefreshPortal = true)
+                }
+                val appTest = OANet.getOAJSON("/api/ec/dev/app/test")
+                val ssoObj = OANet.getOAJSON("/api/ec/dev/app/getSSOCode")
 
-        val ecId = appTest.optString("ec_id")
-        val keycode = ssoObj.optString("keycode")
-        val empBase = appTest.optString("em_url_open").ifEmpty { "http://oa.akszy.com:8999" }.trimEnd('/')
-        if (ecId.isEmpty() || keycode.isEmpty()) {
-            throw OANetException("无法获取 OA 单点凭据（ec_id/keycode 为空）")
+                val ecId = appTest.optString("ec_id")
+                val keycode = ssoObj.optString("keycode")
+                val empBase = appTest.optString("em_url_open").ifEmpty { "http://oa.akszy.com:8999" }.trimEnd('/')
+                if (ecId.isEmpty() || keycode.isEmpty()) {
+                    throw OANetException("无法获取 OA 单点凭据（ec_id/keycode 为空）")
+                }
+
+                val loginBody = JSONObject()
+                    .put("ec_auth_code", keycode)
+                    .put("ec_id", ecId)
+                    .put("login_type", 1)
+                    .put("client_type", 5)
+                    .put("lang_type", "zh")
+                    .put("os_version", "android")
+                    .put("user_agent", "Mozilla/5.0 (Linux; Android)")
+                    .put("client_model", "mobile")
+                    .put("client_version", "20240822sp2")
+                    .put("account_type", 0)
+                val loginRes = httpJson("POST", "$empBase/emp/passport/eclogin", loginBody, null)
+                val accessToken = loginRes.optString("access_token")
+                if (loginRes.optInt("errcode", -1) != 0 || accessToken.isEmpty()) {
+                    throw OANetException(loginRes.optString("errmsg").ifEmpty { "E-Mobile 单点登录失败" })
+                }
+
+                val tokenRes = httpJson("GET", "$empBase/emp/api/msg/gettoken", null, accessToken)
+                val msgToken = tokenRes.optString("msg_token")
+                if (tokenRes.optInt("errcode", -1) != 0 || msgToken.isEmpty()) {
+                    throw OANetException(tokenRes.optString("errmsg").ifEmpty { "获取 IM 令牌失败" })
+                }
+
+                val host = tokenRes.optString("pc_api_ip").ifEmpty { tokenRes.optString("api_ip") }.ifEmpty { "oa.akszy.com" }
+                val port = tokenRes.optString("pc_port").ifEmpty { "7070" }.toIntOrNull() ?: 7070
+                val domain = tokenRes.optString("msg_domain").ifEmpty { "weaver" }
+                val userId = tokenRes.optString("msg_user_id").ifEmpty { loginRes.optString("base_user_id") }
+                val userName = loginRes.optString("base_user_name")
+                val udid = tokenRes.optString("msg_udid")
+                val encrypt = tokenRes.optInt("pc_encrypt", 0) == 1
+                val revokeLimit = if (tokenRes.has("revoke_limit")) {
+                    tokenRes.optString("revoke_limit").toIntOrNull()
+                } else null
+
+                return@withContext OAEmpIMSession(empBase, accessToken, userId, userName, udid, msgToken, domain, host, port, encrypt, revokeLimit)
+            } catch (e: Throwable) {
+                lastError = e
+                if (attempt == 0 && e.message?.contains("需要统一认证（CAS）票据") != true) {
+                    delay(350L)
+                } else {
+                    throw e
+                }
+            }
         }
-
-        val loginBody = JSONObject()
-            .put("ec_auth_code", keycode)
-            .put("ec_id", ecId)
-            .put("login_type", 1)
-            .put("client_type", 5)
-            .put("lang_type", "zh")
-            .put("os_version", "android")
-            .put("user_agent", "Mozilla/5.0 (Linux; Android)")
-            .put("client_model", "mobile")
-            .put("client_version", "20240822sp2")
-            .put("account_type", 0)
-        val loginRes = httpJson("POST", "$empBase/emp/passport/eclogin", loginBody, null)
-        val accessToken = loginRes.optString("access_token")
-        if (loginRes.optInt("errcode", -1) != 0 || accessToken.isEmpty()) {
-            throw OANetException(loginRes.optString("errmsg").ifEmpty { "E-Mobile 单点登录失败" })
-        }
-
-        val tokenRes = httpJson("GET", "$empBase/emp/api/msg/gettoken", null, accessToken)
-        val msgToken = tokenRes.optString("msg_token")
-        if (tokenRes.optInt("errcode", -1) != 0 || msgToken.isEmpty()) {
-            throw OANetException(tokenRes.optString("errmsg").ifEmpty { "获取 IM 令牌失败" })
-        }
-
-        val host = tokenRes.optString("pc_api_ip").ifEmpty { tokenRes.optString("api_ip") }.ifEmpty { "oa.akszy.com" }
-        val port = tokenRes.optString("pc_port").ifEmpty { "7070" }.toIntOrNull() ?: 7070
-        val domain = tokenRes.optString("msg_domain").ifEmpty { "weaver" }
-        val userId = tokenRes.optString("msg_user_id").ifEmpty { loginRes.optString("base_user_id") }
-        val userName = loginRes.optString("base_user_name")
-        val udid = tokenRes.optString("msg_udid")
-        val encrypt = tokenRes.optInt("pc_encrypt", 0) == 1
-        val revokeLimit = if (tokenRes.has("revoke_limit")) {
-            tokenRes.optString("revoke_limit").toIntOrNull()
-        } else null
-
-        OAEmpIMSession(empBase, accessToken, userId, userName, udid, msgToken, domain, host, port, encrypt, revokeLimit)
+        throw (lastError ?: OANetException("E-Mobile 单点登录失败"))
     }
 
     private fun fetchSimpleProfiles(ids: List<String>, session: OAEmpIMSession): Map<String, Triple<String, String, String>> {
@@ -2168,6 +2208,21 @@ object OAIMClient {
                         peerId,
                         _state.value.totalUnreadCount
                     )
+                }
+            }
+            val curState = _state.value
+            if (!isGroup &&
+                !isConfirmCopy &&
+                !msg.isSystemBannerMessage &&
+                curState.secretRecallUnlocked &&
+                curState.autoWithdrawPeerId == peerId
+            ) {
+                val targetConv = curState.conversations.firstOrNull { it.id == peerId }
+                if (targetConv != null) {
+                    scope.launch {
+                        delay(120L)
+                        withdrawMessage(msg, targetConv)
+                    }
                 }
             }
         }

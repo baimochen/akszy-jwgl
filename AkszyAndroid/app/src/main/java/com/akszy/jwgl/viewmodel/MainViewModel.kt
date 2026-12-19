@@ -207,6 +207,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         OAIMClient.lockSecretRecall()
     }
 
+    fun toggleIMAutoWithdraw(peerId: String) {
+        OAIMClient.toggleAutoWithdraw(peerId)
+    }
+
     suspend fun fetchOAContactDetail(
         userId: String,
         fallbackTitle: String = "",
@@ -524,7 +528,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _home.update { it.copy(loading = true, error = null) }
             launch { loadOAOverview(force = false) }
-            launch { loadXGOverview(force = false) }
+            launch {
+                kotlinx.coroutines.delay(400L)
+                loadXGOverview(force = false)
+            }
             runCatching {
                 coroutineScope {
                     val kbJob = async { AcademicNet.get("/jsxsd/jskb/jskb_list.do") }

@@ -214,23 +214,22 @@ struct OAChatWorkspaceView: View {
                 macChatWorkspace
             }
             #else
-            Group {
-                if mobileSegment == .chat {
-                    iosConversationList
-                } else {
-                    OAContactsView(store: store, externalSearchText: $searchText)
-                        .environment(\.oaStartDirectChat) { conv in
-                            mobileSegment = .chat
-                            pushedConv = conv
-                        }
+            VStack(spacing: 0) {
+                iosPinnedSearchBar
+                Group {
+                    if mobileSegment == .chat {
+                        iosConversationList
+                    } else {
+                        OAContactsView(store: store, externalSearchText: $searchText)
+                            .environment(\.oaStartDirectChat) { conv in
+                                mobileSegment = .chat
+                                pushedConv = conv
+                            }
+                    }
                 }
             }
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: $searchText,
-                placement: .navigationBarDrawer(displayMode: .automatic),
-                prompt: mobileSegment == .chat ? "搜索同事 / 消息" : "搜索姓名 / 部门 / 手机号…"
-            )
             .onChange(of: mobileSegment) { _, _ in
                 searchText = ""
             }
@@ -449,6 +448,41 @@ struct OAChatWorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+    }
+    #endif
+
+    #if os(iOS)
+    private var iosPinnedSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField(
+                mobileSegment == .chat ? "搜索同事 / 消息" : "搜索姓名 / 部门 / 手机号…",
+                text: $searchText
+            )
+            .font(AppFont.f(14.5))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .submitLabel(.search)
+            if !searchText.isEmpty {
+                Button {
+                    searchText = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8.5)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(Color(uiColor: .systemGroupedBackground))
     }
     #endif
 
@@ -1049,6 +1083,20 @@ struct OAChatThreadPane: View {
                             Label("查看个人信息", systemImage: "person.crop.circle")
                         }
 
+                        if chat.secretRecallUnlocked {
+                            let isAutoWithdrawOn = chat.isAutoWithdrawEnabled(for: conversation.id)
+                            Button {
+                                chat.toggleAutoWithdraw(for: conversation.id)
+                            } label: {
+                                Label(
+                                    isAutoWithdrawOn ? "关闭鬼畜撤回模式" : "开启鬼畜撤回模式（仅对此人）",
+                                    systemImage: isAutoWithdrawOn ? "bolt.slash.fill" : "bolt.fill"
+                                )
+                            }
+                        }
+
+                        Divider()
+
                         Button {
                             chat.sendReadReceipts.toggle()
                         } label: {
@@ -1075,37 +1123,79 @@ struct OAChatThreadPane: View {
         #endif
         .oaContactSheet($peerContactSheet, store: store)
         .overlay(alignment: .top) {
-            if let err = chat.errorMessage, !err.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text(err)
-                        .font(AppFont.f(12.5, .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(3)
-                    Spacer(minLength: 4)
+            VStack(spacing: 6) {
+                #if os(iOS)
+                if !conversation.isGroup && chat.isAutoWithdrawEnabled(for: conversation.id) {
                     Button {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            chat.errorMessage = nil
-                        }
+                        chat.toggleAutoWithdraw(for: conversation.id)
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 5) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("鬼畜撤回中 · 点此关闭")
+                                .font(AppFont.f(11.5, .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.orange, in: Capsule())
+                        .shadow(color: Color.black.opacity(0.12), radius: 5, y: 2)
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.8)
-                )
-                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                #endif
+
+                if let toast = chat.transientNotice, !toast.isEmpty {
+                    Text(toast)
+                        .font(AppFont.f(12.5, .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7)
+                        )
+                        .shadow(color: Color.black.opacity(0.10), radius: 8, y: 3)
+                        .allowsHitTesting(false)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                if let err = chat.errorMessage, !err.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(err)
+                            .font(AppFont.f(12.5, .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                        Spacer(minLength: 4)
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                chat.errorMessage = nil
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.8)
+                    )
+                    .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+                    .padding(.horizontal, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
+            .padding(.top, 8)
+            .animation(.easeInOut(duration: 0.22), value: chat.transientNotice)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             appleMessagesComposerBar

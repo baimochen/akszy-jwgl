@@ -815,6 +815,8 @@ final class OAChatStore: ObservableObject {
     @Published var isLoadingConversations = false
     @Published var loadingHistoryPeerId: String?
     @Published var errorMessage: String?
+    /// 短暂自动消失的轻提示（例如「撤回失败」），不关联重连且无需手动关闭
+    @Published var transientNotice: String?
     @Published var currentUserId = ""
     @Published var currentUserName = ""
     @Published var activePeerId: String? = nil
@@ -831,10 +833,8 @@ final class OAChatStore: ObservableObject {
     @Published var withdrawingMsgIds: Set<String> = []
     /// 隐藏高级撤回开关（默认关闭；需在工作台连续点击 5 次并输入倒写工号解锁）
     @Published var secretRecallUnlocked: Bool = false
-    #if os(macOS)
-    /// macOS 专属：鬼畜撤回模式当前生效的单个对方 userId（仅对该单聊对方生效，对方每发一条消息立即自动撤回）
+    /// 鬼畜撤回模式当前生效的单个对方 userId（全端同步：仅对该单聊对方生效，对方每发一条消息立即自动撤回）
     @Published var autoWithdrawPeerId: String? = nil
-    #endif
     @Published var sendReadReceipts: Bool = {
         let key = "oa_send_read_receipts"
         return UserDefaults.standard.object(forKey: key) as? Bool ?? true
@@ -892,6 +892,7 @@ final class OAChatStore: ObservableObject {
     private var lastShakeSentAt: [String: Date] = [:]
     private var voicePlayer: AVAudioPlayer?
     private var voicePlayCheckTask: Task<Void, Never>?
+    private var transientNoticeTask: Task<Void, Never>?
     private var cachedMediaData: [String: Data] = [:]
     private var inflightMediaTasks: [String: Task<URL, Error>] = [:]
 
@@ -920,9 +921,10 @@ final class OAChatStore: ObservableObject {
         notifiedMsgIds.removeAll()
         lastShakeSentAt.removeAll()
         secretRecallUnlocked = false
-        #if os(macOS)
         autoWithdrawPeerId = nil
-        #endif
+        transientNoticeTask?.cancel()
+        transientNoticeTask = nil
+        transientNotice = nil
         stopVoicePlayback()
         empSession = nil
         OANotificationHelper.updateBadge(count: 0)
@@ -1363,14 +1365,26 @@ final class OAChatStore: ObservableObject {
         return matched
     }
 
-    func lockSecretRecall() {
-        secretRecallUnlocked = false
-        #if os(macOS)
-        autoWithdrawPeerId = nil
-        #endif
+    func showTransientNotice(_ message: String, durationSeconds: Double = 2.6) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        transientNoticeTask?.cancel()
+        transientNotice = trimmed
+        let ns = UInt64(max(1.0, durationSeconds) * 1_000_000_000)
+        transientNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: ns)
+            guard !Task.isCancelled, let self else { return }
+            if self.transientNotice == trimmed {
+                self.transientNotice = nil
+            }
+        }
     }
 
-    #if os(macOS)
+    func lockSecretRecall() {
+        secretRecallUnlocked = false
+        autoWithdrawPeerId = nil
+    }
+
     func isAutoWithdrawEnabled(for peerId: String) -> Bool {
         secretRecallUnlocked && autoWithdrawPeerId == peerId
     }
@@ -1386,14 +1400,13 @@ final class OAChatStore: ObservableObject {
             autoWithdrawPeerId = peerId
         }
     }
-    #endif
 
     /// 撤回消息（先发服务端并等待真实回执与历史库二次验证，确认成功后再改为已撤回，绝不假撤回）
     func withdrawMessage(_ message: OAChatMessage, in conversation: OAChatConversation) async {
         guard !message.isWithdrawMessage && !message.isDeletedMessage else { return }
         guard !withdrawingMsgIds.contains(message.id) else { return }
         if message.isSending || message.sendError != nil {
-            errorMessage = "撤回失败：该消息尚未成功送达"
+            showTransientNotice("撤回失败：该消息尚未成功送达")
             return
         }
         withdrawingMsgIds.insert(message.id)
@@ -1452,10 +1465,10 @@ final class OAChatStore: ObservableObject {
             switch outcome {
             case .rejected(let reason):
                 let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-                errorMessage = trimmed.isEmpty ? "撤回失败" : "撤回失败：\(trimmed)"
+                showTransientNotice(trimmed.isEmpty ? "撤回失败" : "撤回失败：\(trimmed)")
                 return
             case .timeout:
-                errorMessage = "撤回失败：服务端未响应"
+                showTransientNotice("撤回失败：服务端未响应")
                 return
             case .acknowledged:
                 break
@@ -1475,23 +1488,23 @@ final class OAChatStore: ObservableObject {
                 )
             case .stillActive:
                 if !isFromMe {
-                    errorMessage = "撤回失败：服务端不允许撤回对方消息"
+                    showTransientNotice("撤回失败：服务端不允许撤回对方消息")
                 } else if let limit = session.revokeLimitSec, limit > 0, message.sendTimeMs > 0 {
                     let elapsed = Int((Int64(Date().timeIntervalSince1970 * 1000.0) - message.sendTimeMs) / 1000)
                     if elapsed >= limit {
-                        errorMessage = "撤回失败：已超过可撤回时限（\(Self.formatDurationLimit(limit))）"
+                        showTransientNotice("撤回失败：已超过可撤回时限（\(Self.formatDurationLimit(limit))）")
                     } else {
-                        errorMessage = "撤回失败"
+                        showTransientNotice("撤回失败")
                     }
                 } else {
-                    errorMessage = "撤回失败"
+                    showTransientNotice("撤回失败")
                 }
             case .unknown:
-                errorMessage = "撤回失败"
+                showTransientNotice("撤回失败")
             }
         } catch {
             let msg = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-            errorMessage = msg.isEmpty ? "撤回失败" : "撤回失败：\(msg)"
+            showTransientNotice(msg.isEmpty ? "撤回失败" : "撤回失败：\(msg)")
         }
     }
 
@@ -3171,7 +3184,6 @@ final class OAChatStore: ObservableObject {
                     badge: totalUnreadCount
                 )
             }
-            #if os(macOS)
             if secretRecallUnlocked,
                !isGroup,
                !isConfirmCopy,
@@ -3184,7 +3196,6 @@ final class OAChatStore: ObservableObject {
                     await self?.withdrawMessage(targetMsg, in: conv)
                 }
             }
-            #endif
         }
     }
 
