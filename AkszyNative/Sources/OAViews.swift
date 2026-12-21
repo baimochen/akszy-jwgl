@@ -417,7 +417,6 @@ struct OAChatWorkspaceView: View {
                                 let active = selectedConversation?.id == conv.id
                                 Button {
                                     selectedConvId = conv.id
-                                    Task { await chat.loadHistory(for: conv) }
                                 } label: {
                                     OAConversationListRow(conv: conv, store: store, onlineState: conv.isGroup ? .offline : store.chat.onlineState(for: conv.id), isSelected: active)
                                 }
@@ -1041,11 +1040,10 @@ struct OAChatThreadPane: View {
                 .padding(.bottom, 16)
             }
             .background(iMessageCanvasBackground)
-            .onChange(of: messages.count) { _, _ in
-                if let last = messages.last {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
+            .onChange(of: messages.last?.id) { _, lastId in
+                guard let lastId else { return }
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    proxy.scrollTo(lastId, anchor: .bottom)
                 }
             }
             .onChange(of: pendingScrollTargetId) { _, target in
@@ -1632,6 +1630,10 @@ struct OAChatThreadPane: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         if !isHoldingAudioTouch {
+                            if !OAVoiceRecorder.hasImmediatePermission {
+                                Task { _ = await voiceRecorder.requestPermissionIfNeeded() }
+                                return
+                            }
                             audioTouchDownAt = Date()
                             isCancelVoiceDrag = false
                             withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
@@ -3733,10 +3735,31 @@ private final class OAWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelega
         _currentURL = currentURL
     }
 
+    private static func isAllowed(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else { return false }
+        return host == "akszy.com" || host.hasSuffix(".akszy.com")
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        if url.absoluteString == "about:blank" || Self.isAllowed(url) {
+            decisionHandler(.allow)
+            return
+        }
+        if url.scheme?.lowercased() == "https" { PlatformActions.openURL(url) }
+        decisionHandler(.cancel)
+    }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil {
-            webView.load(navigationAction.request)
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            if Self.isAllowed(url) {
+                webView.load(navigationAction.request)
+            } else if url.scheme?.lowercased() == "https" {
+                PlatformActions.openURL(url)
+            }
         }
         return nil
     }

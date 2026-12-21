@@ -351,7 +351,7 @@ private struct NativeFormCard: View {
             if let items = previewItems {
                 GroupBox("模拟提交参数预览（未发送）") {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(items, id: \.0) { pair in
+                        ForEach(Array(items.enumerated()), id: \.offset) { _, pair in
                             HStack(alignment: .top) {
                                 Text(pair.0)
                                     .font(.system(size: 11, design: .monospaced))

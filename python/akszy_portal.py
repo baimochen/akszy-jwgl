@@ -113,7 +113,10 @@ def parse_schedule_table(html: str) -> dict:
     i = html.find('id="kbtable"')
     if i < 0:
         raise RuntimeError("页面里没有 kbtable")
-    seg = html[i:html.find("</table>", i) + 8]
+    end = html.find("</table>", i)
+    if end < 0:
+        raise RuntimeError("kbtable 缺少闭合 </table> 标签")
+    seg = html[i:end + 8]
 
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", seg, re.S)
     if not rows:
@@ -348,9 +351,10 @@ _CTRL = re.compile(r"<(input|select|textarea|button)\b([^>]*)>", re.I)
 
 
 def _attr(attrs: str, name: str) -> str:
-    m = re.search(name + r'\s*=\s*"([^"]*)"', attrs) or \
-        re.search(name + r"\s*=\s*'([^']*)'", attrs) or \
-        re.search(name + r"\s*=\s*([^\s>]+)", attrs)
+    esc = re.escape(name)
+    m = re.search(rf"(?<![\w-]){esc}\s*=\s*\"([^\"]*)\"", attrs, re.I) or \
+        re.search(rf"(?<![\w-]){esc}\s*=\s*'([^']*)'", attrs, re.I) or \
+        re.search(rf"(?<![\w-]){esc}\s*=\s*([^\s>]+)", attrs, re.I)
     return m.group(1) if m else ""
 
 

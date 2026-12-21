@@ -341,6 +341,11 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
     private var onDeferredFinish: ((URL, Int, [CGFloat]) -> Void)?
     private var rawRecordedLevels: [CGFloat] = []
 
+    deinit {
+        timer?.invalidate()
+        recorder?.stop()
+    }
+
     /// 当前是否已同步具备麦克风权限（已授权时避免挂起等待，确保按住即刻响应）
     static var hasImmediatePermission: Bool {
         #if os(iOS)
@@ -673,7 +678,7 @@ final class OAVoiceRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate
     }
 }
 
-struct OAEmpIMSession {
+struct OAEmpIMSession: Codable {
     let empBaseURL: URL
     let accessToken: String
     let userId: String
@@ -844,8 +849,10 @@ final class OAChatStore: ObservableObject {
         }
     }
 
+    private var notificationTokens: [NSObjectProtocol] = []
+
     init() {
-        NotificationCenter.default.addObserver(
+        let t1 = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: UserDefaults.standard,
             queue: .main
@@ -858,6 +865,30 @@ final class OAChatStore: ObservableObject {
                 }
             }
         }
+        let t2 = NotificationCenter.default.addObserver(
+            forName: .akszyAccountWillChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reset()
+            }
+        }
+        notificationTokens = [t1, t2]
+    }
+
+    deinit {
+        for token in notificationTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        heartbeatTask?.cancel()
+        receiveTask?.cancel()
+        reconnectTask?.cancel()
+        activeConnectTask?.cancel()
+        voicePlayCheckTask?.cancel()
+        transientNoticeTask?.cancel()
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsSession?.invalidateAndCancel()
     }
 
     var totalUnreadCount: Int {
@@ -893,7 +924,12 @@ final class OAChatStore: ObservableObject {
     private var voicePlayer: AVAudioPlayer?
     private var voicePlayCheckTask: Task<Void, Never>?
     private var transientNoticeTask: Task<Void, Never>?
-    private var cachedMediaData: [String: Data] = [:]
+    private let cachedMediaData: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.countLimit = 120
+        c.totalCostLimit = 40 * 1024 * 1024
+        return c
+    }()
     private var inflightMediaTasks: [String: Task<URL, Error>] = [:]
 
     private enum HandshakeStage {
@@ -927,7 +963,15 @@ final class OAChatStore: ObservableObject {
         transientNoticeTask = nil
         transientNotice = nil
         stopVoicePlayback()
+        myEmpProfile = nil
+        workCondPresets = []
+        onlineStatusByUser = [:]
+        waveformBarsByMsgId.removeAll()
+        cachedMediaData.removeAllObjects()
+        for (_, task) in inflightMediaTasks { task.cancel() }
+        inflightMediaTasks.removeAll()
         empSession = nil
+        Self.clearPersistedEmpSession()
         OANotificationHelper.updateBadge(count: 0)
     }
 
@@ -1022,8 +1066,28 @@ final class OAChatStore: ObservableObject {
             self.errorMessage = nil
             defer { self.isConnecting = false }
 
+            if let cached = self.empSession ?? Self.loadPersistedEmpSession() {
+                do {
+                    self.empSession = cached
+                    self.currentUserId = cached.userId
+                    self.currentUserName = cached.userName
+                    try await self.openWebSocketAndAuthenticate(session: cached)
+                    self.isConnected = true
+                    self.isConflictDisconnect = false
+                    self.reconnectAttempt = 0
+                    self.lastPongAt = Date()
+                    self.startHeartbeat()
+                    return
+                } catch {
+                    // 缓存令牌过期或失效时静默清掉并回退完整换票
+                    Self.clearPersistedEmpSession()
+                    self.empSession = nil
+                }
+            }
+
             let session = try await self.authenticateEMPAndGetIMToken()
             self.empSession = session
+            Self.savePersistedEmpSession(session)
             self.currentUserId = session.userId
             self.currentUserName = session.userName
 
@@ -1356,7 +1420,7 @@ final class OAChatStore: ObservableObject {
         guard !entered.isEmpty else { return false }
         let codes = candidateWorkCodes
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+            .filter { !$0.isEmpty && $0 != "网页登录" }
         let matched = codes.contains { code in
             String(code.reversed()).caseInsensitiveCompare(entered) == .orderedSame
         }
@@ -2038,7 +2102,6 @@ final class OAChatStore: ObservableObject {
         var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/media/get"), resolvingAgainstBaseURL: false)
         var items = [
             URLQueryItem(name: "media_id", value: mediaId),
-            URLQueryItem(name: "emaccesstk", value: session.accessToken),
         ]
         if let groupId, !groupId.isEmpty {
             items.append(URLQueryItem(name: "groupid", value: groupId))
@@ -2054,12 +2117,13 @@ final class OAChatStore: ObservableObject {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OAMediaCache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent("\(mediaId)_\(safeName)")
+        let cacheKey = dest.lastPathComponent
         if FileManager.default.fileExists(atPath: dest.path),
            let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path),
            (attrs[.size] as? Int64 ?? 0) > 0 {
             return dest
         }
-        if let inflight = inflightMediaTasks[mediaId] {
+        if let inflight = inflightMediaTasks[cacheKey] {
             return try await inflight.value
         }
         let task = Task<URL, Error> {
@@ -2078,8 +2142,8 @@ final class OAChatStore: ObservableObject {
             try data.write(to: dest)
             return dest
         }
-        inflightMediaTasks[mediaId] = task
-        defer { inflightMediaTasks[mediaId] = nil }
+        inflightMediaTasks[cacheKey] = task
+        defer { inflightMediaTasks[cacheKey] = nil }
         return try await task.value
     }
 
@@ -2101,12 +2165,12 @@ final class OAChatStore: ObservableObject {
         if targetId.isEmpty {
             return Self.decodeBase64Payload(msg.imageBase64)
         }
-        if let cached = cachedMediaData[targetId] {
-            return cached
+        if let cached = cachedMediaData.object(forKey: targetId as NSString) {
+            return cached as Data
         }
         if let url = try? await downloadMediaFile(mediaId: targetId, groupId: groupId, fileName: "\(targetId).jpg"),
            let data = try? Data(contentsOf: url), !data.isEmpty {
-            cachedMediaData[targetId] = data
+            cachedMediaData.setObject(data as NSData, forKey: targetId as NSString, cost: data.count)
             return data
         }
         return Self.decodeBase64Payload(msg.imageBase64)
@@ -2759,9 +2823,14 @@ final class OAChatStore: ObservableObject {
     func fetchMyProfileDetail() async throws -> OAEmpUserDetail {
         let session = try await ensureEmpSession()
         let baseURL = session.empBaseURL.appendingPathComponent("emp/api/baseuser/get")
-        var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
+        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw OAIMError.authFailed("EMP 用户信息地址无效")
+        }
         comps.queryItems = [URLQueryItem(name: "id", value: session.userId)]
-        let infoJSON = try await getEMPJSON(url: comps.url!, accessToken: session.accessToken)
+        guard let reqURL = comps.url else {
+            throw OAIMError.authFailed("EMP 用户信息地址无效")
+        }
+        let infoJSON = try await getEMPJSON(url: reqURL, accessToken: session.accessToken)
         let list = infoJSON["userlist"] as? [[String: Any]] ?? []
         let u = list.first ?? infoJSON
 
@@ -2829,9 +2898,12 @@ final class OAChatStore: ObservableObject {
         guard !userId.isEmpty else { return fallback }
         do {
             let session = try await ensureEmpSession()
-            var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/get"), resolvingAgainstBaseURL: false)!
+            guard var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/get"), resolvingAgainstBaseURL: false) else {
+                return fallback
+            }
             comps.queryItems = [URLQueryItem(name: "id", value: userId)]
-            let infoJSON = try await getEMPJSON(url: comps.url!, accessToken: session.accessToken)
+            guard let reqURL = comps.url else { return fallback }
+            let infoJSON = try await getEMPJSON(url: reqURL, accessToken: session.accessToken)
             let userList = infoJSON["userlist"] as? [[String: Any]] ?? []
             let u = userList.first ?? infoJSON
             let name = Self.str(u["name"]).isEmpty
@@ -2922,12 +2994,17 @@ final class OAChatStore: ObservableObject {
 
     func updateMyWorkStatus(text: String, icon: String = "") async throws {
         let session = try await ensureEmpSession()
-        var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/workcond/set"), resolvingAgainstBaseURL: false)!
+        guard var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/workcond/set"), resolvingAgainstBaseURL: false) else {
+            throw OAIMError.authFailed("工作状态接口地址无效")
+        }
         comps.queryItems = [
             URLQueryItem(name: "work_cond_txt", value: text.trimmingCharacters(in: .whitespacesAndNewlines)),
             URLQueryItem(name: "work_cond_icon", value: icon),
         ]
-        let res = try await getEMPJSON(url: comps.url!, accessToken: session.accessToken)
+        guard let reqURL = comps.url else {
+            throw OAIMError.authFailed("工作状态接口地址无效")
+        }
+        let res = try await getEMPJSON(url: reqURL, accessToken: session.accessToken)
         if (res["errcode"] as? Int ?? 0) != 0 {
             throw OAIMError.authFailed(Self.str(res["errmsg"]).isEmpty ? "设置工作状态失败" : Self.str(res["errmsg"]))
         }
@@ -2940,17 +3017,49 @@ final class OAChatStore: ObservableObject {
 
     func loadEMPMediaImageData(mediaId: String) async -> Data? {
         guard !mediaId.isEmpty else { return nil }
-        if let cached = cachedMediaData[mediaId] { return cached }
+        if let cached = cachedMediaData.object(forKey: mediaId as NSString) { return cached as Data }
         guard let url = try? await downloadMediaFile(mediaId: mediaId, fileName: "\(mediaId).jpg"),
               let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-        cachedMediaData[mediaId] = data
+        cachedMediaData.setObject(data as NSData, forKey: mediaId as NSString, cost: data.count)
         return data
+    }
+
+    private static let empKeychainService = "com.akszy.jwgl.emp"
+
+    private static var empKeychainAccount: String {
+        let u = (UserDefaults.standard.string(forKey: "active_username") ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return u.isEmpty ? "default" : u
+    }
+
+    private static func savePersistedEmpSession(_ session: OAEmpIMSession) {
+        if let data = try? JSONEncoder().encode(session) {
+            Credentials.saveSecretData(data, service: empKeychainService, account: empKeychainAccount)
+        }
+    }
+
+    private static func loadPersistedEmpSession() -> OAEmpIMSession? {
+        guard let data = Credentials.loadSecretData(service: empKeychainService, account: empKeychainAccount) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(OAEmpIMSession.self, from: data)
+    }
+
+    private static func clearPersistedEmpSession() {
+        Credentials.deleteSecretData(service: empKeychainService, account: empKeychainAccount)
     }
 
     private func ensureEmpSession() async throws -> OAEmpIMSession {
         if let s = empSession { return s }
+        if let cached = Self.loadPersistedEmpSession() {
+            empSession = cached
+            currentUserId = cached.userId
+            currentUserName = cached.userName
+            return cached
+        }
         let s = try await authenticateEMPAndGetIMToken()
         empSession = s
+        Self.savePersistedEmpSession(s)
         currentUserId = s.userId
         currentUserName = s.userName
         return s

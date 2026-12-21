@@ -27,7 +27,8 @@ enum CookieBridge {
                 .path: r.path.isEmpty ? "/" : r.path,
             ]
             // 只有 https 站点的会话 cookie，统一标 secure
-            if r.domain.contains("akszy.com") { props[.secure] = "TRUE" }
+            let d = r.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if d == "akszy.com" || d.hasSuffix(".akszy.com") { props[.secure] = "TRUE" }
             if let c = HTTPCookie(properties: props) { out.append(c) }
         }
         return out
@@ -38,7 +39,10 @@ enum CookieBridge {
                         completion: @escaping () -> Void) {
         let http = store.httpCookieStore
         http.getAllCookies { existing in
-            let stale = existing.filter { $0.domain.contains("akszy.com") }
+            let stale = existing.filter {
+                let d = $0.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                return d == "akszy.com" || d.hasSuffix(".akszy.com")
+            }
             let group = DispatchGroup()
             for old in stale {
                 group.enter()
@@ -52,6 +56,29 @@ enum CookieBridge {
                     http.setCookie(c) { setGroup.leave() }
                 }
                 setGroup.notify(queue: .main) { completion() }
+            }
+        }
+    }
+
+    /// 清理 WKWebsiteDataStore 中所有 *.akszy.com 会话 Cookie（登出/切号必调）
+    static func clearAllAkszyCookies() async {
+        let http = await MainActor.run { WKWebsiteDataStore.default().httpCookieStore }
+        let existing = await http.allCookies()
+        for old in existing {
+            let d = old.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if d == "akszy.com" || d.hasSuffix(".akszy.com") {
+                await http.deleteCookie(old)
+            }
+        }
+    }
+
+    static func clearCookies(forHosts hosts: Set<String>) async {
+        let http = await MainActor.run { WKWebsiteDataStore.default().httpCookieStore }
+        let existing = await http.allCookies()
+        for old in existing {
+            let d = old.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if hosts.contains(d) {
+                await http.deleteCookie(old)
             }
         }
     }

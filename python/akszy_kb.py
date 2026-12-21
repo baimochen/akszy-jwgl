@@ -111,7 +111,10 @@ def parse_timetable(html: str) -> dict:
     i = html.find('id="kbtable"')
     if i < 0:
         raise RuntimeError("页面里没有 kbtable，登录态或页面结构可能变了")
-    seg = html[i:html.find("</table>", i) + 8]
+    end = html.find("</table>", i)
+    if end < 0:
+        raise RuntimeError("kbtable 缺少闭合 </table> 标签")
+    seg = html[i:end + 8]
 
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", seg, re.S)
     days = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]

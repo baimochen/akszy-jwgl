@@ -217,7 +217,12 @@ final class OAStore: ObservableObject {
     let chat = OAChatStore()
     private var chatCancellable: AnyCancellable?
     private var unreadCancellable: AnyCancellable?
-    private static let avatarCache = NSCache<NSString, PlatformImage>()
+    private static let avatarCache: NSCache<NSString, PlatformImage> = {
+        let c = NSCache<NSString, PlatformImage>()
+        c.countLimit = 180
+        c.totalCostLimit = 30 * 1024 * 1024
+        return c
+    }()
 
     init() {
         chatCancellable = chat.objectWillChange.sink { [weak self] _ in
@@ -233,6 +238,7 @@ final class OAStore: ObservableObject {
 
     func reset() {
         OANet.reloadForActiveAccount()
+        Self.avatarCache.removeAllObjects()
         chat.reset()
         user = OAUserProfile()
         flowCounts = [:]
@@ -277,6 +283,7 @@ final class OAStore: ObservableObject {
 
         do {
             let sync = try await OANet.getOAJSON("/api/ecode/sync")
+            var parsedUser = false
             if let data = sync["_data"] as? [String: Any],
                let u = data["_user"] as? [String: Any] {
                 user = OAUserProfile(
@@ -288,6 +295,7 @@ final class OAStore: ObservableObject {
                     secLevel: stringVal(u["secLevel"]),
                     avatarPath: ""
                 )
+                parsedUser = true
             }
             if let baseTitle = try? await OANet.getOAJSON("/api/hrm/resource/getResourceBaseTitle?isMobx=1"),
                let res = baseTitle["result"] as? [String: Any] {
@@ -295,7 +303,7 @@ final class OAStore: ObservableObject {
                 if !pic.isEmpty { user.avatarPath = pic }
                 if user.name.isEmpty { user.name = stringVal(res["lastname"]) }
             }
-            loadedOverview = true
+            if parsedUser { loadedOverview = true }
         } catch {
             statusError = error.localizedDescription
         }

@@ -320,7 +320,7 @@ struct IOSModulesHubView: View {
                     xgCategories: xgStore.appCategories
                 )
             }
-            .onChange(of: deepLinkPath) { _, path in
+            .onChange(of: deepLinkPath, initial: true) { _, path in
                 guard let path else { return }
                 deepLinkPath = nil
                 let title = store.groups

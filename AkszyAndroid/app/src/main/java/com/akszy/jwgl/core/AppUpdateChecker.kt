@@ -40,7 +40,8 @@ object AppUpdateChecker {
                 if (tag.isEmpty()) throw IllegalStateException("响应格式异常")
                 val latestVer = tag.removePrefix("v").removePrefix("V")
                 val notes = json.optString("body").trim()
-                val pageUrl = json.optString("html_url").ifEmpty { DEFAULT_RELEASE_PAGE }
+                val rawPage = json.optString("html_url").ifEmpty { DEFAULT_RELEASE_PAGE }
+                val pageUrl = if (rawPage.startsWith("https://", ignoreCase = true)) rawPage else DEFAULT_RELEASE_PAGE
 
                 var apkUrl = ""
                 val assets = json.optJSONArray("assets")
@@ -49,8 +50,11 @@ object AppUpdateChecker {
                         val a = assets.optJSONObject(i) ?: continue
                         val name = a.optString("name").lowercase()
                         if (name.endsWith(".apk")) {
-                            apkUrl = a.optString("browser_download_url")
-                            if (apkUrl.isNotEmpty()) break
+                            val candidate = a.optString("browser_download_url")
+                            if (candidate.startsWith("https://", ignoreCase = true)) {
+                                apkUrl = candidate
+                                break
+                            }
                         }
                     }
                 }

@@ -199,7 +199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _auth.value.username,
             _oa.value.user.loginId,
             chat.value.myEmpProfile?.workCode.orEmpty()
-        )
+        ).filter { it.isNotBlank() && it != "网页登录" }
         return OAIMClient.verifyAndUnlockSecretRecall(input, candidates)
     }
 
@@ -317,6 +317,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         SessionStorage.saveCustomShortcutsJson(null)
     }
 
+    @Volatile
+    private var lastKeepAliveMs: Long = 0L
+
+    private fun enterReady(active: String, savedUsers: List<String>, client: CASClient) {
+        casClient = client
+        activateUser(active)
+        lastKeepAliveMs = System.currentTimeMillis()
+        _auth.update {
+            it.copy(
+                phase = AuthPhase.READY,
+                username = active,
+                activeUsername = active,
+                savedUsernames = savedUsers
+            )
+        }
+        loadDashboard()
+        loadMenuNatively()
+    }
+
     private fun boot() {
         viewModelScope.launch {
             val savedUsers = SessionStorage.savedUsernames()
@@ -324,20 +343,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cached = SessionStorage.loadJwglCookies(active.takeIf { it.isNotEmpty() })
             if (cached.isNotEmpty()) {
                 val client = CASClient(cached)
-                if (client.isLoggedIn()) {
-                    casClient = client
-                    activateUser(active)
-                    _auth.update {
-                        it.copy(
-                            phase = AuthPhase.READY,
-                            username = active,
-                            activeUsername = active,
-                            savedUsernames = savedUsers
-                        )
+                when (client.checkSessionStatus()) {
+                    CASClient.SessionStatus.VALID -> {
+                        enterReady(active, savedUsers, client)
+                        return@launch
                     }
-                    loadDashboard()
-                    loadMenuNatively()
-                    return@launch
+                    CASClient.SessionStatus.EXPIRED -> {
+                        if (active.isNotEmpty()) SessionStorage.activeUsername = active
+                        AcademicNet.reloadForActiveAccount()
+                        if (AcademicNet.renewFromTGC()) {
+                            val refreshed = SessionStorage.loadJwglCookies(active.takeIf { it.isNotEmpty() })
+                            enterReady(active, savedUsers, CASClient(refreshed))
+                            return@launch
+                        }
+                    }
+                    CASClient.SessionStatus.NETWORK_ERROR -> {
+                        // 断网/弱网/临时超时不踢回登录页，先离线进入保留上下文
+                        enterReady(active, savedUsers, client)
+                        return@launch
+                    }
                 }
             }
             _auth.update {
@@ -348,6 +372,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             refreshCaptcha()
+        }
+    }
+
+    /** 前台滑动保活：距上次校验超过 10 分钟时静默检测并在失效时用 TGC 续期 */
+    fun onForegroundResume() {
+        if (_auth.value.phase != AuthPhase.READY) return
+        val now = System.currentTimeMillis()
+        if (now - lastKeepAliveMs < 10 * 60 * 1000L) return
+        lastKeepAliveMs = now
+        viewModelScope.launch {
+            val active = _auth.value.activeUsername
+            val cached = SessionStorage.loadJwglCookies(active.takeIf { it.isNotEmpty() })
+            if (cached.isEmpty()) return@launch
+            val status = CASClient(cached).checkSessionStatus()
+            if (status == CASClient.SessionStatus.EXPIRED) {
+                AcademicNet.reloadForActiveAccount()
+                if (AcademicNet.renewFromTGC()) {
+                    val refreshed = SessionStorage.loadJwglCookies(active.takeIf { it.isNotEmpty() })
+                    casClient = CASClient(refreshed)
+                }
+            }
         }
     }
 
@@ -462,10 +507,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cached = SessionStorage.loadJwglCookies(target)
             if (cached.isNotEmpty()) {
                 val c = CASClient(cached)
-                if (c.isLoggedIn()) {
-                    casClient = c
+                val status = c.checkSessionStatus()
+                if (status == CASClient.SessionStatus.NETWORK_ERROR) {
+                    _auth.update { it.copy(message = "网络暂不可用，无法验证目标账号") }
+                    return@launch
+                }
+                var finalCookies: Map<String, String>? = if (status == CASClient.SessionStatus.VALID) cached else null
+                if (status == CASClient.SessionStatus.EXPIRED) {
+                    // 先使用目标账号的独立 Cookie 判断是否可用，再切换活跃账号
+                    val oldActive = SessionStorage.activeUsername
+                    val oldCookies = SessionStorage.loadJwglCookies(oldActive.takeIf { it.isNotEmpty() })
                     SessionStorage.saveJwglCookies(cached, target)
+                    SessionStorage.activeUsername = target
+                    AcademicNet.reloadForActiveAccount()
+                    if (AcademicNet.renewFromTGC()) {
+                        finalCookies = SessionStorage.loadJwglCookies(target)
+                    } else {
+                        SessionStorage.activeUsername = oldActive
+                        if (oldCookies.isNotEmpty()) SessionStorage.saveJwglCookies(oldCookies, oldActive.takeIf { it.isNotEmpty() })
+                        AcademicNet.reloadForActiveAccount()
+                    }
+                }
+                if (finalCookies != null) {
+                    casClient = CASClient(finalCookies)
+                    SessionStorage.saveJwglCookies(finalCookies, target)
+                    OAIMClient.reset(clearPersistedEmp = false)
+                    com.akszy.jwgl.core.SafetyLock.setUnlocked(false)
+                    runCatching { com.akszy.jwgl.ui.components.clearWebViewCookies() }
                     activateUser(target)
+                    lastKeepAliveMs = System.currentTimeMillis()
                     _auth.update { it.copy(username = target, activeUsername = target) }
                     loadDashboard()
                     loadMenuNatively()
@@ -485,7 +555,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SessionStorage.clearAllAccountFiles(active)
         }
         casClient = CASClient()
-        OAIMClient.reset()
+        OAIMClient.reset(clearPersistedEmp = !keepAccountCookies)
+        com.akszy.jwgl.core.SafetyLock.setUnlocked(false)
+        runCatching { com.akszy.jwgl.ui.components.clearWebViewCookies() }
         runCatching { OAKeepAliveService.stop(getApplication()) }
         activateUser("")
         _menuGroups.value = emptyList()

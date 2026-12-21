@@ -112,7 +112,8 @@ final class AppUpdateChecker: ObservableObject {
     }
 
     static func openURL(_ urlString: String) {
-        guard let url = URL(string: urlString) else { return }
+        guard let url = URL(string: urlString),
+              url.scheme?.lowercased() == "https" else { return }
         #if os(macOS)
         NSWorkspace.shared.open(url)
         #else

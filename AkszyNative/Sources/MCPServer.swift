@@ -212,12 +212,16 @@ enum MCPServer {
             let payload: Any
             switch name {
             case "get_session_status":
-                let cookies = CookieFile.load()
+                var cookies = CookieFile.load()
                 let client = AkszyCASClient(cookies: cookies)
-                let logged = cookies.isEmpty ? false : await client.isLoggedIn()
+                var status = cookies.isEmpty ? .expired : await client.checkSessionStatus()
+                if status == .expired && !cookies.isEmpty, await SessionRenewer.shared.renewIfPossible() {
+                    cookies = CookieFile.load()
+                    status = .valid
+                }
                 let user = UserDefaults.standard.string(forKey: "active_username") ?? ""
                 payload = [
-                    "loggedIn": logged,
+                    "loggedIn": status == .valid,
                     "activeUsername": user,
                     "cookieCount": cookies.count,
                 ] as [String: Any]

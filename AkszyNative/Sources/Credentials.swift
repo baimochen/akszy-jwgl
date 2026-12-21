@@ -51,4 +51,34 @@ enum Credentials {
     static func deletePassword(for username: String) {
         SecItemDelete(query(username) as CFDictionary)
     }
+
+    // MARK: 通用加密密钥存储（用于持久化 EMP IM 会话等敏感令牌）
+    private static func secretQuery(service: String, account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    static func saveSecretData(_ data: Data, service: String, account: String) {
+        let q = secretQuery(service: service, account: account)
+        SecItemDelete(q as CFDictionary)
+        var attrs = q
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+        SecItemAdd(attrs as CFDictionary, nil)
+    }
+
+    static func loadSecretData(service: String, account: String) -> Data? {
+        var q = secretQuery(service: service, account: account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return data
+    }
+
+    static func deleteSecretData(service: String, account: String) {
+        SecItemDelete(secretQuery(service: service, account: account) as CFDictionary)
+    }
 }

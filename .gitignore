@@ -13,3 +13,13 @@ AkszyIOS/*.xcodeproj/
 AkszyIOS/build/
 *.ipa
 dist/
+# Personal / local workspace files (never commit)
+AkszyAndroid/*.apk
+AkszyOA/
+AkszyXG/
+local-proxy/
+mycossurvey/
+孙浩然_*.xlsx
+离职交接文档.*
+辞职报告.*
+Linux操作系统实训手册.md

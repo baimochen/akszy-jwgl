@@ -31,22 +31,18 @@ struct HTMLForm: Identifiable {
     var isUsable: Bool { !visibleFields.isEmpty || !submitLabel.isEmpty }
     var isMultipart: Bool { enctype.lowercased().contains("multipart/form-data") }
 
-    /// 判断是否为只读查询表单；非查询类的写入/修改/申请表单默认走安全预览，禁止直接真实提交
+    /// 判断是否为只读查询表单；写操作关键字优先级高于查询关键字，默认拦截为只读预览
     var isReadOnlyQuery: Bool {
-        if method == "get" { return true }
         let target = (jsTarget.isEmpty ? action : jsTarget).lowercased()
-        let lbl = submitLabel.replacingOccurrences(of: " ", with: "")
+        let lbl = submitLabel.replacingOccurrences(of: " ", with: "").lowercased()
         let writeHints = ["保存", "送审", "提交", "修改", "删除", "退课", "申请", "确认", "审核", "save", "submit", "add", "del", "update", "send", "xgmm", "sq"]
-        if writeHints.contains(where: { lbl.lowercased().contains($0) || target.contains($0) }) {
-            // 特例：标题/按钮为"查询"或路径明确为查询列表时仍允许
-            let queryHints = ["查询", "搜索", "筛选", "query", "list", "cx", "find", "dfcxx"]
-            if queryHints.contains(where: { lbl.lowercased().contains($0) || target.contains($0) }) {
-                return true
-            }
+        let isExplicitWrite = writeHints.contains(where: { lbl.contains($0) || target.contains($0) })
+        if isExplicitWrite {
             return false
         }
-        let queryHints = ["查询", "搜索", "筛选", "打印", "query", "list", "cx", "find"]
-        return queryHints.contains(where: { lbl.lowercased().contains($0) || target.contains($0) })
+        if method.lowercased() == "get" { return true }
+        let queryHints = ["查询", "搜索", "筛选", "打印", "query", "list", "cx", "find", "dfcxx"]
+        return queryHints.contains(where: { lbl.contains($0) || target.contains($0) })
     }
 }
 

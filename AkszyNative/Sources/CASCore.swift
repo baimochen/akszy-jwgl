@@ -259,17 +259,43 @@ public final class CookieJar {
     public init(_ initial: [String: String] = [:]) { cookies = initial }
 
     public func header(for url: URL) -> String? {
-        guard !cookies.isEmpty else { return nil }
-        return cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+        guard !cookies.isEmpty, let host = url.host?.lowercased() else { return nil }
+        let scoped: [(String, String)] = cookies.compactMap { (name, val) in
+            guard !val.isEmpty else { return nil }
+            if name == "TGC" || name == "SESSION" {
+                return host == "sso.akszy.com" ? (name, val) : nil
+            }
+            if name == "JSESSIONID" {
+                return host == "jwgl.akszy.com" ? (name, val) : nil
+            }
+            return (host == "akszy.com" || host.hasSuffix(".akszy.com")) ? (name, val) : nil
+        }
+        guard !scoped.isEmpty else { return nil }
+        return scoped.map { "\($0.0)=\($0.1)" }.joined(separator: "; ")
     }
 
     public func absorb(_ response: HTTPURLResponse) {
-        // 简化: 只按名字存。本站 cookie 名不冲突(SESSION / JSESSIONID)
+        if let url = response.url {
+            var strFields: [String: String] = [:]
+            for (k, v) in response.allHeaderFields {
+                if let ks = k as? String, let vs = v as? String {
+                    strFields[ks] = vs
+                }
+            }
+            let parsed = HTTPCookie.cookies(withResponseHeaderFields: strFields, for: url)
+            if !parsed.isEmpty {
+                for c in parsed where !c.name.isEmpty {
+                    cookies[c.name] = c.value
+                }
+                return
+            }
+        }
         for (key, value) in response.allHeaderFields {
             guard let k = key as? String, k.lowercased() == "set-cookie",
                   let v = value as? String else { continue }
-            // 一个响应可能有多条, 用 ", " 拼在一起的情况也处理
-            for part in v.components(separatedBy: ", ") {
+            let chunks = v.replacingOccurrences(of: ", (?=[A-Za-z0-9_.-]+=)", with: "\n", options: .regularExpression)
+                .components(separatedBy: "\n")
+            for part in chunks {
                 guard let first = part.components(separatedBy: ";").first,
                       let eq = first.firstIndex(of: "=") else { continue }
                 let name = first[..<eq].trimmingCharacters(in: .whitespaces)
@@ -459,11 +485,33 @@ public final class AkszyCASClient {
     }
 
     /// 第 3 步: 校验会话是否还能用
+    public enum SessionStatus {
+        case valid
+        case expired
+        case networkError
+    }
+
+    public func checkSessionStatus(path: String = "/jsxsd/framework/xsMain.jsp") async -> SessionStatus {
+        guard let url = URL(string: path, relativeTo: Self.jwglBase) else { return .networkError }
+        do {
+            let (data, resp) = try await request(url)
+            if (300..<400).contains(resp.statusCode) {
+                let loc = resp.value(forHTTPHeaderField: "Location") ?? ""
+                return loc.contains("sso.akszy.com") ? .expired : .valid
+            }
+            if resp.statusCode == 401 || resp.statusCode == 403 {
+                return .expired
+            }
+            guard resp.statusCode == 200 else { return .networkError }
+            let html = String(decoding: data, as: UTF8.self)
+            return html.contains("sso.akszy.com/cas/login") ? .expired : .valid
+        } catch {
+            return .networkError
+        }
+    }
+
     public func isLoggedIn(path: String = "/jsxsd/framework/xsMain.jsp") async -> Bool {
-        guard let url = URL(string: path, relativeTo: Self.jwglBase) else { return false }
-        guard let (data, resp) = try? await request(url), resp.statusCode == 200 else { return false }
-        let html = String(decoding: data, as: UTF8.self)
-        return !html.contains("sso.akszy.com/cas/login")
+        await checkSessionStatus(path: path) == .valid
     }
 
     // MARK: 工具

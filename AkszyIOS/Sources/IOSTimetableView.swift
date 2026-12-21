@@ -218,6 +218,7 @@ struct IOSTimetableView: View {
 
     @State private var table = KBTable()
     @State private var week = 0
+    @State private var didInitWeek = false
     @State private var currentWeek: Int?
     @State private var week1: Date?
     @State private var displayMode: IOSScheduleDisplayMode = .day
@@ -342,7 +343,8 @@ struct IOSTimetableView: View {
                     }
                 }
                 Divider()
-                ForEach(1...20, id: \.self) { w in
+                let maxWeek = max(20, table.courses.flatMap(\.weekSet).max() ?? 20)
+                ForEach(1...maxWeek, id: \.self) { w in
                     Button {
                         week = w
                     } label: {
@@ -383,7 +385,11 @@ struct IOSTimetableView: View {
                 let days = cal.dateComponents([.day], from: cal.startOfDay(for: w1), to: cal.startOfDay(for: Date())).day ?? 0
                 let cw = max(1, days / 7 + 1)
                 currentWeek = cw
-                if week == 0 { week = cw }
+                let maxWeek = max(20, table.courses.flatMap(\.weekSet).max() ?? 20)
+                if !didInitWeek {
+                    didInitWeek = true
+                    week = min(maxWeek, cw)
+                }
             }
         } catch {
             self.error = error.localizedDescription

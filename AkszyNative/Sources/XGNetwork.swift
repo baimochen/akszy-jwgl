@@ -44,16 +44,9 @@ enum XGCookieFile {
     }
 
     static func save(_ session: XGSavedSession, for username: String? = nil) {
-        let fm = FileManager.default
-        let dir = CookieFile.supportDirectory
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                                    attributes: [.posixPermissions: 0o700])
-        }
         let url = fileURL(for: username)
         if let data = try? JSONEncoder().encode(session) {
-            try? data.write(to: url)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            CookieFile.writeSecureFile(data, to: url.path)
         }
     }
 
@@ -79,19 +72,20 @@ enum XGNet {
     static let xgBase = URL(string: "https://xg.akszy.com/ydxg")!
     static let xgAuthEntry = URL(string: "https://xg.akszy.com/ydxg/auth?service=https%3A%2F%2Fxg.akszy.com%2Fydxg%2F%23%2Findex")!
 
-    private static var saved = XGCookieFile.load()
-    static let jar = OACookieJar(saved.cookies)
+    private static let stateLock = NSLock()
+    private static var _saved = XGCookieFile.load()
+    static let jar = OACookieJar(_saved.cookies)
     static var userId: String {
-        get { saved.userId }
-        set { saved.userId = newValue }
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _saved.userId }
+        set { stateLock.lock(); defer { stateLock.unlock() }; _saved.userId = newValue }
     }
     static var tokenId: String {
-        get { saved.tokenId }
-        set { saved.tokenId = newValue }
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _saved.tokenId }
+        set { stateLock.lock(); defer { stateLock.unlock() }; _saved.tokenId = newValue }
     }
     static var orgId: String {
-        get { saved.orgId }
-        set { saved.orgId = newValue }
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _saved.orgId }
+        set { stateLock.lock(); defer { stateLock.unlock() }; _saved.orgId = newValue }
     }
 
     private static let session: URLSession = {
@@ -108,13 +102,23 @@ enum XGNet {
     }()
 
     static func reloadForActiveAccount() {
-        saved = XGCookieFile.load()
-        jar.reset(saved.cookies)
+        let active = UserDefaults.standard.string(forKey: "active_username") ?? ""
+        let loaded = active.isEmpty ? XGSavedSession() : XGCookieFile.load(for: active)
+        stateLock.lock()
+        _saved = loaded
+        stateLock.unlock()
+        jar.reset(loaded.cookies)
     }
 
-    private static func persist() {
-        saved.cookies = jar.records
-        XGCookieFile.save(saved)
+    private static func persist(for username: String? = nil) {
+        let target = username ?? (UserDefaults.standard.string(forKey: "active_username") ?? "")
+        guard !target.isEmpty else { return }
+        let snapshot: XGSavedSession = {
+            stateLock.lock(); defer { stateLock.unlock() }
+            _saved.cookies = jar.records
+            return _saved
+        }()
+        XGCookieFile.save(snapshot, for: target)
     }
 
     static func rawRequest(_ url: URL, method: String = "GET",
@@ -162,35 +166,43 @@ enum XGNet {
         return current
     }
 
+    private static let bootstrapCoordinator = XGBootstrapCoordinator()
+
     static func bootstrapFromCAS(forceRefresh: Bool = false) async throws -> [String: Any] {
-        if forceRefresh || jar.value(named: "sid", domainHint: "xg.akszy.com") == nil {
-            let (data, resp) = try await follow(xgAuthEntry)
-            let body = String(decoding: data, as: UTF8.self)
-            if resp.url?.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login") {
-                throw XGNetError.casSessionNeeded
+        let capturedUser = UserDefaults.standard.string(forKey: "active_username") ?? ""
+        return try await bootstrapCoordinator.run(forceRefresh: forceRefresh) { force in
+            if force || jar.value(named: "sid", domainHint: "xg.akszy.com") == nil {
+                let (data, resp) = try await follow(xgAuthEntry)
+                let body = String(decoding: data, as: UTF8.self)
+                if resp.url?.host?.lowercased() == "sso.akszy.com" || body.contains("sso.akszy.com/cas/login") {
+                    throw XGNetError.casSessionNeeded
+                }
             }
+            let ts = Int(Date().timeIntervalSince1970)
+            guard let url = URL(string: "\(xgBase.absoluteString)/tryLoginUserInfo?priority=token&_t=\(ts)") else {
+                throw XGNetError.badResponse("学工登录地址无效")
+            }
+            let (data, resp) = try await follow(url, method: "POST")
+            if resp.statusCode == 200,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let userData = obj["data"] as? [String: Any],
+               let uid = userData["userId"] as? String, !uid.isEmpty {
+                userId = uid
+                tokenId = (userData["tokenId"] as? String) ?? ""
+                orgId = (userData["orgId"] as? String) ?? "-1"
+                let curUser = UserDefaults.standard.string(forKey: "active_username") ?? ""
+                if curUser == capturedUser {
+                    persist(for: capturedUser)
+                    await syncCookiesToWebStore()
+                }
+                return userData
+            }
+            throw XGNetError.casSessionNeeded
         }
-        let ts = Int(Date().timeIntervalSince1970)
-        let url = URL(string: "\(xgBase.absoluteString)/tryLoginUserInfo?priority=token&_t=\(ts)")!
-        let (data, resp) = try await follow(url, method: "POST")
-        if resp.statusCode == 200,
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let userData = obj["data"] as? [String: Any],
-           let uid = userData["userId"] as? String, !uid.isEmpty {
-            userId = uid
-            tokenId = (userData["tokenId"] as? String) ?? ""
-            orgId = (userData["orgId"] as? String) ?? "-1"
-            persist()
-            await syncCookiesToWebStore()
-            return userData
-        }
-        if !forceRefresh {
-            return try await bootstrapFromCAS(forceRefresh: true)
-        }
-        throw XGNetError.casSessionNeeded
     }
 
     static func syncCookiesToWebStore() async {
+        await CookieBridge.clearCookies(forHosts: ["xg.akszy.com"])
         let store = await MainActor.run { WKWebsiteDataStore.default().httpCookieStore }
         for rec in jar.records where rec.value != "deleteMe" {
             let props: [HTTPCookiePropertyKey: Any] = [
@@ -218,10 +230,10 @@ enum XGNet {
         if jar.value(named: "sid", domainHint: "xg.akszy.com") == nil && !retried {
             _ = try await bootstrapFromCAS()
         }
-        let signed = signedURL(for: path)
+        let signed = try signedURL(for: path)
         let (data, resp) = try await follow(signed, method: method, jsonBody: jsonBody)
         let text = String(decoding: data, as: UTF8.self)
-        if resp.statusCode == 401 || resp.url?.host?.contains("sso.akszy.com") == true || text.contains("sso.akszy.com/cas/login") {
+        if resp.statusCode == 401 || resp.url?.host?.lowercased() == "sso.akszy.com" || text.contains("sso.akszy.com/cas/login") {
             if !retried {
                 _ = try await bootstrapFromCAS(forceRefresh: true)
                 return try await requestAPI(path, method: method, jsonBody: jsonBody, retried: true)
@@ -246,15 +258,48 @@ enum XGNet {
         return obj
     }
 
-    private static func signedURL(for path: String) -> URL {
+    private static func signedURL(for path: String) throws -> URL {
         let full = path.hasPrefix("http") ? path : "\(xgBase.absoluteString)\(path)"
-        var comps = URLComponents(string: full)!
+        guard var comps = URLComponents(string: full) else {
+            throw XGNetError.badResponse("无效学工地址：\(path)")
+        }
         var items = comps.queryItems ?? []
         let sig = XGSignature.makeCSRFParams()
         items.append(URLQueryItem(name: "csrfTimestamp", value: sig.timestamp))
         items.append(URLQueryItem(name: "csrfToken", value: sig.token))
         items.append(URLQueryItem(name: "_t", value: "\(Int(Date().timeIntervalSince1970))"))
         comps.queryItems = items
-        return comps.url!
+        guard let built = comps.url else {
+            throw XGNetError.badResponse("学工地址构建失败：\(path)")
+        }
+        return built
+    }
+}
+
+private actor XGBootstrapCoordinator {
+    private var inflight: (id: UUID, task: Task<[String: Any], Error>)?
+
+    private func finish(id: UUID) {
+        if inflight?.id == id { inflight = nil }
+    }
+
+    func run(forceRefresh: Bool, work: @escaping @Sendable (Bool) async throws -> [String: Any]) async throws -> [String: Any] {
+        if let current = inflight {
+            let res = try await current.task.value
+            if !forceRefresh { return res }
+        }
+        let id = UUID()
+        let task = Task {
+            do {
+                let res = try await work(forceRefresh)
+                self.finish(id: id)
+                return res
+            } catch {
+                self.finish(id: id)
+                throw error
+            }
+        }
+        inflight = (id, task)
+        return try await task.value
     }
 }

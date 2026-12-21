@@ -79,17 +79,21 @@ enum TimetableParse {
         HTMLTable.strip(s)
     }
 
+    private static let weekRangeRegex = try? NSRegularExpression(pattern: "(\\d+)\\s*(?:-\\s*(\\d+))?")
+
     static func weeks(_ s: String) -> Set<Int> {
         var out = Set<Int>()
+        guard let re = weekRangeRegex else { return out }
         let onlyOdd = s.contains("单")
         let onlyEven = s.contains("双")
-        let re = try! NSRegularExpression(pattern: "(\\d+)\\s*(?:-\\s*(\\d+))?")
         let ns = s as NSString
         for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
             let lo = Int(ns.substring(with: m.range(at: 1))) ?? 0
-            let hi = m.range(at: 2).location == NSNotFound
+            let rawHi = m.range(at: 2).location == NSNotFound
                 ? lo : (Int(ns.substring(with: m.range(at: 2))) ?? lo)
-            for w in lo...max(lo, hi) where w > 0 {
+            guard lo > 0, lo <= 60 else { continue }
+            let hi = min(max(lo, rawHi), 60)
+            for w in lo...hi {
                 if onlyOdd && w % 2 == 0 { continue }
                 if onlyEven && w % 2 == 1 { continue }
                 out.insert(w)

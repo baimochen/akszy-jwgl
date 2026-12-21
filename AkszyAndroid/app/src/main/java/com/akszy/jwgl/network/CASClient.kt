@@ -63,18 +63,19 @@ class DomainCookieJar(initial: List<OACookieRecord> = emptyList()) {
     @Synchronized
     fun headerFor(url: URL): String? {
         val host = url.host?.lowercase() ?: return null
-        val savedTgc = if (host.contains("sso.akszy.com")) SessionStorage.loadJwglCookies()["TGC"] else null
+        val isSSO = (host == "sso.akszy.com")
+        val savedTgc = if (isSSO) SessionStorage.loadJwglCookies()["TGC"] else null
         val seen = HashSet<String>()
         val pairs = mutableListOf<String>()
         for (r in records) {
-            if (host.contains("sso.akszy.com") && r.name == "TGC" && !savedTgc.isNullOrEmpty()) {
+            if (isSSO && r.name == "TGC" && !savedTgc.isNullOrEmpty()) {
                 continue
             }
             if (domainMatches(r.domain, host) && r.value.isNotEmpty() && seen.add(r.name)) {
                 pairs.add("${r.name}=${r.value}")
             }
         }
-        if (host.contains("sso.akszy.com") && !seen.contains("TGC") && !savedTgc.isNullOrEmpty()) {
+        if (isSSO && !seen.contains("TGC") && !savedTgc.isNullOrEmpty()) {
             pairs.add("TGC=$savedTgc")
         }
         return if (pairs.isEmpty()) null else pairs.joinToString("; ")
@@ -144,41 +145,45 @@ object HttpHelper {
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
 
-        if (jsonBody != null) {
-            val bytes = jsonBody.toString().toByteArray(Charsets.UTF_8)
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json;charset=UTF-8")
-            conn.outputStream.use { it.write(bytes) }
-        } else if (multipart != null) {
-            val boundary = "----AkszyAndroidBoundary${System.currentTimeMillis()}"
-            val out = ByteArrayOutputStream()
-            multipart.forEach { (k, v) ->
-                out.write("--$boundary\r\n".toByteArray())
-                out.write("Content-Disposition: form-data; name=\"$k\"\r\n\r\n".toByteArray())
-                out.write("$v\r\n".toByteArray())
+        try {
+            if (jsonBody != null) {
+                val bytes = jsonBody.toString().toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json;charset=UTF-8")
+                conn.outputStream.use { it.write(bytes) }
+            } else if (multipart != null) {
+                val boundary = "----AkszyAndroidBoundary${System.currentTimeMillis()}"
+                val out = ByteArrayOutputStream()
+                multipart.forEach { (k, v) ->
+                    val safeKey = k.replace("\"", "").replace("\r", "").replace("\n", "")
+                    out.write("--$boundary\r\n".toByteArray())
+                    out.write("Content-Disposition: form-data; name=\"$safeKey\"\r\n\r\n".toByteArray())
+                    out.write("$v\r\n".toByteArray())
+                }
+                out.write("--$boundary--\r\n".toByteArray())
+                val bytes = out.toByteArray()
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                conn.outputStream.use { it.write(bytes) }
+            } else if (form != null) {
+                val encoded = form.entries.joinToString("&") { (k, v) ->
+                    "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
+                }
+                val bytes = encoded.toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
+                conn.outputStream.use { it.write(bytes) }
             }
-            out.write("--$boundary--\r\n".toByteArray())
-            val bytes = out.toByteArray()
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            conn.outputStream.use { it.write(bytes) }
-        } else if (form != null) {
-            val encoded = form.entries.joinToString("&") { (k, v) ->
-                "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
-            }
-            val bytes = encoded.toByteArray(Charsets.UTF_8)
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=utf-8")
-            conn.outputStream.use { it.write(bytes) }
-        }
 
-        val status = conn.responseCode
-        val stream = if (status in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-        val body = stream?.use { it.readBytes() } ?: ByteArray(0)
-        val respHeaders = conn.headerFields.filterKeys { it != null }
-        val finalUrl = conn.url ?: url
-        conn.disconnect()
-        return HttpReply(status, finalUrl, respHeaders, body)
+            val status = conn.responseCode
+            val stream = if (status in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val body = stream?.use { it.readBytes() } ?: ByteArray(0)
+            val respHeaders = conn.headerFields.filterKeys { it != null }
+            val finalUrl = conn.url ?: url
+            return HttpReply(status, finalUrl, respHeaders, body)
+        } finally {
+            conn.disconnect()
+        }
     }
 }
 
@@ -294,11 +299,25 @@ class CASClient(initialCookies: Map<String, String> = emptyMap()) {
             LoginSuccess(ticket, cookies.toMap())
         }
 
-    suspend fun isLoggedIn(path: String = "/jsxsd/framework/xsMain.jsp"): Boolean = withContext(Dispatchers.IO) {
-        val reply = runCatching { rawRequest(URL("$JWGL_BASE$path")) }.getOrNull() ?: return@withContext false
-        if (reply.status != 200) return@withContext false
-        !reply.text().contains("sso.akszy.com/cas/login")
+    enum class SessionStatus {
+        VALID,
+        EXPIRED,
+        NETWORK_ERROR
     }
+
+    suspend fun checkSessionStatus(path: String = "/jsxsd/framework/xsMain.jsp"): SessionStatus = withContext(Dispatchers.IO) {
+        val reply = runCatching { rawRequest(URL("$JWGL_BASE$path")) }.getOrNull() ?: return@withContext SessionStatus.NETWORK_ERROR
+        if (reply.status in 300..399) {
+            val loc = reply.location().orEmpty()
+            return@withContext if (loc.contains("sso.akszy.com")) SessionStatus.EXPIRED else SessionStatus.VALID
+        }
+        if (reply.status == 401 || reply.status == 403) return@withContext SessionStatus.EXPIRED
+        if (reply.status != 200) return@withContext SessionStatus.NETWORK_ERROR
+        if (reply.text().contains("sso.akszy.com/cas/login")) SessionStatus.EXPIRED else SessionStatus.VALID
+    }
+
+    suspend fun isLoggedIn(path: String = "/jsxsd/framework/xsMain.jsp"): Boolean =
+        checkSessionStatus(path) == SessionStatus.VALID
 
     private fun parseFailureMessage(): String {
         val raw = lastFailureHtml
@@ -383,7 +402,7 @@ object AcademicNet {
         val first = doRequest(absUrl(path), method, form)
         if (!needsCAS(first)) return first.text()
 
-        val renewed = renewMutex.withLock { renewFromTGC() }
+        val renewed = renewFromTGC()
         if (!renewed) throw NetSessionExpiredException()
 
         val retry = doRequest(absUrl(path), method, form)
@@ -401,13 +420,13 @@ object AcademicNet {
             while (cur.status in 300..399 && hops < 6) {
                 val loc = cur.location() ?: break
                 val next = URL(cur.url, loc)
-                if (next.host?.contains("sso.akszy.com") == true) break
+                if (next.host?.equals("sso.akszy.com", ignoreCase = true) == true) break
                 val h = if (jar.isEmpty()) null else jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
                 cur = HttpHelper.request(next, method = "GET", cookieHeader = h)
                 absorb(cur, jar)
                 hops++
             }
-            cachedCookies = jar
+            synchronized(this) { cachedCookies = jar }
             cur
         }
 
@@ -415,7 +434,7 @@ object AcademicNet {
         for ((k, list) in reply.headers) {
             if (!k.equals("Set-Cookie", true)) continue
             for (raw in list) {
-                for (part in raw.split(", ")) {
+                for (part in raw.split(Regex(", (?=[A-Za-z0-9_.-]+=)"))) {
                     val first = part.split(";").firstOrNull() ?: continue
                     val eq = first.indexOf('=')
                     if (eq <= 0) continue
@@ -430,10 +449,12 @@ object AcademicNet {
     private fun needsCAS(reply: HttpReply): Boolean {
         if (reply.status in 300..399 && reply.location()?.contains("sso.akszy.com/cas/login") == true) return true
         val txt = reply.text()
-        return txt.contains("sso.akszy.com/cas/login") || reply.url.host?.contains("sso.akszy.com") == true
+        return txt.contains("sso.akszy.com/cas/login") || reply.url.host?.equals("sso.akszy.com", ignoreCase = true) == true
     }
 
-    private suspend fun renewFromTGC(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun renewFromTGC(): Boolean = renewMutex.withLock { renewFromTGCInternal() }
+
+    private suspend fun renewFromTGCInternal(): Boolean = withContext(Dispatchers.IO) {
         val jar = activeCookies()
         val tgc = jar["TGC"] ?: return@withContext false
         val encoded = URLEncoder.encode(CASClient.DEFAULT_SERVICE, "UTF-8")

@@ -12,8 +12,8 @@ android {
         applicationId = "com.akszy.jwgl"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.5.17"
+        versionCode = 27
+        versionName = "1.5.18"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

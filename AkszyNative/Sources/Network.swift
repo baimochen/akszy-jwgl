@@ -96,14 +96,29 @@ enum CookieFile {
             if let v = map[n] { out.append(["name": n, "value": v, "domain": d, "path": p]) }
         }
         if let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted]) {
-            try? data.write(to: URL(fileURLWithPath: path))
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+            writeSecureFile(data, to: path)
             let acct = username ?? UserDefaults.standard.string(forKey: "active_username")
             if let acct, !acct.isEmpty {
-                let dst = accountPath(for: acct)
-                try? data.write(to: URL(fileURLWithPath: dst))
-                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst)
+                writeSecureFile(data, to: accountPath(for: acct))
             }
+        }
+    }
+
+    static func writeSecureFile(_ data: Data, to filePath: String) {
+        let fm = FileManager.default
+        let url = URL(fileURLWithPath: filePath)
+        let dir = url.deletingLastPathComponent()
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+        }
+        let tmp = dir.appendingPathComponent(".tmp_\(UUID().uuidString)")
+        if fm.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) {
+            if fm.fileExists(atPath: filePath) {
+                try? fm.removeItem(atPath: filePath)
+            }
+            try? fm.moveItem(at: tmp, to: url)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: filePath)
         }
     }
 
@@ -115,8 +130,19 @@ enum CookieFile {
         try? FileManager.default.removeItem(atPath: accountPath(for: username))
     }
 
+    static func header(for url: URL) -> String {
+        guard let host = url.host?.lowercased() else { return "" }
+        let cookies = load()
+        let scoped = cookies.filter { (name, _) in
+            if name == "TGC" || name == "SESSION" { return host == "sso.akszy.com" }
+            if name == "JSESSIONID" { return host == "jwgl.akszy.com" }
+            return host == "akszy.com" || host.hasSuffix(".akszy.com")
+        }
+        return scoped.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+    }
+
     static var header: String {
-        load().map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+        load().filter { $0.key == "JSESSIONID" }.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
     }
 }
 
@@ -137,63 +163,82 @@ actor SessionRenewer {
     static let shared = SessionRenewer()
     private var inFlight: Task<Bool, Never>?
 
+    /// 使用指定账号 Cookie 隔离续期，避免切换账号时将新账号 Cookie 误写入旧账号文件
+    func renew(cookies inputCookies: [String: String], targetUsername: String?) async -> [String: String]? {
+        guard let tgc = inputCookies["TGC"], !tgc.isEmpty else { return nil }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 15
+        let session = URLSession(configuration: cfg)
+        let jar = CookieJar(inputCookies)
+
+        guard var comps = URLComponents(string: "https://sso.akszy.com/cas/login") else { return nil }
+        comps.queryItems = [URLQueryItem(name: "service", value: AkszyCASClient.defaultService)]
+        guard let loginURL = comps.url else { return nil }
+
+        var req = URLRequest(url: loginURL)
+        if let h = jar.header(for: loginURL) { req.setValue(h, forHTTPHeaderField: "Cookie") }
+
+        guard let (_, resp) = try? await session.data(for: req, delegate: RedirectBlocker()),
+              let http = resp as? HTTPURLResponse,
+              (300..<400).contains(http.statusCode),
+              let loc = http.value(forHTTPHeaderField: "Location"),
+              loc.contains("ticket="),
+              var nextURL = URL(string: loc, relativeTo: loginURL)?.absoluteURL
+        else {
+            return nil
+        }
+        jar.absorb(http)
+
+        for _ in 0..<5 {
+            var r = URLRequest(url: nextURL)
+            if let h = jar.header(for: nextURL) { r.setValue(h, forHTTPHeaderField: "Cookie") }
+            guard let (d, resp2) = try? await session.data(for: r, delegate: RedirectBlocker()),
+                  let http2 = resp2 as? HTTPURLResponse else { return nil }
+            jar.absorb(http2)
+            if (300..<400).contains(http2.statusCode),
+               let l2 = http2.value(forHTTPHeaderField: "Location"),
+               let u2 = URL(string: l2, relativeTo: nextURL)?.absoluteURL {
+                nextURL = u2
+                continue
+            }
+            let body = String(decoding: d, as: UTF8.self)
+            if http2.statusCode == 200 && !body.contains("sso.akszy.com/cas/login") && jar.cookies["JSESSIONID"] != nil {
+                if let targetUsername, !targetUsername.isEmpty {
+                    let curActive = UserDefaults.standard.string(forKey: "active_username") ?? ""
+                    if curActive == targetUsername {
+                        CookieFile.save(jar.cookies, username: targetUsername)
+                        await MainActor.run {
+                            NotificationCenter.default.post(name: .syncWebCookies, object: nil)
+                            diag("TGC 静默续期 JSESSIONID 成功")
+                        }
+                    }
+                }
+                return jar.cookies
+            }
+            return nil
+        }
+        return nil
+    }
+
     func renewIfPossible() async -> Bool {
         if let task = inFlight {
             return await task.value
         }
+        let targetUser = UserDefaults.standard.string(forKey: "active_username")
+        let initialCookies = CookieFile.load()
         let task = Task<Bool, Never> {
-            let cookies = CookieFile.load()
-            guard let tgc = cookies["TGC"], !tgc.isEmpty else { return false }
-
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.httpCookieStorage = nil
-            cfg.httpShouldSetCookies = false
-            cfg.timeoutIntervalForRequest = 15
-            let session = URLSession(configuration: cfg)
-            let jar = CookieJar(cookies)
-
-            guard var comps = URLComponents(string: "https://sso.akszy.com/cas/login") else { return false }
-            comps.queryItems = [URLQueryItem(name: "service", value: AkszyCASClient.defaultService)]
-            guard let loginURL = comps.url else { return false }
-
-            var req = URLRequest(url: loginURL)
-            if let h = jar.header(for: loginURL) { req.setValue(h, forHTTPHeaderField: "Cookie") }
-
-            guard let (_, resp) = try? await session.data(for: req, delegate: RedirectBlocker()),
-                  let http = resp as? HTTPURLResponse,
-                  (300..<400).contains(http.statusCode),
-                  let loc = http.value(forHTTPHeaderField: "Location"),
-                  loc.contains("ticket="),
-                  var nextURL = URL(string: loc, relativeTo: loginURL)?.absoluteURL
-            else {
-                return false
-            }
-            jar.absorb(http)
-
-            for _ in 0..<5 {
-                var r = URLRequest(url: nextURL)
-                if let h = jar.header(for: nextURL) { r.setValue(h, forHTTPHeaderField: "Cookie") }
-                guard let (d, resp2) = try? await session.data(for: r, delegate: RedirectBlocker()),
-                      let http2 = resp2 as? HTTPURLResponse else { return false }
-                jar.absorb(http2)
-                if (300..<400).contains(http2.statusCode),
-                   let l2 = http2.value(forHTTPHeaderField: "Location"),
-                   let u2 = URL(string: l2, relativeTo: nextURL)?.absoluteURL {
-                    nextURL = u2
-                    continue
+            let renewed = await self.renew(cookies: initialCookies, targetUsername: targetUser)
+            if let renewed, (targetUser == nil || targetUser?.isEmpty == true) {
+                CookieFile.save(renewed, username: nil)
+                await MainActor.run {
+                    NotificationCenter.default.post(name: .syncWebCookies, object: nil)
+                    diag("TGC 静默续期 JSESSIONID 成功")
                 }
-                let body = String(decoding: d, as: UTF8.self)
-                if http2.statusCode == 200 && !body.contains("sso.akszy.com/cas/login") && jar.cookies["JSESSIONID"] != nil {
-                    CookieFile.save(jar.cookies)
-                    await MainActor.run {
-                        NotificationCenter.default.post(name: .syncWebCookies, object: nil)
-                        diag("TGC 静默续期 JSESSIONID 成功")
-                    }
-                    return true
-                }
-                return false
             }
-            return false
+            return renewed != nil
         }
         inFlight = task
         let ok = await task.value
@@ -202,23 +247,45 @@ actor SessionRenewer {
     }
 }
 
-/// 教务业务请求封装（共享 Application Support 会话，支持过期时 TGC 自动续期）。
+/// 教务业务请求封装（独立 ephemeral 会话，严格域隔离 Cookie，支持过期时 TGC 自动续期）。
 enum Net {
     static let baseURL = URL(string: "https://jwgl.akszy.com/jsxsd/")!
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.timeoutIntervalForRequest = 25
+        return URLSession(configuration: cfg)
+    }()
+
+    private static func isAllowedHost(_ url: URL) -> Bool {
+        guard let h = url.host?.lowercased(),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else { return false }
+        return h == "jwgl.akszy.com" || h == "sso.akszy.com"
+    }
 
     static func resolve(_ path: String, relativeTo base: String? = nil) -> URL? {
         if path.hasPrefix("http://") || path.hasPrefix("https://") {
-            return URL(string: path)
+            guard let u = URL(string: path), isAllowedHost(u) else { return nil }
+            return u
         }
         if path.hasPrefix("/") {
             let full = path.hasPrefix("/jsxsd") ? path : "/jsxsd" + path
             return URL(string: "https://jwgl.akszy.com" + full)
         }
         if let base, let baseURL = resolve(base) {
-            return URL(string: path, relativeTo: baseURL)?.absoluteURL
+            guard let u = URL(string: path, relativeTo: baseURL)?.absoluteURL, isAllowedHost(u) else { return nil }
+            return u
         }
         return URL(string: "https://jwgl.akszy.com/jsxsd/" + path)
+    }
+
+    private static func sanitizeDisposition(_ s: String) -> String {
+        s.replacingOccurrences(of: "\"", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
     }
 
     static func isSessionExpired(_ html: String) -> Bool {
@@ -239,9 +306,10 @@ enum Net {
                 if let built = comps.url { url = built }
             }
             var req = URLRequest(url: url)
-            req.setValue(CookieFile.header, forHTTPHeaderField: "Cookie")
+            let cookie = CookieFile.header(for: url)
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
             req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-            let (data, _) = try await URLSession.shared.data(for: req)
+            let (data, _) = try await session.data(for: req)
             return String(decoding: data, as: UTF8.self)
         }
     }
@@ -253,13 +321,14 @@ enum Net {
             }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
-            req.setValue(CookieFile.header, forHTTPHeaderField: "Cookie")
+            let cookie = CookieFile.header(for: url)
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
             req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             var comps = URLComponents()
             comps.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
             req.httpBody = comps.percentEncodedQuery?.data(using: .utf8)
-            let (data, _) = try await URLSession.shared.data(for: req)
+            let (data, _) = try await session.data(for: req)
             return String(decoding: data, as: UTF8.self)
         }
     }
@@ -275,28 +344,31 @@ enum Net {
             let boundary = "Boundary-\(UUID().uuidString)"
             var body = Data()
             for (k, v) in fields {
-                body.append("--\(boundary)\r\n".data(using: .utf8)!)
-                body.append("Content-Disposition: form-data; name=\"\(k)\"\r\n\r\n".data(using: .utf8)!)
-                body.append("\(v)\r\n".data(using: .utf8)!)
+                let safeKey = sanitizeDisposition(k)
+                body.append(Data("--\(boundary)\r\n".utf8))
+                body.append(Data("Content-Disposition: form-data; name=\"\(safeKey)\"\r\n\r\n".utf8))
+                body.append(Data("\(v)\r\n".utf8))
             }
             for file in files {
                 let fileData = try Data(contentsOf: file.fileURL)
-                let filename = file.fileURL.lastPathComponent
-                body.append("--\(boundary)\r\n".data(using: .utf8)!)
-                body.append("Content-Disposition: form-data; name=\"\(file.fieldName)\"; filename=\"\(filename)\"\r\n".data(using: .utf8)!)
-                body.append("Content-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
+                let safeField = sanitizeDisposition(file.fieldName)
+                let filename = sanitizeDisposition(file.fileURL.lastPathComponent)
+                body.append(Data("--\(boundary)\r\n".utf8))
+                body.append(Data("Content-Disposition: form-data; name=\"\(safeField)\"; filename=\"\(filename)\"\r\n".utf8))
+                body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
                 body.append(fileData)
-                body.append("\r\n".data(using: .utf8)!)
+                body.append(Data("\r\n".utf8))
             }
-            body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+            body.append(Data("--\(boundary)--\r\n".utf8))
 
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
-            req.setValue(CookieFile.header, forHTTPHeaderField: "Cookie")
+            let cookie = CookieFile.header(for: url)
+            if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
             req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
             req.httpBody = body
-            let (data, _) = try await URLSession.shared.data(for: req)
+            let (data, _) = try await session.data(for: req)
             return String(decoding: data, as: UTF8.self)
         }
     }
@@ -315,4 +387,5 @@ enum Net {
 extension Notification.Name {
     static let reloadWeb = Notification.Name("reloadWeb")
     static let syncWebCookies = Notification.Name("syncWebCookies")
+    static let akszyAccountWillChange = Notification.Name("akszyAccountWillChange")
 }

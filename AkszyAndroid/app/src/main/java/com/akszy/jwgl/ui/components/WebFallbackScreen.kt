@@ -24,21 +24,39 @@ import com.akszy.jwgl.network.CASClient
 import com.akszy.jwgl.network.OANet
 import com.akszy.jwgl.network.XGNet
 
+private fun isAllowedAkszyUrl(rawUrl: String): Boolean {
+    val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase() ?: return false
+    if (scheme != "http" && scheme != "https") return false
+    val host = uri.host?.lowercase() ?: return false
+    return host == "akszy.com" || host.endsWith(".akszy.com")
+}
+
+fun clearWebViewCookies() {
+    val cm = CookieManager.getInstance()
+    cm.removeAllCookies(null)
+    cm.flush()
+}
+
 fun syncDomainCookiesToWebView() {
     val cm = CookieManager.getInstance()
     cm.setAcceptCookie(true)
     SessionStorage.loadJwglCookies().forEach { (k, v) ->
-        cm.setCookie(CASClient.JWGL_BASE, "$k=$v; Path=/jsxsd; Secure")
-        cm.setCookie(CASClient.CAS_BASE, "$k=$v; Path=/cas; Secure")
+        when (k) {
+            "TGC", "SESSION" -> cm.setCookie(CASClient.CAS_BASE, "$k=$v; Path=/cas; Secure; HttpOnly")
+            "JSESSIONID" -> cm.setCookie(CASClient.JWGL_BASE, "$k=$v; Path=/jsxsd; Secure; HttpOnly")
+        }
     }
     OANet.jar.snapshot().forEach { rec ->
-        val scheme = if (rec.domain.contains("portal.") || rec.domain.contains("sso.")) "https" else "http"
-        val host = rec.domain.trim('.').ifEmpty { "oa.akszy.com" }
+        val host = rec.domain.trim('.').lowercase().ifEmpty { return@forEach }
+        if (host != "akszy.com" && !host.endsWith(".akszy.com")) return@forEach
+        val scheme = if (host == "portal.akszy.com" || host == "sso.akszy.com") "https" else "http"
         cm.setCookie("$scheme://$host", "${rec.name}=${rec.value}; Path=${rec.path.ifEmpty { "/" }}")
     }
     XGNet.jar.snapshot().forEach { rec ->
-        val host = rec.domain.trim('.').ifEmpty { "xg.akszy.com" }
-        cm.setCookie("https://$host", "${rec.name}=${rec.value}; Path=${rec.path.ifEmpty { "/" }}")
+        val host = rec.domain.trim('.').lowercase().ifEmpty { return@forEach }
+        if (host != "akszy.com" && !host.endsWith(".akszy.com")) return@forEach
+        cm.setCookie("https://$host", "${rec.name}=${rec.value}; Path=${rec.path.ifEmpty { "/" }}; Secure")
     }
     cm.flush()
 }
@@ -87,6 +105,8 @@ fun WebFallbackScreen(
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
                         settings.loadWithOverviewMode = true
                         settings.useWideViewPort = true
                         webChromeClient = object : WebChromeClient() {
@@ -95,11 +115,23 @@ fun WebFallbackScreen(
                             }
                         }
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: android.webkit.WebResourceRequest?
+                            ): Boolean {
+                                val next = request?.url?.toString() ?: return true
+                                if (next == "about:blank" || isAllowedAkszyUrl(next)) return false
+                                if (next.startsWith("https://", ignoreCase = true)) {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(next))) }
+                                }
+                                return true
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                if (!url.isNullOrEmpty()) currentUrl = url
+                                if (!url.isNullOrEmpty() && isAllowedAkszyUrl(url)) currentUrl = url
                             }
                         }
-                        loadUrl(url)
+                        if (isAllowedAkszyUrl(url)) loadUrl(url)
                     }
                 }
             )
@@ -135,17 +167,20 @@ fun WebCASLoginDialog(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 factory = { ctx ->
                     val cm = CookieManager.getInstance()
-                    cm.removeAllCookies(null)
-                    cm.flush()
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
                         var delivered = false
 
                         fun tryHarvestCookies(loadedUrl: String?) {
                             if (delivered) return
                             val u = loadedUrl ?: return
-                            if (!u.contains("jwgl.akszy.com/jsxsd") || u.contains("sso.akszy.com")) return
+                            val parsed = runCatching { Uri.parse(u) }.getOrNull() ?: return
+                            val host = parsed.host?.lowercase().orEmpty()
+                            val path = parsed.path.orEmpty()
+                            if (host != "jwgl.akszy.com" || !path.startsWith("/jsxsd")) return
                             cm.flush()
                             val cookieSources = listOfNotNull(
                                 cm.getCookie(u),

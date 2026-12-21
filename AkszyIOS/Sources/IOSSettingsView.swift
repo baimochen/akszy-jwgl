@@ -202,8 +202,8 @@ private struct IOSAppSettingsSubView: View {
     @State private var cacheMsg = ""
 
     private var appVersionText: String {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.11"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "20"
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.18"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "27"
         return "\(ver) (\(build))"
     }
 
@@ -285,10 +285,12 @@ private struct IOSAppSettingsSubView: View {
 
     private func clearWebCache() {
         let store = WKWebsiteDataStore.default()
-        store.fetchDataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes()) { records in
-            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records) {
+        var types = WKWebsiteDataStore.allWebsiteDataTypes()
+        types.remove(WKWebsiteDataTypeCookies)
+        store.fetchDataRecords(ofTypes: types) { records in
+            store.removeData(ofTypes: types, for: records) {
                 DispatchQueue.main.async {
-                    cacheMsg = "已清理 \(records.count) 项网页缓存记录"
+                    cacheMsg = "已清理 \(records.count) 项网页缓存（已保留登录 Cookie）"
                 }
             }
         }

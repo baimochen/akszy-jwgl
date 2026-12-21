@@ -1,13 +1,23 @@
 import SwiftUI
 import WebKit
 
+private let diagQueue = DispatchQueue(label: "com.akszy.jwgl.diag")
 func diag(_ msg: String) {
     let line = "\(Date().formatted(date: .omitted, time: .standard))  \(msg)\n"
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("akszy_native.log")
-    if let h = try? FileHandle(forWritingTo: url) {
-        h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
-    } else {
-        try? line.write(to: url, atomically: true, encoding: .utf8)
+    diagQueue.async {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("akszy_native.log")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           (attrs[.size] as? Int64 ?? 0) > 2 * 1024 * 1024 {
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let data = line.data(using: .utf8) else { return }
+        if let h = try? FileHandle(forWritingTo: url) {
+            defer { try? h.close() }
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: data)
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }
 
@@ -18,7 +28,7 @@ struct WebView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
     func makeNSView(context: Context) -> WKWebView { makeWebView(context: context) }
-    func updateNSView(_ web: WKWebView, context: Context) { updateWebView(web) }
+    func updateNSView(_ web: WKWebView, context: Context) { updateWebView(web, context: context) }
 }
 #else
 struct WebView: UIViewRepresentable {
@@ -27,7 +37,7 @@ struct WebView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
     func makeUIView(context: Context) -> WKWebView { makeWebView(context: context) }
-    func updateUIView(_ web: WKWebView, context: Context) { updateWebView(web) }
+    func updateUIView(_ web: WKWebView, context: Context) { updateWebView(web, context: context) }
 }
 #endif
 
@@ -48,19 +58,26 @@ extension WebView {
         web.backgroundColor = .clear
         #endif
         context.coordinator.web = web
-        let start = URL(string: store.base)!
+        let start = URL(string: store.base)
         let jar = CookieBridge.load()
         diag("注入 cookie \(jar.count) 条")
         CookieBridge.install(jar, into: cfg.websiteDataStore) {
-            web.load(URLRequest(url: start))
+            context.coordinator.cookiesInstalled = true
+            let pending = context.coordinator.pendingURL ?? start
+            context.coordinator.pendingURL = nil
+            if let pending {
+                web.load(URLRequest(url: pending))
+            }
         }
         context.coordinator.observeCookies()
         return web
     }
 
-    func updateWebView(_ web: WKWebView) {
+    func updateWebView(_ web: WKWebView, context: Context) {
         guard let target = goTo, let url = AppStore.absURL(target) else { return }
-        if web.url?.absoluteString != url.absoluteString {
+        if !context.coordinator.cookiesInstalled {
+            context.coordinator.pendingURL = url
+        } else if web.url?.absoluteString != url.absoluteString {
             web.load(URLRequest(url: url))
         }
         DispatchQueue.main.async { goTo = nil }
@@ -69,12 +86,21 @@ extension WebView {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let store: AppStore
         weak var web: WKWebView?
+        var cookiesInstalled = false
+        var pendingURL: URL?
         private var token: NSObjectProtocol?
 
         init(store: AppStore) { self.store = store }
 
         deinit {
             if let token { NotificationCenter.default.removeObserver(token) }
+        }
+
+        private static func isAllowedNavigation(_ url: URL) -> Bool {
+            guard let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { return false }
+            guard let host = url.host?.lowercased() else { return false }
+            return host == "akszy.com" || host.hasSuffix(".akszy.com")
         }
 
         func observeCookies() {
@@ -84,18 +110,35 @@ extension WebView {
                 guard let self, let web = self.web else { return }
                 let jar = CookieBridge.load()
                 CookieBridge.install(jar, into: web.configuration.websiteDataStore) {
-                    if let start = URL(string: self.store.base) {
-                        web.load(URLRequest(url: start))
+                    self.cookiesInstalled = true
+                    if let target = self.pendingURL ?? URL(string: self.store.base) {
+                        self.pendingURL = nil
+                        web.load(URLRequest(url: target))
                     }
                 }
             }
         }
 
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel); return
+            }
+            if url.absoluteString == "about:blank" || Self.isAllowedNavigation(url) {
+                decisionHandler(.allow)
+                return
+            }
+            if let scheme = url.scheme?.lowercased(), scheme == "https" {
+                PlatformActions.openURL(url)
+            }
+            decisionHandler(.cancel)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard let url = webView.url else { return }
-            diag("didFinish \(url.absoluteString)")
-            let host = url.host ?? ""
-            let logged = host.contains("jwgl.akszy.com")
+            diag("didFinish \(url.host ?? "")\(url.path)")
+            let host = url.host?.lowercased() ?? ""
+            let logged = (host == "jwgl.akszy.com")
             DispatchQueue.main.async {
                 self.store.isLoggedIn = logged
                 self.store.statusText = logged ? "已登录 · 教务系统" : "未登录 · 请先登录"
@@ -127,12 +170,16 @@ extension WebView {
             }
         }
 
-        // target=_blank 的链接在当前视图打开
+        // target=_blank 的链接在当前视图打开（仅限 *.akszy.com 协议白名单）
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
             if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-                webView.load(URLRequest(url: url))
+                if Self.isAllowedNavigation(url) {
+                    webView.load(URLRequest(url: url))
+                } else if url.scheme?.lowercased() == "https" {
+                    PlatformActions.openURL(url)
+                }
             }
             return nil
         }

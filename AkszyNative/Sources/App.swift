@@ -54,6 +54,7 @@ struct AkszyApp: App {
 
 private struct AppRootView: View {
     @StateObject private var auth = Auth()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -103,5 +104,10 @@ private struct AppRootView: View {
             }
         }
         .task { await auth.bootstrapOnce() }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { await auth.keepAliveIfNeeded() }
+            }
+        }
     }
 }

@@ -16,6 +16,9 @@ enum ICS {
             .replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: ":", with: "")
         let cal = Calendar.current
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd'T'HHmmss"
+        fmt.timeZone = cal.timeZone
 
         for c in table.courses {
             guard let (sh, sm, eh, em) = times(table.periods[safe: c.period]?.1 ?? "") else { continue }
@@ -28,11 +31,8 @@ enum ICS {
                 comps.hour = eh; comps.minute = em
                 guard let end = cal.date(from: comps) else { continue }
 
-                let fmt = DateFormatter()
-                fmt.dateFormat = "yyyyMMdd'T'HHmmss"
-                fmt.timeZone = cal.timeZone
-
-                let uid = "\(c.name.hashValue)-\(c.classes.hashValue)-\(start.timeIntervalSince1970)@akszy"
+                let stableKey = "\(c.name)|\(c.classes)|\(c.room)|\(w)|\(c.day)|\(c.period)"
+                let uid = "\(stableHash(stableKey))-\(Int(start.timeIntervalSince1970))@akszy"
                 out += [
                     "BEGIN:VEVENT",
                     "UID:\(uid)",
@@ -50,8 +50,19 @@ enum ICS {
         return out.joined(separator: "\r\n") + "\r\n"
     }
 
+    private static func stableHash(_ s: String) -> String {
+        var hash: UInt64 = 14695981039346656037
+        for b in s.utf8 {
+            hash ^= UInt64(b)
+            hash &*= 1099511628211
+        }
+        return String(hash, radix: 16)
+    }
+
     private static func esc(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\r\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\n")
             .replacingOccurrences(of: ";", with: "\\;")
             .replacingOccurrences(of: ",", with: "\\,")
             .replacingOccurrences(of: "\n", with: "\\n")

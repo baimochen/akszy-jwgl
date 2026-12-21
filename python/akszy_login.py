@@ -30,7 +30,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import pickle
 import re
 import subprocess
 import sys
@@ -175,8 +174,13 @@ def login(username: str, password: str, captcha: str,
 
     loc = r.headers.get("Location")
     if r.status_code in (301, 302, 303) and loc:
+        # 防止误把跳回 CAS 登录页的 302 当成登录成功
+        if "sso.akszy.com/cas/login" in loc:
+            return LoginResult(False, r.status_code, None, loc, s, r.text)
         # CAS 签发 ST 票据后 302 回业务系统, 同一 session 跟进去完成 ticket 校验
         r2 = s.get(loc, allow_redirects=True, timeout=30)
+        if "sso.akszy.com/cas/login" in r2.text:
+            return LoginResult(False, r2.status_code, None, loc, s, r2.text)
         m = re.search(r"ticket=(ST-[^&]+)", loc)
         return LoginResult(True, r2.status_code, m.group(1) if m else None, loc, s, r2.text)
 
@@ -196,24 +200,27 @@ def is_logged_in(s: requests.Session, path: str = "/jsxsd/framework/xsMain.jsp")
 # 会话存取 / 工具
 # --------------------------------------------------------------------------- #
 def save_state(s: requests.Session, execution: str | None, path: str = SESSION_FILE) -> None:
-    with open(path, "wb") as f:
-        pickle.dump({"cookies": requests.utils.dict_from_cookiejar(s.cookies),
-                     "execution": execution}, f)
+    payload = {"cookies": requests.utils.dict_from_cookiejar(s.cookies),
+               "execution": execution}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
 
 
 def load_state(path: str = SESSION_FILE) -> tuple[requests.Session, str | None]:
-    with open(path, "rb") as f:
-        d = pickle.load(f)
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
     s = new_session()
-    for k, v in d["cookies"].items():
+    for k, v in d.get("cookies", {}).items():
         s.cookies.set(k, v)
     return s, d.get("execution")
 
 
 def save_cookies(s: requests.Session, path: str) -> None:
-    data = [{"name": c.name, "value": c.value, "domain": c.domain, "path": c.path}
+    data = [{"name": c.name, "value": c.value, "domain": c.domain, "path": c.path, "secure": bool(c.secure)}
             for c in s.cookies]
-    with open(path, "w", encoding="utf-8") as f:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
@@ -221,7 +228,13 @@ def load_cookies(path: str) -> requests.Session:
     s = new_session()
     with open(path, encoding="utf-8") as f:
         for c in json.load(f):
-            s.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
+            s.cookies.set(
+                c["name"],
+                c["value"],
+                domain=c["domain"],
+                path=c["path"],
+                secure=bool(c.get("secure", c["name"] in ("JSESSIONID", "TGC", "SESSION"))),
+            )
     return s
 
 

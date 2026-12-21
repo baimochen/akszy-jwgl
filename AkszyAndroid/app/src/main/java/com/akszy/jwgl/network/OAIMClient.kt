@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import com.akszy.jwgl.core.SessionStorage
 import com.akszy.jwgl.data.OAContactPerson
 import com.akszy.jwgl.service.NotificationHelper
 import kotlinx.coroutines.*
@@ -247,6 +248,44 @@ private data class OAEmpIMSession(
 ) {
     val xmppNode: String get() = "$userId|${udid.lowercase(Locale.ROOT)}"
     val fullJID: String get() = "$xmppNode@$msgDomain/mobile"
+
+    fun toJson(): String = JSONObject().apply {
+        put("empBaseUrl", empBaseUrl)
+        put("accessToken", accessToken)
+        put("userId", userId)
+        put("userName", userName)
+        put("udid", udid)
+        put("msgToken", msgToken)
+        put("msgDomain", msgDomain)
+        put("wsHost", wsHost)
+        put("wsPort", wsPort)
+        put("wsEncrypt", wsEncrypt)
+        if (revokeLimitSec != null) put("revokeLimitSec", revokeLimitSec)
+    }.toString()
+
+    companion object {
+        fun fromJson(raw: String): OAEmpIMSession? = runCatching {
+            val o = JSONObject(raw)
+            val base = o.optString("empBaseUrl")
+            val tk = o.optString("accessToken")
+            val uid = o.optString("userId")
+            val msgTk = o.optString("msgToken")
+            if (base.isEmpty() || tk.isEmpty() || uid.isEmpty() || msgTk.isEmpty()) return@runCatching null
+            OAEmpIMSession(
+                empBaseUrl = base,
+                accessToken = tk,
+                userId = uid,
+                userName = o.optString("userName"),
+                udid = o.optString("udid"),
+                msgToken = msgTk,
+                msgDomain = o.optString("msgDomain", "weaver"),
+                wsHost = o.optString("wsHost", "oa.akszy.com"),
+                wsPort = o.optInt("wsPort", 7070),
+                wsEncrypt = o.optBoolean("wsEncrypt", false),
+                revokeLimitSec = if (o.has("revokeLimitSec")) o.optInt("revokeLimitSec") else null
+            )
+        }.getOrNull()
+    }
 }
 
 private data class ParsedStanza(
@@ -306,7 +345,9 @@ object OAIMClient {
     @Volatile private var pendingHeartbeatId: String? = null
     @Volatile private var lastPongMs = 0L
     private val lastShakeSentAt = ConcurrentHashMap<String, Long>()
-    private val mediaDataCache = ConcurrentHashMap<String, ByteArray>()
+    private val mediaDataCache = object : android.util.LruCache<String, ByteArray>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = value.size.coerceAtLeast(1)
+    }
     private var mediaPlayer: MediaPlayer? = null
 
     fun setSendReadReceipts(enabled: Boolean) {
@@ -382,9 +423,11 @@ object OAIMClient {
         }
     }
 
-    fun reset() {
+    fun reset(clearPersistedEmp: Boolean = true) {
         disconnect()
         empSession = null
+        mediaDataCache.evictAll()
+        if (clearPersistedEmp) SessionStorage.clearEmpSession()
         com.akszy.jwgl.core.SafetyLock.setUnlocked(false)
         _state.update { OAChatUiState(sendReadReceipts = it.sendReadReceipts) }
     }
@@ -461,11 +504,33 @@ object OAIMClient {
     }
 
     private suspend fun connectIfNeeded() = connectMutex.withLock {
+        if (manualDisconnect) return@withLock
         if (_state.value.isConnected && socket != null && socket?.isClosed == false) return@withLock
         _state.update { it.copy(isConnecting = true, errorMessage = null) }
         try {
+            val cached = empSession ?: SessionStorage.loadEmpSessionJson()?.let { OAEmpIMSession.fromJson(it) }
+            if (cached != null) {
+                try {
+                    empSession = cached
+                    _state.update { it.copy(currentUserId = cached.userId, currentUserName = cached.userName) }
+                    openWebSocketAndAuth(cached)
+                    _state.update { it.copy(isConnected = true) }
+                    conflictDisconnect = false
+                    reconnectAttempt = 0
+                    lastPongMs = System.currentTimeMillis()
+                    startHeartbeat()
+                    return@withLock
+                } catch (e: Throwable) {
+                    // 仅在鉴权失败等明确非瞬时网络错误时清除缓存令牌，避免断网误删
+                    if (e is java.io.IOException) throw e
+                    SessionStorage.clearEmpSession()
+                    empSession = null
+                }
+            }
+
             val session = authenticateEMPAndGetToken()
             empSession = session
+            SessionStorage.saveEmpSessionJson(session.toJson())
             _state.update { it.copy(currentUserId = session.userId, currentUserName = session.userName) }
             openWebSocketAndAuth(session)
             _state.update { it.copy(isConnected = true) }
@@ -1269,11 +1334,11 @@ object OAIMClient {
                 msg.thumbnailId.ifEmpty { msg.imgUri }
             }
             if (targetId.isEmpty()) return@withContext decodeBase64Payload(msg.imageBase64)
-            mediaDataCache[targetId]?.let { return@withContext it }
+            mediaDataCache.get(targetId)?.let { return@withContext it }
             val file = runCatching { downloadMediaFile(context, targetId, groupId, "$targetId.jpg") }.getOrNull()
             val bytes = file?.let { runCatching { it.readBytes() }.getOrNull() }
             if (bytes != null && bytes.isNotEmpty()) {
-                mediaDataCache[targetId] = bytes
+                mediaDataCache.put(targetId, bytes)
                 return@withContext bytes
             }
             decodeBase64Payload(msg.imageBase64)
@@ -1505,12 +1570,16 @@ object OAIMClient {
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
         }
-        if (body != null) {
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        try {
+            if (body != null) {
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val stream = if (conn.responseCode in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val txt = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            return runCatching { JSONObject(txt) }.getOrDefault(JSONObject())
+        } finally {
+            conn.disconnect()
         }
-        val stream = if (conn.responseCode in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-        val txt = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        return runCatching { JSONObject(txt) }.getOrDefault(JSONObject())
     }
 
     // MARK: - RFC 6455 WebSocket + XMPP CRAM-MD5
@@ -1519,7 +1588,11 @@ object OAIMClient {
         tearDownTransport()
 
         val rawSock = if (session.wsEncrypt) {
-            SSLSocketFactory.getDefault().createSocket()
+            (SSLSocketFactory.getDefault().createSocket() as javax.net.ssl.SSLSocket).apply {
+                sslParameters = sslParameters.apply {
+                    endpointIdentificationAlgorithm = "HTTPS"
+                }
+            }
         } else {
             Socket()
         }
@@ -2028,17 +2101,23 @@ object OAIMClient {
 
     suspend fun loadEMPMediaBytes(context: Context, mediaId: String): ByteArray? = withContext(Dispatchers.IO) {
         if (mediaId.isEmpty()) return@withContext null
-        mediaDataCache[mediaId]?.let { return@withContext it }
+        mediaDataCache.get(mediaId)?.let { return@withContext it }
         val file = runCatching { downloadMediaFile(context, mediaId, null, "$mediaId.jpg") }.getOrNull() ?: return@withContext null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
-        if (bytes.isNotEmpty()) mediaDataCache[mediaId] = bytes
+        if (bytes.isNotEmpty()) mediaDataCache.put(mediaId, bytes)
         bytes
     }
 
     private suspend fun ensureEmpSession(): OAEmpIMSession {
         empSession?.let { return it }
+        SessionStorage.loadEmpSessionJson()?.let { OAEmpIMSession.fromJson(it) }?.let { cached ->
+            empSession = cached
+            _state.update { it.copy(currentUserId = cached.userId, currentUserName = cached.userName) }
+            return cached
+        }
         val s = authenticateEMPAndGetToken()
         empSession = s
+        SessionStorage.saveEmpSessionJson(s.toJson())
         _state.update { it.copy(currentUserId = s.userId, currentUserName = s.userName) }
         return s
     }

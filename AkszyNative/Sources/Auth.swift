@@ -23,6 +23,7 @@ final class Auth: ObservableObject {
     private var client = AkszyCASClient()
     private var didBoot = false
     private var execution = ""
+    private var lastKeepAliveAt: Date = .distantPast
 
     // MARK: 启动
     func bootstrapOnce() async {
@@ -31,18 +32,43 @@ final class Auth: ObservableObject {
         await bootstrap()
     }
 
+    private func ensureActiveUsernameIfNeeded() {
+        if activeUsername.isEmpty, let first = Credentials.usernames.first {
+            activeUsername = first
+            UserDefaults.standard.set(first, forKey: "active_username")
+        }
+    }
+
     func bootstrap() async {
         diag("bootstrap 开始")
         let saved = CookieFile.load()
         if !saved.isEmpty {
             let c = AkszyCASClient(cookies: saved)
-            if await c.isLoggedIn() {
+            switch await c.checkSessionStatus() {
+            case .valid:
                 client = c
                 cookieCount = saved.count
-                if activeUsername.isEmpty, let first = Credentials.usernames.first {
-                    activeUsername = first
-                    UserDefaults.standard.set(first, forKey: "active_username")
+                ensureActiveUsernameIfNeeded()
+                lastKeepAliveAt = Date()
+                phase = .ready
+                return
+            case .expired:
+                diag("JSESSIONID 已失效，尝试 TGC 静默续期…")
+                if await SessionRenewer.shared.renewIfPossible() {
+                    let refreshed = CookieFile.load()
+                    client = AkszyCASClient(cookies: refreshed)
+                    cookieCount = refreshed.count
+                    ensureActiveUsernameIfNeeded()
+                    lastKeepAliveAt = Date()
+                    phase = .ready
+                    return
                 }
+            case .networkError:
+                // 断网/弱网/临时超时不踢回登录页，先离线进入主界面保留上下文
+                diag("网络暂不可用，离线保留登录态")
+                client = c
+                cookieCount = saved.count
+                ensureActiveUsernameIfNeeded()
                 phase = .ready
                 return
             }
@@ -50,6 +76,26 @@ final class Auth: ObservableObject {
         diag("bootstrap → login 页")
         phase = .login            // 取验证码交给 LoginView 自己触发：
                                   // 这里切 phase 会让 SwiftUI 取消当前 task，请求会被中断
+    }
+
+    /// 前台滑动保活：距离上次校验超过 10 分钟时静默检测并在失效时自动通过 TGC 续期
+    func keepAliveIfNeeded() async {
+        guard phase == .ready else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastKeepAliveAt) >= 600 else { return }
+        lastKeepAliveAt = now
+        let saved = CookieFile.load()
+        guard !saved.isEmpty else { return }
+        let c = AkszyCASClient(cookies: saved)
+        let status = await c.checkSessionStatus()
+        if status == .expired {
+            if await SessionRenewer.shared.renewIfPossible() {
+                let refreshed = CookieFile.load()
+                client = AkszyCASClient(cookies: refreshed)
+                cookieCount = refreshed.count
+                diag("前台保活已通过 TGC 自动续期")
+            }
+        }
     }
 
     // MARK: 验证码
@@ -144,16 +190,28 @@ final class Auth: ObservableObject {
         phase = .ready
     }
 
-    /// 多账号切换：若该账号缓存的 cookie 仍有效则直接切换，否则退回登录页并预填账号
+    /// 多账号切换：使用隔离续期校验目标账号 Cookie，避免写串旧账号文件；断网时保留当前会话并提示失败
     func switchAccount(to target: String) async -> Bool {
         let cached = CookieFile.loadAccount(target)
         if !cached.isEmpty {
             let c = AkszyCASClient(cookies: cached)
-            if await c.isLoggedIn() {
-                CookieFile.save(cached, username: target)
-                client = c
-                cookieCount = cached.count
+            let status = await c.checkSessionStatus()
+            var finalCookies: [String: String]? = (status == .valid) ? cached : nil
+            if status == .expired {
+                finalCookies = await SessionRenewer.shared.renew(cookies: cached, targetUsername: nil)
+            } else if status == .networkError {
+                message = "网络暂不可用，无法验证目标账号"
+                return false
+            }
+            if let validCookies = finalCookies {
+                AppSafetyUnlock.shared.isUnlocked = false
+                NotificationCenter.default.post(name: .akszyAccountWillChange, object: nil)
+                CookieFile.save(validCookies, username: target)
+                client = AkszyCASClient(cookies: validCookies)
+                cookieCount = validCookies.count
                 setActiveUsername(target)
+                lastKeepAliveAt = Date()
+                await CookieBridge.clearAllAkszyCookies()
                 sessionEpoch += 1
                 NotificationCenter.default.post(name: .syncWebCookies, object: nil)
                 diag("切换账号到 \(target)（缓存有效，已刷新应用状态）")
@@ -253,12 +311,17 @@ final class Auth: ObservableObject {
     }
 
     func logout(keepCachedAccountCookies: Bool = false) {
+        let previousUser = activeUsername
+        AppSafetyUnlock.shared.isUnlocked = false
+        NotificationCenter.default.post(name: .akszyAccountWillChange, object: nil)
         CookieFile.removeActive()
-        if !keepCachedAccountCookies && !activeUsername.isEmpty {
-            CookieFile.removeAccount(activeUsername)
-            OACookieFile.clear(for: activeUsername)
-            XGCookieFile.clear(for: activeUsername)
+        if !keepCachedAccountCookies && !previousUser.isEmpty {
+            CookieFile.removeAccount(previousUser)
+            OACookieFile.clear(for: previousUser)
+            XGCookieFile.clear(for: previousUser)
+            Credentials.deleteSecretData(service: "com.akszy.jwgl.emp", account: previousUser)
         }
+        Task { await CookieBridge.clearAllAkszyCookies() }
         client = AkszyCASClient()          // 丢掉旧会话，否则复用旧 cookie 会一直失败
         captcha = nil
         execution = ""

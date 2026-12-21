@@ -85,12 +85,13 @@ final class OACookieJar {
     func header(for url: URL) -> String? {
         guard let host = url.host?.lowercased() else { return nil }
         let snapshot = records
-        let savedTGC = host.contains("sso.akszy.com") ? CookieFile.load()["TGC"] : nil
+        let isSSO = (host == "sso.akszy.com")
+        let savedTGC = isSSO ? CookieFile.load()["TGC"] : nil
         var pairs: [String] = []
         var seen = Set<String>()
 
         for r in snapshot where domainMatches(r.domain, host: host) && !r.value.isEmpty {
-            if host.contains("sso.akszy.com"), r.name == "TGC", let savedTGC, !savedTGC.isEmpty {
+            if isSSO, r.name == "TGC", let savedTGC, !savedTGC.isEmpty {
                 continue
             }
             if seen.insert(r.name).inserted {
@@ -98,7 +99,7 @@ final class OACookieJar {
             }
         }
         // 访问 CAS 时，复用教务主登录态持久化的 TGC
-        if host.contains("sso.akszy.com"), !seen.contains("TGC"),
+        if isSSO, !seen.contains("TGC"),
            let savedTGC, !savedTGC.isEmpty {
             pairs.append("TGC=\(savedTGC)")
         }
@@ -152,7 +153,7 @@ final class OACookieJar {
     private func domainMatches(_ cookieDomain: String, host: String) -> Bool {
         let cd = cookieDomain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
         let h = host.lowercased()
-        if cd.isEmpty { return true }
+        if cd.isEmpty { return false }
         return h == cd || h.hasSuffix("." + cd)
     }
 }
@@ -175,16 +176,9 @@ enum OACookieFile {
     }
 
     static func save(_ records: [OACookieRecord], for username: String? = nil) {
-        let fm = FileManager.default
-        let dir = CookieFile.supportDirectory
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true,
-                                    attributes: [.posixPermissions: 0o700])
-        }
         let url = fileURL(for: username)
         if let data = try? JSONEncoder().encode(records) {
-            try? data.write(to: url)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            CookieFile.writeSecureFile(data, to: url.path)
         }
     }
 
@@ -207,11 +201,20 @@ enum OANetError: LocalizedError {
 
 /// 串行化 / 合并并发的 CAS -> Portal OAuth 换票，避免 auth.akszy.com 一次性的 password 票据被并发请求覆盖而返回 HTTP 400
 private actor OABootstrapCoordinator {
-    private var inflight: Task<Void, Error>?
+    private var inflight: (id: UUID, task: Task<Void, Error>)?
     private var generation: Int = 0
 
     func currentGeneration() -> Int {
         generation
+    }
+
+    private func finish(id: UUID, succeeded: Bool) {
+        if inflight?.id == id {
+            inflight = nil
+        }
+        if succeeded {
+            generation += 1
+        }
     }
 
     func run(
@@ -219,8 +222,8 @@ private actor OABootstrapCoordinator {
         sinceGeneration: Int? = nil,
         work: @escaping @Sendable (Bool) async throws -> Void
     ) async throws {
-        if let task = inflight {
-            try await task.value
+        if let current = inflight {
+            try await current.task.value
             if !forceRefreshPortal {
                 return
             }
@@ -231,13 +234,18 @@ private actor OABootstrapCoordinator {
         if let sinceGeneration, generation > sinceGeneration {
             return
         }
+        let id = UUID()
         let task = Task {
-            try await work(forceRefreshPortal)
+            do {
+                try await work(forceRefreshPortal)
+                self.finish(id: id, succeeded: true)
+            } catch {
+                self.finish(id: id, succeeded: false)
+                throw error
+            }
         }
-        inflight = task
-        defer { inflight = nil }
+        inflight = (id, task)
         try await task.value
-        generation += 1
     }
 }
 
@@ -265,7 +273,8 @@ enum OANet {
     }()
 
     static func reloadForActiveAccount() {
-        jar.reset(OACookieFile.load())
+        let active = UserDefaults.standard.string(forKey: "active_username") ?? ""
+        jar.reset(active.isEmpty ? [] : OACookieFile.load(for: active))
     }
 
     static func clearForActiveAccount() {
@@ -292,8 +301,11 @@ enum OANet {
             let boundary = "----AkszyJWBoundary\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
             var body = Data()
             for (k, v) in multipart {
+                let safeKey = k.replacingOccurrences(of: "\"", with: "")
+                    .replacingOccurrences(of: "\r", with: "")
+                    .replacingOccurrences(of: "\n", with: "")
                 body.append(Data("--\(boundary)\r\n".utf8))
-                body.append(Data("Content-Disposition: form-data; name=\"\(k)\"\r\n\r\n".utf8))
+                body.append(Data("Content-Disposition: form-data; name=\"\(safeKey)\"\r\n\r\n".utf8))
                 body.append(Data("\(v)\r\n".utf8))
             }
             body.append(Data("--\(boundary)--\r\n".utf8))
@@ -416,6 +428,7 @@ enum OANet {
     }
 
     static func syncCookiesToWebStore() async {
+        await CookieBridge.clearCookies(forHosts: ["oa.akszy.com", "portal.akszy.com", "auth.akszy.com"])
         let store = await MainActor.run { WKWebsiteDataStore.default().httpCookieStore }
         for rec in jar.records {
             var props: [HTTPCookiePropertyKey: Any] = [
@@ -424,7 +437,8 @@ enum OANet {
                 .domain: rec.domain,
                 .path: rec.path.isEmpty ? "/" : rec.path,
             ]
-            if rec.domain.contains("sso.") || rec.domain.contains("portal.") {
+            let d = rec.domain.lowercased()
+            if d == "sso.akszy.com" || d == "portal.akszy.com" {
                 props[.secure] = true
             }
             if let cookie = HTTPCookie(properties: props) {
@@ -446,7 +460,9 @@ enum OANet {
             try await bootstrapFromCAS()
         }
         let genBefore = await bootstrapCoordinator.currentGeneration()
-        let url = URL(string: path, relativeTo: portalBase)!
+        guard let url = URL(string: path, relativeTo: portalBase)?.absoluteURL else {
+            throw OANetError.badResponse("无效 Portal 地址：\(path)")
+        }
         let (data, resp) = try await follow(url)
         if resp.statusCode == 401 {
             try await bootstrapFromCAS(forceRefreshPortal: true, sinceGeneration: genBefore)
@@ -468,7 +484,9 @@ enum OANet {
             try await bootstrapFromCAS()
         }
         let genBefore = await bootstrapCoordinator.currentGeneration()
-        let url = URL(string: path, relativeTo: oaBase)!
+        guard let url = URL(string: path, relativeTo: oaBase)?.absoluteURL else {
+            throw OANetError.badResponse("无效 OA 地址：\(path)")
+        }
         let (data, _) = try await follow(url, method: method, form: form)
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             if !retried {

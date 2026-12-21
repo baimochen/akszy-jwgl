@@ -931,10 +931,31 @@ private final class XGWebCoordinator: NSObject, WKNavigationDelegate, WKUIDelega
         _currentURL = currentURL
     }
 
+    private static func isAllowed(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else { return false }
+        return host == "akszy.com" || host.hasSuffix(".akszy.com")
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url else { decisionHandler(.cancel); return }
+        if url.absoluteString == "about:blank" || Self.isAllowed(url) {
+            decisionHandler(.allow)
+            return
+        }
+        if url.scheme?.lowercased() == "https" { PlatformActions.openURL(url) }
+        decisionHandler(.cancel)
+    }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil {
-            webView.load(navigationAction.request)
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            if Self.isAllowed(url) {
+                webView.load(navigationAction.request)
+            } else if url.scheme?.lowercased() == "https" {
+                PlatformActions.openURL(url)
+            }
         }
         return nil
     }

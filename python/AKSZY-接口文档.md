@@ -836,7 +836,7 @@ if res.ok:
 | `test_akszy.py` | 离线自检 + 可选联网冒烟（`AKSZY_LIVE=1`） |
 | `akszy_portal.py` | 查任意教师/班级课表、教学周历、菜单解析、通用页面抓取、通用列表查询、考勤 JSON、个人信息 |
 | `akszy_kb.py` | 抓教师课表：解析 `#kbtable`、换算周次日期、导 JSON / .ics |
-| `AkszyCAS.swift` | 同逻辑的 Swift 版（本机 `swiftc` 直接能编，**不需要下载任何东西**） |
+| `AkszyNative/Sources/CASCore.swift` | 同逻辑的 Swift 版（本机 `swiftc` 直接能编，**不需要下载任何东西**） |
 | `requirements.txt` | 依赖 |
 
 ```bash

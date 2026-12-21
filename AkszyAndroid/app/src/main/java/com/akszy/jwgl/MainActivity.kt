@@ -162,6 +162,7 @@ fun AkszyAppRoot(
                 val obs = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
                         vm.handleIMForegroundResume()
+                        vm.onForegroundResume()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(obs)

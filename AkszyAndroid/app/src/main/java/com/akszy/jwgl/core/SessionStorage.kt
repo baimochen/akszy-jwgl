@@ -154,6 +154,41 @@ object SessionStorage {
         prefs().edit().remove("pwd_${sanitize(username)}").apply()
     }
 
+    // MARK: - 加密持久化 EMP IM 会话令牌（复用 Android Keystore AES/GCM）
+
+    fun saveEmpSessionJson(json: String, username: String? = null) {
+        val u = (username ?: activeUsername).ifEmpty { "default" }
+        if (json.isEmpty()) return
+        runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateAesKey())
+            val encrypted = cipher.doFinal(json.toByteArray(Charsets.UTF_8))
+            val payload = JSONObject().apply {
+                put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+                put("data", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            }.toString()
+            prefs().edit().putString("emp_sess_${sanitize(u)}", payload).apply()
+        }
+    }
+
+    fun loadEmpSessionJson(username: String? = null): String? {
+        val u = (username ?: activeUsername).ifEmpty { "default" }
+        val raw = prefs().getString("emp_sess_${sanitize(u)}", null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val iv = Base64.decode(obj.getString("iv"), Base64.NO_WRAP)
+            val enc = Base64.decode(obj.getString("data"), Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateAesKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(enc), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun clearEmpSession(username: String? = null) {
+        val u = (username ?: activeUsername).ifEmpty { "default" }
+        prefs().edit().remove("emp_sess_${sanitize(u)}").apply()
+    }
+
     // MARK: - 教务 CAS Cookie 存储
 
     private fun jwglFile(username: String? = null): File {
@@ -290,5 +325,6 @@ object SessionStorage {
         jwglFile(username).delete()
         oaFile(username).delete()
         xgFile(username).delete()
+        clearEmpSession(username)
     }
 }

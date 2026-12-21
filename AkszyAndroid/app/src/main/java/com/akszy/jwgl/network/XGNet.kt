@@ -111,7 +111,7 @@ object XGNet {
 
         val entryReply = follow(URL(XG_AUTH_ENTRY))
         val body = entryReply.text()
-        if (entryReply.url.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login")) {
+        if (entryReply.url.host?.equals("sso.akszy.com", ignoreCase = true) == true || body.contains("sso.akszy.com/cas/login")) {
             throw XGNetException("需要统一认证（CAS）票据才能单点进入学工，请退出后重新登录教务账号")
         }
 

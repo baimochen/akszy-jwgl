@@ -938,7 +938,6 @@ class LoginPage(Page):
                 self.app.set_login(True, user)
                 self.msg.configure(text=f"登录成功 · 票据 {res.ticket}", fg=OK)
                 self.app.load_menu()
-                self.app.pages["kb"].reload()
                 self.app.show("kb")
             else:
                 self.msg.configure(text="登录失败：账号 / 密码 / 验证码有误", fg=BAD)
@@ -1722,7 +1721,7 @@ class GenericPage(Page):
         if not self._history:
             return
         url = self._history.pop()
-        self._load(url, self.title.cget("text"), push=False)
+        self._load(url, self.title_label.cget("text"), push=False)
 
     # -------------------------------------------------------- 打开页面
     def _load(self, url: str, label: str, push: bool = True) -> None:
@@ -1902,8 +1901,15 @@ class GenericPage(Page):
             method = form["method"]
 
             def work():
-                html = portal.submit_form(self.app.state.session, action, data, method,
-                                          base=page_url, files=files or None)
+                try:
+                    html = portal.submit_form(self.app.state.session, action, data, method,
+                                              base=page_url, files=files or None)
+                finally:
+                    for _, fh in files.values():
+                        try:
+                            fh.close()
+                        except Exception:
+                            pass
                 return {"html": html, "headers": portal.parse_list(html)["headers"],
                         "rows": portal.parse_list(html)["rows"],
                         "forms": portal.parse_forms(html),

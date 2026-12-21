@@ -155,7 +155,7 @@ object OANet {
                     val body = resp.text()
                     if (resp.url.host == "portal.akszy.com") {
                         exchangePortalToken(resp.url)
-                    } else if (resp.url.host?.contains("sso.akszy.com") == true || body.contains("sso.akszy.com/cas/login")) {
+                    } else if (resp.url.host?.equals("sso.akszy.com", ignoreCase = true) == true || body.contains("sso.akszy.com/cas/login")) {
                         throw OANetException("需要统一认证（CAS）票据才能单点进入 OA，请退出后重新登录教务账号")
                     } else if (jar.value("Authorization") == null) {
                         throw OANetException("未跳转到 Portal 换票地址 (${resp.url.host})")
