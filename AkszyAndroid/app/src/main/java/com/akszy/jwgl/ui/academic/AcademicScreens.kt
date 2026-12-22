@@ -499,15 +499,13 @@ fun SettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (oaState.loaded || chatState.isConnected || profile != null) {
-                                    FilledTonalButton(
-                                        onClick = { showProfileEditor = true },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("编辑", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                                    }
+                                FilledTonalButton(
+                                    onClick = { showProfileEditor = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("编辑", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                 }
                             }
 
@@ -870,23 +868,31 @@ private fun AndroidOAProfileEditorDialog(
     var workStatusIcon by remember { mutableStateOf(initialProfile?.workCondIcon.orEmpty()) }
     var pickedAvatarUri by remember { mutableStateOf<Uri?>(null) }
     var previewBmp by remember { mutableStateOf(initialAvatarBmp) }
+    var loadingProfile by remember { mutableStateOf(false) }
+    var reloadKey by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        val fresh = vm.fetchMyOAProfileDetail()
-        if (fresh != null) {
-            loadedDetail = fresh
-            if (name.isEmpty()) name = fresh.name
-            gender = fresh.gender
-            if (nickName.isEmpty()) nickName = fresh.nickName
-            if (mobile.isEmpty()) mobile = fresh.mobile
-            if (telephone.isEmpty()) telephone = fresh.telephone
-            if (otherphone.isEmpty()) otherphone = fresh.otherphone
-            if (email.isEmpty()) email = fresh.email
-            if (workStatusText.isEmpty()) workStatusText = fresh.workCondText
-            if (workStatusIcon.isEmpty()) workStatusIcon = fresh.workCondIcon
-        }
+    LaunchedEffect(reloadKey) {
+        loadingProfile = true
+        errorMsg = null
+        vm.fetchMyOAProfileDetailResult()
+            .onSuccess { fresh ->
+                loadedDetail = fresh
+                if (name.isEmpty()) name = fresh.name
+                gender = fresh.gender
+                if (nickName.isEmpty()) nickName = fresh.nickName
+                if (mobile.isEmpty()) mobile = fresh.mobile
+                if (telephone.isEmpty()) telephone = fresh.telephone
+                if (otherphone.isEmpty()) otherphone = fresh.otherphone
+                if (email.isEmpty()) email = fresh.email
+                if (workStatusText.isEmpty()) workStatusText = fresh.workCondText
+                if (workStatusIcon.isEmpty()) workStatusIcon = fresh.workCondIcon
+            }
+            .onFailure { err ->
+                errorMsg = "读取 OA 资料失败：${err.message ?: "请检查网络或重新登录"}"
+            }
+        loadingProfile = false
     }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -920,26 +926,59 @@ private fun AndroidOAProfileEditorDialog(
                     },
                     actions = {
                         TextButton(
-                            enabled = !saving,
+                            enabled = !saving && !loadingProfile && loadedDetail != null,
                             onClick = {
+                                val base = loadedDetail ?: run {
+                                    errorMsg = "未读取到 OA 原始资料，已禁止保存以避免覆盖服务端数据"
+                                    return@TextButton
+                                }
                                 saving = true
                                 errorMsg = null
                                 scope.launch {
+                                    val changedName = name.trim().takeIf { it != base.name }
+                                    val changedGender = gender.takeIf { it != base.gender }
+                                    val changedEmail = email.trim().takeIf { it != base.email }
+                                    val changedMobile = mobile.trim().takeIf { it != base.mobile }
+                                    val changedTelephone = telephone.trim().takeIf { it != base.telephone }
+                                    val changedOtherphone = otherphone.trim().takeIf { it != base.otherphone }
+                                    val changedNickName = nickName.trim().takeIf { it != base.nickName }
+                                    val profileChanged = pickedAvatarUri != null ||
+                                        changedName != null ||
+                                        changedGender != null ||
+                                        changedEmail != null ||
+                                        changedMobile != null ||
+                                        changedTelephone != null ||
+                                        changedOtherphone != null ||
+                                        changedNickName != null
+                                    val statusChanged =
+                                        workStatusText.trim() != base.workCondText ||
+                                        workStatusIcon != base.workCondIcon
                                     val res = vm.saveMyOAProfileAndStatus(
-                                        name = name.trim(),
-                                        gender = gender,
-                                        email = email.trim(),
-                                        mobile = mobile.trim(),
-                                        telephone = telephone.trim(),
-                                        otherphone = otherphone.trim(),
-                                        nickName = nickName.trim(),
+                                        name = changedName,
+                                        gender = changedGender,
+                                        email = changedEmail,
+                                        mobile = changedMobile,
+                                        telephone = changedTelephone,
+                                        otherphone = changedOtherphone,
+                                        nickName = changedNickName,
                                         workStatusText = workStatusText.trim(),
                                         workStatusIcon = workStatusIcon,
-                                        newAvatarUri = pickedAvatarUri
+                                        newAvatarUri = pickedAvatarUri,
+                                        saveProfile = profileChanged,
+                                        saveStatus = statusChanged
                                     )
                                     saving = false
                                     res.onSuccess { onDismiss() }
-                                        .onFailure { errorMsg = it.message ?: "保存失败" }
+                                        .onFailure { err ->
+                                            val updated = vm.chat.value.myEmpProfile
+                                            if (updated != null) {
+                                                loadedDetail = updated
+                                                if (err.message?.startsWith("部分保存成功") == true) {
+                                                    pickedAvatarUri = null
+                                                }
+                                            }
+                                            errorMsg = err.message ?: "保存失败"
+                                        }
                                 }
                             }
                         ) {
@@ -957,18 +996,44 @@ private fun AndroidOAProfileEditorDialog(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (loadingProfile) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            "正在读取最新 OA 资料…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 errorMsg?.let { err ->
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            err,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                err,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (loadedDetail == null && !loadingProfile) {
+                                TextButton(
+                                    onClick = { reloadKey++ },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("重新读取 OA 资料")
+                                }
+                            }
+                        }
                     }
                 }
 

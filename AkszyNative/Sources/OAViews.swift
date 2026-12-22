@@ -3975,6 +3975,8 @@ struct OAProfileEditorSheet: View {
     @State private var pendingAvatarData: Data? = nil
     @State private var currentAvatarImage: PlatformImage? = nil
     @State private var selectedAvatarPhoto: PhotosPickerItem? = nil
+    @State private var loadedProfile: OAEmpUserDetail? = nil
+    @State private var loadingProfile = false
     @State private var saving = false
     @State private var feedbackMsg = ""
 
@@ -4051,11 +4053,31 @@ struct OAProfileEditorSheet: View {
                     TextField("昵称", text: $nickName)
                 }
 
+                if loadingProfile {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取最新 OA 资料…")
+                                .font(AppFont.f(12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 if !feedbackMsg.isEmpty {
                     Section {
-                        Text(feedbackMsg)
-                            .font(AppFont.f(12))
-                            .foregroundStyle(feedbackMsg.contains("成功") ? Color.green : Color.red)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(feedbackMsg)
+                                .font(AppFont.f(12))
+                                .foregroundStyle(feedbackMsg.contains("成功") ? Color.green : Color.red)
+                            if loadedProfile == nil && !loadingProfile {
+                                Button("重新读取 OA 资料") {
+                                    Task { await loadEditorProfile() }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
                     }
                 }
             }
@@ -4068,7 +4090,7 @@ struct OAProfileEditorSheet: View {
                     Button(saving ? "保存中…" : "保存") {
                         Task { await saveAll() }
                     }
-                    .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(saving || loadingProfile || loadedProfile == nil)
                 }
             }
         }
@@ -4083,8 +4105,32 @@ struct OAProfileEditorSheet: View {
             }
         }
         .task {
-            let p = (try? await chat.fetchMyProfileDetail()) ?? chat.myEmpProfile
-            if let p {
+            await loadEditorProfile()
+        }
+    }
+
+    private func loadEditorProfile() async {
+        loadingProfile = true
+        defer { loadingProfile = false }
+        do {
+            let p = try await chat.fetchMyProfileDetail()
+            loadedProfile = p
+            name = p.name
+            gender = p.gender == 2 ? 2 : 1
+            mobile = p.mobile
+            telephone = p.telephone
+            otherphone = p.otherphone
+            email = p.email
+            nickName = p.nickName
+            workStatusText = p.workCondText
+            workStatusIcon = p.workCondIcon
+            if !p.avatarMediaId.isEmpty,
+               let data = await chat.loadEMPMediaImageData(mediaId: p.avatarMediaId) {
+                currentAvatarImage = PlatformImage(data: data)
+            }
+        } catch {
+            if let p = chat.myEmpProfile {
+                loadedProfile = p
                 name = p.name
                 gender = p.gender == 2 ? 2 : 1
                 mobile = p.mobile
@@ -4094,40 +4140,96 @@ struct OAProfileEditorSheet: View {
                 nickName = p.nickName
                 workStatusText = p.workCondText
                 workStatusIcon = p.workCondIcon
-                if !p.avatarMediaId.isEmpty,
-                   let data = await chat.loadEMPMediaImageData(mediaId: p.avatarMediaId) {
-                    currentAvatarImage = PlatformImage(data: data)
-                }
-            } else {
+            } else if name.isEmpty {
                 name = store.user.name
             }
-            if currentAvatarImage == nil, !store.user.avatarPath.isEmpty {
-                currentAvatarImage = await store.loadAvatarImage(path: store.user.avatarPath)
-            }
+            feedbackMsg = "读取 OA 资料失败：\(error.localizedDescription)"
+        }
+        if currentAvatarImage == nil, !store.user.avatarPath.isEmpty {
+            currentAvatarImage = await store.loadAvatarImage(path: store.user.avatarPath)
         }
     }
 
     private func saveAll() async {
+        guard let base = loadedProfile else {
+            feedbackMsg = "未读取到 OA 原始资料，已禁止保存以避免覆盖服务端数据"
+            return
+        }
         saving = true
         feedbackMsg = ""
         defer { saving = false }
-        do {
-            try await chat.updateMyProfile(
-                name: name,
-                gender: gender,
-                email: email,
-                mobile: mobile,
-                telephone: telephone,
-                otherphone: otherphone,
-                nickName: nickName,
-                newAvatarData: pendingAvatarData
-            )
-            try await chat.updateMyWorkStatus(text: workStatusText, icon: workStatusIcon)
-            feedbackMsg = "保存成功"
+
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedMobile = mobile.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTelephone = telephone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOtherphone = otherphone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNickName = nickName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedStatus = workStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let baseGender = base.gender == 2 ? 2 : 1
+        let changedName: String? = trimmedName != base.name ? trimmedName : nil
+        let changedGender: Int? = gender != baseGender ? gender : nil
+        let changedEmail: String? = trimmedEmail != base.email ? trimmedEmail : nil
+        let changedMobile: String? = trimmedMobile != base.mobile ? trimmedMobile : nil
+        let changedTelephone: String? = trimmedTelephone != base.telephone ? trimmedTelephone : nil
+        let changedOtherphone: String? = trimmedOtherphone != base.otherphone ? trimmedOtherphone : nil
+        let changedNickName: String? = trimmedNickName != base.nickName ? trimmedNickName : nil
+        let avatarChanged = pendingAvatarData != nil
+
+        let profileChanged = avatarChanged
+            || changedName != nil
+            || changedGender != nil
+            || changedEmail != nil
+            || changedMobile != nil
+            || changedTelephone != nil
+            || changedOtherphone != nil
+            || changedNickName != nil
+        let statusChanged = trimmedStatus != base.workCondText || workStatusIcon != base.workCondIcon
+
+        var errors: [String] = []
+        var anySaved = false
+
+        if profileChanged {
+            if changedName?.isEmpty == true {
+                errors.append("姓名不能为空")
+            } else {
+                do {
+                    try await chat.updateMyProfile(
+                        name: changedName,
+                        gender: changedGender,
+                        email: changedEmail,
+                        mobile: changedMobile,
+                        telephone: changedTelephone,
+                        otherphone: changedOtherphone,
+                        nickName: changedNickName,
+                        newAvatarData: pendingAvatarData
+                    )
+                    pendingAvatarData = nil
+                    if let updated = chat.myEmpProfile {
+                        loadedProfile = updated
+                    }
+                    anySaved = true
+                } catch {
+                    errors.append("资料保存失败：\(error.localizedDescription)")
+                }
+            }
+        }
+        if statusChanged {
+            do {
+                try await chat.updateMyWorkStatus(text: trimmedStatus, icon: workStatusIcon)
+                anySaved = true
+            } catch {
+                errors.append("状态保存失败：\(error.localizedDescription)")
+            }
+        }
+
+        if errors.isEmpty {
+            feedbackMsg = anySaved ? "保存成功" : "保存成功（无变更）"
             try? await Task.sleep(nanoseconds: 450_000_000)
             dismiss()
-        } catch {
-            feedbackMsg = error.localizedDescription
+        } else {
+            feedbackMsg = (anySaved ? "部分保存成功；" : "") + errors.joined(separator: "；")
         }
     }
 

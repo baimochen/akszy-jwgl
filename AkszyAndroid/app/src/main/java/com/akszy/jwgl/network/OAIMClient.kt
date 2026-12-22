@@ -1574,9 +1574,23 @@ object OAIMClient {
             if (body != null) {
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
-            val stream = if (conn.responseCode in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val code = conn.responseCode
+            val stream = if (code in 200..399) conn.inputStream else (conn.errorStream ?: conn.inputStream)
             val txt = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            return runCatching { JSONObject(txt) }.getOrDefault(JSONObject())
+            if (code !in 200..299) {
+                val errObj = runCatching { JSONObject(txt) }.getOrNull()
+                val errMsg = errObj?.optString("errmsg").orEmpty()
+                val errCode = errObj?.optInt("errcode", 0) ?: 0
+                val msg = when {
+                    errMsg.isNotEmpty() -> "$errMsg (HTTP $code)"
+                    errCode != 0 -> "EMP 请求失败 (errcode $errCode, HTTP $code)"
+                    else -> "EMP 请求失败 (HTTP $code)"
+                }
+                throw OAEmpApiException(code, errCode, msg)
+            }
+            return runCatching { JSONObject(txt) }.getOrElse {
+                throw OANetException("EMP 接口返回非 JSON")
+            }
         } finally {
             conn.disconnect()
         }
@@ -1985,14 +1999,52 @@ object OAIMClient {
         }
     }
 
+    private class OAEmpApiException(
+        val httpStatus: Int,
+        val errCode: Int,
+        message: String
+    ) : Exception(message)
+
+    private val empAuthExpiredErrCodes = setOf(40001, 40014, 42001)
+
+    private fun checkEmpError(res: JSONObject, fallback: String) {
+        val code = res.optInt("errcode", 0)
+        if (code != 0) {
+            throw OAEmpApiException(200, code, res.optString("errmsg").ifEmpty { "$fallback (errcode $code)" })
+        }
+    }
+
+    private fun isEmpAuthFailure(t: Throwable): Boolean =
+        t is OAEmpApiException && (t.httpStatus == 401 || t.httpStatus == 403 || t.errCode in empAuthExpiredErrCodes)
+
+    /** 仅限只读查询使用：按 HTTP 401/403 或明确 errcode 自动续签并重试一次 */
+    private suspend fun <T> withFreshEmpSession(work: suspend (OAEmpIMSession) -> T): Pair<OAEmpIMSession, T> {
+        val first = ensureEmpSession()
+        return try {
+            first to work(first)
+        } catch (t: Throwable) {
+            if (!isEmpAuthFailure(t)) throw t
+            SessionStorage.clearEmpSession()
+            empSession = null
+            val refreshed = authenticateEMPAndGetToken()
+            empSession = refreshed
+            SessionStorage.saveEmpSessionJson(refreshed.toJson())
+            _state.update { it.copy(currentUserId = refreshed.userId, currentUserName = refreshed.userName) }
+            refreshed to work(refreshed)
+        }
+    }
+
     suspend fun fetchMyProfileDetail(): OAEmpUserDetail = withContext(Dispatchers.IO) {
-        val session = ensureEmpSession()
-        val infoJSON = httpJson(
-            "GET",
-            "${session.empBaseUrl}/emp/api/baseuser/get?id=${java.net.URLEncoder.encode(session.userId, "UTF-8")}",
-            null,
-            session.accessToken
-        )
+        val (session, infoJSON) = withFreshEmpSession { s ->
+            val json = httpJson(
+                "GET",
+                "${s.empBaseUrl}/emp/api/baseuser/get?id=${java.net.URLEncoder.encode(s.userId, "UTF-8")}",
+                null,
+                s.accessToken
+            )
+            checkEmpError(json, "读取 OA 个人资料失败")
+            json
+        }
         val arr = infoJSON.optJSONArray("userlist")
         val u = if (arr != null && arr.length() > 0) arr.optJSONObject(0) ?: infoJSON else infoJSON
         val deptsArr = u.optJSONArray("deptlist")
@@ -2053,49 +2105,69 @@ object OAIMClient {
     }
 
     suspend fun updateMyProfile(
-        name: String,
-        gender: Int,
-        email: String,
-        mobile: String,
-        telephone: String,
-        otherphone: String,
-        nickName: String,
+        name: String? = null,
+        gender: Int? = null,
+        email: String? = null,
+        mobile: String? = null,
+        telephone: String? = null,
+        otherphone: String? = null,
+        nickName: String? = null,
         newAvatarBytes: ByteArray? = null
     ) = withContext(Dispatchers.IO) {
-        val session = ensureEmpSession()
-        var uploadedMediaId: String? = null
-        if (newAvatarBytes != null && newAvatarBytes.isNotEmpty()) {
-            val dummyConv = OAChatConversation(session.userId, session.userId, 0, name, "", 0L)
-            uploadedMediaId = uploadMedia(newAvatarBytes, "avatar.jpg", "image/jpeg", "image", "user", dummyConv, session)
-        }
         val payload = JSONObject()
-            .put("base_user_name", name.trim())
-            .put("gender", gender)
-            .put("email", email.trim())
-            .put("mobile", mobile.trim())
-            .put("telephone", telephone.trim())
-            .put("otherphone", otherphone.trim())
-            .put("nick_name", nickName.trim())
-        if (uploadedMediaId != null) {
-            payload.put("avatar", uploadedMediaId)
-        }
-        val res = httpJson("POST", "${session.empBaseUrl}/emp/api/baseuser/update", payload, session.accessToken)
-        if (res.optInt("errcode", 0) != 0) {
-            throw OANetException(res.optString("errmsg").ifEmpty { "保存个人资料失败" })
+        if (name != null) payload.put("base_user_name", name.trim())
+        if (gender != null) payload.put("gender", gender)
+        if (email != null) payload.put("email", email.trim())
+        if (mobile != null) payload.put("mobile", mobile.trim())
+        if (telephone != null) payload.put("telephone", telephone.trim())
+        if (otherphone != null) payload.put("otherphone", otherphone.trim())
+        if (nickName != null) payload.put("nick_name", nickName.trim())
+        val hasAvatar = newAvatarBytes != null && newAvatarBytes.isNotEmpty()
+        if (payload.length() == 0 && !hasAvatar) return@withContext
+
+        // 写操作（含头像上传与资料更新）禁止自动重放，避免重复上传或重复提交
+        val session = ensureEmpSession()
+        try {
+            if (hasAvatar) {
+                val dummyName = name?.trim()?.ifEmpty { null }
+                    ?: _state.value.myEmpProfile?.name?.ifEmpty { null }
+                    ?: session.userName
+                val dummyConv = OAChatConversation(session.userId, session.userId, 0, dummyName, "", 0L)
+                val uploadedMediaId = uploadMedia(newAvatarBytes!!, "avatar.jpg", "image/jpeg", "image", "user", dummyConv, session)
+                payload.put("avatar", uploadedMediaId)
+            }
+            val res = httpJson("POST", "${session.empBaseUrl}/emp/api/baseuser/update", payload, session.accessToken)
+            checkEmpError(res, "保存个人资料失败")
+        } catch (t: Throwable) {
+            if (isEmpAuthFailure(t)) {
+                SessionStorage.clearEmpSession()
+                empSession = null
+                throw OANetException("OA 会话已过期，已清理本地凭证，请重试保存")
+            }
+            throw t
         }
         runCatching { fetchMyProfileDetail() }
     }
 
     suspend fun updateMyWorkStatus(text: String, icon: String = "") = withContext(Dispatchers.IO) {
+        val trimmed = text.trim()
+        // 写操作禁止自动重放，会话失效时仅清理缓存并提示用户重试
         val session = ensureEmpSession()
-        val t = java.net.URLEncoder.encode(text.trim(), "UTF-8")
-        val ic = java.net.URLEncoder.encode(icon, "UTF-8")
-        val res = httpJson("GET", "${session.empBaseUrl}/emp/api/baseuser/workcond/set?work_cond_txt=$t&work_cond_icon=$ic", null, session.accessToken)
-        if (res.optInt("errcode", 0) != 0) {
-            throw OANetException(res.optString("errmsg").ifEmpty { "设置工作状态失败" })
+        try {
+            val t = java.net.URLEncoder.encode(trimmed, "UTF-8")
+            val ic = java.net.URLEncoder.encode(icon, "UTF-8")
+            val res = httpJson("GET", "${session.empBaseUrl}/emp/api/baseuser/workcond/set?work_cond_txt=$t&work_cond_icon=$ic", null, session.accessToken)
+            checkEmpError(res, "设置工作状态失败")
+        } catch (e: Throwable) {
+            if (isEmpAuthFailure(e)) {
+                SessionStorage.clearEmpSession()
+                empSession = null
+                throw OANetException("OA 会话已过期，已清理本地凭证，请重试保存")
+            }
+            throw e
         }
         _state.update { cur ->
-            cur.copy(myEmpProfile = cur.myEmpProfile?.copy(workCondText = text.trim(), workCondIcon = icon))
+            cur.copy(myEmpProfile = cur.myEmpProfile?.copy(workCondText = trimmed, workCondIcon = icon))
         }
     }
 

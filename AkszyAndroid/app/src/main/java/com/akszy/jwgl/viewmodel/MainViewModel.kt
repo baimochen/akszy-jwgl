@@ -258,35 +258,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun fetchMyOAProfileDetail(): OAEmpUserDetail? =
         runCatching { OAIMClient.fetchMyProfileDetail() }.getOrNull()
 
+    suspend fun fetchMyOAProfileDetailResult(): Result<OAEmpUserDetail> =
+        runCatching { OAIMClient.fetchMyProfileDetail() }
+
     suspend fun saveMyOAProfileAndStatus(
-        name: String,
-        gender: Int,
-        email: String,
-        mobile: String,
-        telephone: String,
-        otherphone: String,
-        nickName: String,
-        workStatusText: String,
-        workStatusIcon: String,
-        newAvatarUri: Uri?
-    ): Result<Unit> = runCatching {
-        val avatarBytes: ByteArray? = newAvatarUri?.let { uri ->
-            val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (raw != null && raw.isNotEmpty()) {
-                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
-                if (bmp != null) {
-                    val scale = minOf(1.0f, 400f / maxOf(bmp.width, bmp.height).toFloat())
-                    val tw = maxOf(1, (bmp.width * scale).toInt())
-                    val th = maxOf(1, (bmp.height * scale).toInt())
-                    val scaled = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp
-                    val baos = java.io.ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
-                    baos.toByteArray()
-                } else raw
-            } else null
+        name: String? = null,
+        gender: Int? = null,
+        email: String? = null,
+        mobile: String? = null,
+        telephone: String? = null,
+        otherphone: String? = null,
+        nickName: String? = null,
+        workStatusText: String = "",
+        workStatusIcon: String = "",
+        newAvatarUri: Uri? = null,
+        saveProfile: Boolean = false,
+        saveStatus: Boolean = false
+    ): Result<Unit> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val errors = mutableListOf<String>()
+        var anySaved = false
+
+        if (saveProfile) {
+            if (name != null && name.isBlank()) {
+                errors.add("姓名不能为空")
+            } else {
+                val avatarResult = runCatching {
+                    newAvatarUri?.let { uri ->
+                        val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        if (raw != null && raw.isNotEmpty()) {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                            var sample = 1
+                            while (bounds.outWidth / sample > 800 || bounds.outHeight / sample > 800) sample *= 2
+                            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                            if (bmp != null) {
+                                val scale = minOf(1.0f, 400f / maxOf(bmp.width, bmp.height).toFloat())
+                                val tw = maxOf(1, (bmp.width * scale).toInt())
+                                val th = maxOf(1, (bmp.height * scale).toInt())
+                                val scaled = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp
+                                val baos = java.io.ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                                if (scaled !== bmp) scaled.recycle()
+                                bmp.recycle()
+                                baos.toByteArray()
+                            } else raw
+                        } else null
+                    }
+                }
+                runCatching {
+                    val bytes = avatarResult.getOrThrow()
+                    OAIMClient.updateMyProfile(name, gender, email, mobile, telephone, otherphone, nickName, bytes)
+                    anySaved = true
+                }.onFailure { err ->
+                    errors.add("资料保存失败：${err.message ?: "未知错误"}")
+                }
+            }
         }
-        OAIMClient.updateMyProfile(name, gender, email, mobile, telephone, otherphone, nickName, avatarBytes)
-        OAIMClient.updateMyWorkStatus(workStatusText, workStatusIcon)
+        if (saveStatus) {
+            runCatching {
+                OAIMClient.updateMyWorkStatus(workStatusText, workStatusIcon)
+                anySaved = true
+            }.onFailure { err ->
+                errors.add("状态保存失败：${err.message ?: "未知错误"}")
+            }
+        }
+        if (errors.isEmpty()) {
+            Result.success(Unit)
+        } else {
+            val prefix = if (anySaved) "部分保存成功；" else ""
+            Result.failure(IllegalStateException(prefix + errors.joinToString("；")))
+        }
     }
 
     suspend fun loadEMPMediaBytes(mediaId: String): ByteArray? =

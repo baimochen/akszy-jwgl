@@ -798,6 +798,7 @@ private final class OAXMLStanzaParser: NSObject, XMLParserDelegate {
 enum OAIMError: LocalizedError {
     case missingSSO(String)
     case authFailed(String)
+    case empAPIError(httpStatus: Int, errCode: Int, message: String)
     case disconnected
     case timeout
 
@@ -805,6 +806,7 @@ enum OAIMError: LocalizedError {
         switch self {
         case .missingSSO(let s): return s
         case .authFailed(let s): return "OA 即时通讯认证失败：\(s)"
+        case .empAPIError(_, _, let msg): return msg
         case .disconnected: return "OA 即时通讯连接已断开"
         case .timeout: return "OA 即时通讯请求超时"
         }
@@ -2821,16 +2823,19 @@ final class OAChatStore: ObservableObject {
 
     @discardableResult
     func fetchMyProfileDetail() async throws -> OAEmpUserDetail {
-        let session = try await ensureEmpSession()
-        let baseURL = session.empBaseURL.appendingPathComponent("emp/api/baseuser/get")
-        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
-            throw OAIMError.authFailed("EMP 用户信息地址无效")
+        let (session, infoJSON) = try await withFreshEmpSession { session in
+            let baseURL = session.empBaseURL.appendingPathComponent("emp/api/baseuser/get")
+            guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+                throw OAIMError.authFailed("EMP 用户信息地址无效")
+            }
+            comps.queryItems = [URLQueryItem(name: "id", value: session.userId)]
+            guard let reqURL = comps.url else {
+                throw OAIMError.authFailed("EMP 用户信息地址无效")
+            }
+            let json = try await self.getEMPJSON(url: reqURL, accessToken: session.accessToken)
+            try self.checkEMPError(json, fallback: "读取 OA 个人资料失败")
+            return json
         }
-        comps.queryItems = [URLQueryItem(name: "id", value: session.userId)]
-        guard let reqURL = comps.url else {
-            throw OAIMError.authFailed("EMP 用户信息地址无效")
-        }
-        let infoJSON = try await getEMPJSON(url: reqURL, accessToken: session.accessToken)
         let list = infoJSON["userlist"] as? [[String: Any]] ?? []
         let u = list.first ?? infoJSON
 
@@ -2860,16 +2865,17 @@ final class OAChatStore: ObservableObject {
 
         if workCondPresets.isEmpty {
             let wcURL = session.empBaseURL.appendingPathComponent("emp/api/baseuser/workcond/list")
-            let wcJSON = try await getEMPJSON(url: wcURL, accessToken: session.accessToken)
-            let sys = wcJSON["syslist"] as? [[String: Any]] ?? []
-            let common = wcJSON["commonlist"] as? [[String: Any]] ?? []
-            workCondPresets = (sys + common).enumerated().map { idx, item in
-                OAWorkCondPreset(
-                    id: Self.str(item["id"]).isEmpty ? "wc_\(idx)" : Self.str(item["id"]),
-                    text: Self.str(item["work_cond_txt"]),
-                    icon: Self.str(item["work_cond_icon"])
-                )
-            }.filter { !$0.text.isEmpty }
+            if let wcJSON = try? await getEMPJSON(url: wcURL, accessToken: session.accessToken) {
+                let sys = wcJSON["syslist"] as? [[String: Any]] ?? []
+                let common = wcJSON["commonlist"] as? [[String: Any]] ?? []
+                workCondPresets = (sys + common).enumerated().map { idx, item in
+                    OAWorkCondPreset(
+                        id: Self.str(item["id"]).isEmpty ? "wc_\(idx)" : Self.str(item["id"]),
+                        text: Self.str(item["work_cond_txt"]),
+                        icon: Self.str(item["work_cond_icon"])
+                    )
+                }.filter { !$0.text.isEmpty }
+            }
         }
         return detail
     }
@@ -2936,82 +2942,140 @@ final class OAChatStore: ObservableObject {
     }
 
     func updateMyProfile(
-        name: String,
-        gender: Int,
-        email: String,
-        mobile: String,
-        telephone: String,
-        otherphone: String,
-        nickName: String,
+        name: String? = nil,
+        gender: Int? = nil,
+        email: String? = nil,
+        mobile: String? = nil,
+        telephone: String? = nil,
+        otherphone: String? = nil,
+        nickName: String? = nil,
         newAvatarData: Data? = nil
     ) async throws {
+        var payload: [String: Any] = [:]
+        if let name { payload["base_user_name"] = name.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let gender { payload["gender"] = gender }
+        if let email { payload["email"] = email.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let mobile { payload["mobile"] = mobile.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let telephone { payload["telephone"] = telephone.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let otherphone { payload["otherphone"] = otherphone.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if let nickName { payload["nick_name"] = nickName.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let hasAvatar = newAvatarData.map { !$0.isEmpty } ?? false
+        guard !payload.isEmpty || hasAvatar else { return }
+
+        // 写操作（含头像上传与资料更新）禁止自动重放，避免重复上传或重复提交
         let session = try await ensureEmpSession()
-        var uploadedMediaId: String? = nil
-        if let newAvatarData, !newAvatarData.isEmpty {
-            let dummyConv = OAChatConversation(
-                id: session.userId,
-                targetId: session.userId,
-                targetType: 0,
-                title: name,
-                lastContent: "",
-                lastTimeMs: 0,
-                lastSendId: "",
-                lastMsgId: "",
-                unreadCount: 0
+        do {
+            if let newAvatarData, !newAvatarData.isEmpty {
+                let dummyName = (payload["base_user_name"] as? String) ?? myEmpProfile?.name ?? currentUserName
+                let dummyConv = OAChatConversation(
+                    id: session.userId,
+                    targetId: session.userId,
+                    targetType: 0,
+                    title: dummyName,
+                    lastContent: "",
+                    lastTimeMs: 0,
+                    lastSendId: "",
+                    lastMsgId: "",
+                    unreadCount: 0
+                )
+                let uploadedMediaId = try await self.uploadMedia(
+                    data: newAvatarData,
+                    filename: "avatar.jpg",
+                    mimeType: "image/jpeg",
+                    mediaType: "image",
+                    from: "user",
+                    conversation: dummyConv,
+                    session: session
+                )
+                payload["avatar"] = uploadedMediaId
+            }
+            let res = try await self.postEMPJSON(
+                url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/update"),
+                json: payload,
+                accessToken: session.accessToken
             )
-            uploadedMediaId = try await uploadMedia(
-                data: newAvatarData,
-                filename: "avatar.jpg",
-                mimeType: "image/jpeg",
-                mediaType: "image",
-                from: "user",
-                conversation: dummyConv,
-                session: session
-            )
-        }
-        var payload: [String: Any] = [
-            "base_user_name": name.trimmingCharacters(in: .whitespacesAndNewlines),
-            "gender": gender,
-            "email": email.trimmingCharacters(in: .whitespacesAndNewlines),
-            "mobile": mobile.trimmingCharacters(in: .whitespacesAndNewlines),
-            "telephone": telephone.trimmingCharacters(in: .whitespacesAndNewlines),
-            "otherphone": otherphone.trimmingCharacters(in: .whitespacesAndNewlines),
-            "nick_name": nickName.trimmingCharacters(in: .whitespacesAndNewlines),
-        ]
-        if let uploadedMediaId {
-            payload["avatar"] = uploadedMediaId
-        }
-        let res = try await postEMPJSON(
-            url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/update"),
-            json: payload,
-            accessToken: session.accessToken
-        )
-        if (res["errcode"] as? Int ?? 0) != 0 {
-            throw OAIMError.authFailed(Self.str(res["errmsg"]).isEmpty ? "保存个人资料失败" : Self.str(res["errmsg"]))
+            try self.checkEMPError(res, fallback: "保存个人资料失败")
+        } catch {
+            if Self.isEMPAuthFailure(error) {
+                Self.clearPersistedEmpSession()
+                empSession = nil
+                throw OAIMError.authFailed("OA 会话已过期，已清理本地凭证，请重试保存")
+            }
+            throw error
         }
         _ = try? await fetchMyProfileDetail()
     }
 
     func updateMyWorkStatus(text: String, icon: String = "") async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 写操作禁止自动重放，会话失效时仅清理缓存并提示用户重试
         let session = try await ensureEmpSession()
-        guard var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/workcond/set"), resolvingAgainstBaseURL: false) else {
-            throw OAIMError.authFailed("工作状态接口地址无效")
-        }
-        comps.queryItems = [
-            URLQueryItem(name: "work_cond_txt", value: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-            URLQueryItem(name: "work_cond_icon", value: icon),
-        ]
-        guard let reqURL = comps.url else {
-            throw OAIMError.authFailed("工作状态接口地址无效")
-        }
-        let res = try await getEMPJSON(url: reqURL, accessToken: session.accessToken)
-        if (res["errcode"] as? Int ?? 0) != 0 {
-            throw OAIMError.authFailed(Self.str(res["errmsg"]).isEmpty ? "设置工作状态失败" : Self.str(res["errmsg"]))
+        do {
+            guard var comps = URLComponents(url: session.empBaseURL.appendingPathComponent("emp/api/baseuser/workcond/set"), resolvingAgainstBaseURL: false) else {
+                throw OAIMError.authFailed("工作状态接口地址无效")
+            }
+            comps.queryItems = [
+                URLQueryItem(name: "work_cond_txt", value: trimmed),
+                URLQueryItem(name: "work_cond_icon", value: icon),
+            ]
+            guard let reqURL = comps.url else {
+                throw OAIMError.authFailed("工作状态接口地址无效")
+            }
+            let res = try await self.getEMPJSON(url: reqURL, accessToken: session.accessToken)
+            try self.checkEMPError(res, fallback: "设置工作状态失败")
+        } catch {
+            if Self.isEMPAuthFailure(error) {
+                Self.clearPersistedEmpSession()
+                empSession = nil
+                throw OAIMError.authFailed("OA 会话已过期，已清理本地凭证，请重试保存")
+            }
+            throw error
         }
         if var cur = myEmpProfile {
-            cur.workCondText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            cur.workCondText = trimmed
             cur.workCondIcon = icon
             myEmpProfile = cur
+        }
+    }
+
+    private static let empAuthExpiredErrCodes: Set<Int> = [40001, 40014, 42001]
+
+    private func checkEMPError(_ json: [String: Any], fallback: String) throws {
+        let code = (json["errcode"] as? Int) ?? Int(Self.str(json["errcode"])) ?? 0
+        if code != 0 {
+            let msg = Self.str(json["errmsg"])
+            throw OAIMError.empAPIError(
+                httpStatus: 200,
+                errCode: code,
+                message: msg.isEmpty ? "\(fallback) (errcode \(code))" : msg
+            )
+        }
+    }
+
+    private static func isEMPAuthFailure(_ error: Error) -> Bool {
+        guard case let OAIMError.empAPIError(httpStatus, errCode, _) = error else {
+            return false
+        }
+        return httpStatus == 401 || httpStatus == 403 || empAuthExpiredErrCodes.contains(errCode)
+    }
+
+    /// 仅限只读查询使用：按 HTTP 401/403 或明确 errcode 自动续签并重试一次
+    private func withFreshEmpSession<T>(_ work: (OAEmpIMSession) async throws -> T) async throws -> (OAEmpIMSession, T) {
+        let first = try await ensureEmpSession()
+        do {
+            let out = try await work(first)
+            return (first, out)
+        } catch {
+            guard Self.isEMPAuthFailure(error) else { throw error }
+            Self.clearPersistedEmpSession()
+            empSession = nil
+            let refreshed = try await authenticateEMPAndGetIMToken()
+            empSession = refreshed
+            Self.savePersistedEmpSession(refreshed)
+            currentUserId = refreshed.userId
+            currentUserName = refreshed.userName
+            let out = try await work(refreshed)
+            return (refreshed, out)
         }
     }
 
@@ -3465,25 +3529,47 @@ final class OAChatStore: ObservableObject {
 
     // MARK: - HTTP 与编解码工具
 
+    private func parseEMPJSONResponse(data: Data, resp: URLResponse) throws -> [String: Any] {
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(code) else {
+            if let errObj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let errMsg = Self.str(errObj["errmsg"])
+                let errCode = (errObj["errcode"] as? Int) ?? Int(Self.str(errObj["errcode"])) ?? 0
+                if !errMsg.isEmpty {
+                    throw OAIMError.empAPIError(httpStatus: code, errCode: errCode, message: "\(errMsg) (HTTP \(code))")
+                }
+                if errCode != 0 {
+                    throw OAIMError.empAPIError(httpStatus: code, errCode: errCode, message: "EMP 请求失败 (errcode \(errCode), HTTP \(code))")
+                }
+            }
+            throw OAIMError.empAPIError(httpStatus: code, errCode: 0, message: "EMP 请求失败 (HTTP \(code))")
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw OAIMError.authFailed("EMP 接口返回非 JSON")
+        }
+        return obj
+    }
+
     private func getEMPJSON(url: URL, accessToken: String) async throws -> [String: Any] {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue(accessToken, forHTTPHeaderField: "emaccesstk")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, _) = try await URLSession.shared.data(for: req)
-        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        return try parseEMPJSONResponse(data: data, resp: resp)
     }
 
     private func postEMPJSON(url: URL, json: [String: Any], accessToken: String?) async throws -> [String: Any] {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let accessToken {
             req.setValue(accessToken, forHTTPHeaderField: "emaccesstk")
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: json)
-        let (data, _) = try await URLSession.shared.data(for: req)
-        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        return try parseEMPJSONResponse(data: data, resp: resp)
     }
 
     private static func hmacMD5Hex(key: String, data: Data) -> String {
