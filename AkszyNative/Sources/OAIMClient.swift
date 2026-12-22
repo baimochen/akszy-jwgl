@@ -2498,7 +2498,9 @@ final class OAChatStore: ObservableObject {
             let avatarObj = u["avatar"] as? [String: Any]
             let avatar = Self.str(avatarObj?["media_id"])
             let pos = Self.str(u["position"])
-            let ws = [Self.str(u["work_cond_icon"]), Self.str(u["work_cond_txt"])]
+            let wsIconRaw = Self.str(u["work_cond_icon"])
+            let wsIconClean = (wsIconRaw.contains("/") || wsIconRaw.contains(".")) ? "" : wsIconRaw
+            let ws = [wsIconClean, Self.str(u["work_cond_txt"])]
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
             out[id] = SimpleUserProfile(name: name, avatarPath: avatar, position: pos, workStatus: ws)
@@ -2874,13 +2876,19 @@ final class OAChatStore: ObservableObject {
             if let wcJSON = try? await getEMPJSON(url: wcURL, accessToken: session.accessToken) {
                 let sys = wcJSON["syslist"] as? [[String: Any]] ?? []
                 let common = wcJSON["commonlist"] as? [[String: Any]] ?? []
-                workCondPresets = (sys + common).enumerated().map { idx, item in
-                    OAWorkCondPreset(
+                var seenTexts = Set<String>()
+                var presets: [OAWorkCondPreset] = []
+                for (idx, item) in (sys + common).enumerated() {
+                    let txt = Self.str(item["work_cond_txt"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !txt.isEmpty, !seenTexts.contains(txt) else { continue }
+                    seenTexts.insert(txt)
+                    presets.append(OAWorkCondPreset(
                         id: Self.str(item["id"]).isEmpty ? "wc_\(idx)" : Self.str(item["id"]),
-                        text: Self.str(item["work_cond_txt"]),
+                        text: txt,
                         icon: Self.str(item["work_cond_icon"])
-                    )
-                }.filter { !$0.text.isEmpty }
+                    ))
+                }
+                workCondPresets = presets
             }
         }
         return detail

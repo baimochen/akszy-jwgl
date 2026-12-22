@@ -858,9 +858,12 @@ private fun AndroidOAProfileEditorDialog(
 
     var hrmForm by remember { mutableStateOf<MainViewModel.OAHRMProfileForm?>(null) }
     val editedValues = remember { mutableStateMapOf<String, String>() }
+    val browserOptionsByKey = remember { mutableStateMapOf<String, List<MainViewModel.OAHRMFormOption>>() }
+    var loadingBrowserKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var empProfile by remember { mutableStateOf(initialProfile) }
     var workStatusText by remember { mutableStateOf(initialProfile?.workCondText.orEmpty()) }
     var workStatusIcon by remember { mutableStateOf(initialProfile?.workCondIcon.orEmpty()) }
+    var statusClearRequested by remember { mutableStateOf(false) }
     var pickedAvatarUri by remember { mutableStateOf<Uri?>(null) }
     var previewBmp by remember { mutableStateOf(initialAvatarBmp) }
     var loadingProfile by remember { mutableStateOf(false) }
@@ -868,6 +871,16 @@ private fun AndroidOAProfileEditorDialog(
     var saving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var successMsg by remember { mutableStateOf<String?>(null) }
+
+    fun triggerLoadBrowserOptions(field: MainViewModel.OAHRMFormField) {
+        if (field.browserType.isEmpty() || field.key in loadingBrowserKeys) return
+        loadingBrowserKeys = loadingBrowserKeys + field.key
+        scope.launch {
+            val opts = vm.fetchHRMBrowserOptions(field.browserType)
+            if (opts.isNotEmpty()) browserOptionsByKey[field.key] = opts
+            loadingBrowserKeys = loadingBrowserKeys - field.key
+        }
+    }
 
     LaunchedEffect(reloadKey) {
         loadingProfile = true
@@ -880,6 +893,8 @@ private fun AndroidOAProfileEditorDialog(
                 hrmForm = form
                 editedValues.clear()
                 form.fields.forEach { f -> editedValues[f.key] = f.value }
+                form.fields.filter { it.isEditable && it.conditionType == "BROWSER" && it.browserType.isNotEmpty() }
+                    .forEach { f -> triggerLoadBrowserOptions(f) }
                 if (previewBmp == null && form.avatarPath.isNotEmpty()) {
                     val bytes = vm.fetchOAAvatarBytes(form.avatarPath)
                     if (bytes != null && bytes.isNotEmpty()) {
@@ -983,7 +998,7 @@ private fun AndroidOAProfileEditorDialog(
                                     if (form != null) {
                                         val changed = linkedMapOf<String, String>()
                                         for (f in form.fields) {
-                                            if (!f.isEditable || f.conditionType == "BROWSER") continue
+                                            if (!f.isEditable) continue
                                             val newVal = editedValues[f.key]?.trim() ?: f.value.trim()
                                             val oldVal = (form.rawDefaults[f.key] ?: f.value).trim()
                                             if (newVal != oldVal) changed[f.key] = newVal
@@ -1007,17 +1022,27 @@ private fun AndroidOAProfileEditorDialog(
                                     if (baseEmp != null) {
                                         val trimmedStatus = workStatusText.trim()
                                         val targetIcon = if (trimmedStatus.isEmpty()) "" else workStatusIcon.trim()
-                                        val statusChanged = trimmedStatus != baseEmp.workCondText ||
+                                        val statusChanged = statusClearRequested ||
+                                            trimmedStatus != baseEmp.workCondText ||
                                             (if (trimmedStatus.isEmpty()) baseEmp.workCondIcon.isNotEmpty() else targetIcon != baseEmp.workCondIcon)
                                         if (statusChanged) {
                                             vm.saveMyWorkStatus(trimmedStatus, targetIcon)
                                                 .onSuccess {
+                                                    statusClearRequested = false
                                                     anySaved = true
-                                                    vm.chat.value.myEmpProfile?.let { updated ->
-                                                        empProfile = updated
-                                                        workStatusText = updated.workCondText
-                                                        workStatusIcon = updated.workCondIcon
-                                                    }
+                                                    vm.fetchMyOAProfileDetailResult()
+                                                        .onSuccess { fresh ->
+                                                            empProfile = fresh
+                                                            workStatusText = fresh.workCondText
+                                                            workStatusIcon = fresh.workCondIcon
+                                                        }
+                                                        .onFailure {
+                                                            vm.chat.value.myEmpProfile?.let { updated ->
+                                                                empProfile = updated
+                                                                workStatusText = updated.workCondText
+                                                                workStatusIcon = updated.workCondIcon
+                                                            }
+                                                        }
                                                 }
                                                 .onFailure { errs.add("状态保存失败：${it.message ?: "未知错误"}") }
                                         }
@@ -1164,18 +1189,22 @@ private fun AndroidOAProfileEditorDialog(
                         onClick = {
                             workStatusText = ""
                             workStatusIcon = ""
+                            statusClearRequested = true
                         },
-                        label = { Text("默认在线（清除状态）") }
+                        label = { Text("默认在线") }
                     )
                     presets.forEach { preset ->
                         val selected = workStatusText == preset.text
+                        val ic = preset.icon.trim()
+                        val labelTxt = if (ic.isEmpty() || ic.contains("/") || ic.contains(".")) preset.text else "$ic ${preset.text}"
                         FilterChip(
                             selected = selected,
                             onClick = {
                                 workStatusText = preset.text
                                 workStatusIcon = preset.icon
+                                statusClearRequested = false
                             },
-                            label = { Text(if (preset.icon.isEmpty()) preset.text else "${preset.icon} ${preset.text}") }
+                            label = { Text(labelTxt) }
                         )
                     }
                 }
@@ -1183,19 +1212,22 @@ private fun AndroidOAProfileEditorDialog(
                     value = workStatusText,
                     onValueChange = { newVal ->
                         workStatusText = newVal
-                        if (newVal.trim().isEmpty()) workStatusIcon = ""
+                        if (newVal.trim().isEmpty()) {
+                            workStatusIcon = ""
+                        } else {
+                            statusClearRequested = false
+                        }
                     },
                     label = { Text("自定义状态（留空即取消）") },
-                    trailingIcon = if (workStatusText.isNotEmpty() || workStatusIcon.isNotEmpty()) {
-                        {
-                            IconButton(onClick = {
-                                workStatusText = ""
-                                workStatusIcon = ""
-                            }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清除状态")
-                            }
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            workStatusText = ""
+                            workStatusIcon = ""
+                            statusClearRequested = true
+                        }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "清除状态")
                         }
-                    } else null,
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1225,15 +1257,45 @@ private fun AndroidOAProfileEditorDialog(
                                 }
                             }
                             field.conditionType == "BROWSER" -> {
-                                OutlinedTextField(
-                                    value = field.displayValue.ifEmpty { field.value }.ifEmpty { "未设置" },
-                                    onValueChange = {},
-                                    label = { Text(title) },
-                                    readOnly = true,
-                                    enabled = false,
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                val opts = browserOptionsByKey[field.key].orEmpty()
+                                val curVal = editedValues[field.key] ?: field.value
+                                val curLabel = opts.firstOrNull { it.key == curVal }?.showname
+                                    ?: field.displayValue.ifEmpty { curVal }.ifEmpty { "未设置" }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (opts.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            opts.forEach { opt ->
+                                                FilterChip(
+                                                    selected = curVal == opt.key,
+                                                    onClick = { editedValues[field.key] = opt.key },
+                                                    label = { Text(opt.showname) }
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(curLabel, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (field.key in loadingBrowserKeys) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            } else if (field.browserType.isNotEmpty()) {
+                                                FilledTonalButton(
+                                                    onClick = { triggerLoadBrowserOptions(field) },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text("选择", style = MaterialTheme.typography.labelMedium)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             else -> {
                                 OutlinedTextField(

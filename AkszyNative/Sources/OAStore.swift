@@ -613,6 +613,7 @@ final class OAStore: ObservableObject {
         var displayValue: String
         let conditionType: String   // INPUT / SELECT / BROWSER / TEXTAREA / DATEPICKER ...
         let viewAttr: Int           // 1=只读, 2=可编辑, 3=必填可编辑
+        let browserType: String     // 如 locationid -> "262"
         let options: [HRMFormOption]
         let groupTitle: String
         let isHidden: Bool
@@ -669,13 +670,13 @@ final class OAStore: ObservableObject {
         }
 
         var canEditAvatar = true
-        if let rightRes = try? await OANet.getOAJSON("/api/hrm/usericon/getHasRight") {
-            let rVal = rightRes["result"] ?? rightRes["hasRight"] ?? rightRes["status"]
-            if let b = rVal as? Bool {
+        let encRightId = hrmId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hrmId
+        if let rightRes = try? await OANet.getOAJSON("/api/hrm/usericon/getHasRight?userId=\(encRightId)") {
+            if let b = rightRes["hasRight"] as? Bool {
                 canEditAvatar = b
-            } else {
-                let s = stringVal(rVal).lowercased()
-                if s == "false" || s == "0" { canEditAvatar = false }
+            } else if let s = rightRes["hasRight"] as? String {
+                let low = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if low == "false" || low == "0" { canEditAvatar = false }
             }
         }
 
@@ -710,15 +711,17 @@ final class OAStore: ObservableObject {
                         val = stringVal(rawVal)
                     }
                 }
-                if let bParam = item["browserConditionParam"] as? [String: Any],
-                   let replaceDatas = bParam["replaceDatas"] as? [[String: Any]], !replaceDatas.isEmpty {
-                    let ids = replaceDatas.map { stringVal($0["id"]) }.filter { !$0.isEmpty }
-                    let names = replaceDatas.map { stringVal($0["name"]) }.filter { !$0.isEmpty }
-                    if val.isEmpty && !ids.isEmpty { val = ids.joined(separator: ",") }
-                    if !names.isEmpty { displayVal = names.joined(separator: ", ") }
-                }
-
+                var browserType = ""
                 var opts: [HRMFormOption] = []
+                if let bParam = item["browserConditionParam"] as? [String: Any] {
+                    browserType = stringVal(bParam["type"])
+                    if let replaceDatas = bParam["replaceDatas"] as? [[String: Any]], !replaceDatas.isEmpty {
+                        let ids = replaceDatas.map { stringVal($0["id"]) }.filter { !$0.isEmpty }
+                        let names = replaceDatas.map { stringVal($0["name"]) }.filter { !$0.isEmpty }
+                        if val.isEmpty && !ids.isEmpty { val = ids.joined(separator: ",") }
+                        if !names.isEmpty { displayVal = names.joined(separator: ", ") }
+                    }
+                }
                 if let rawOpts = item["options"] as? [[String: Any]] {
                     for opt in rawOpts {
                         let ok = stringVal(opt["key"])
@@ -742,6 +745,10 @@ final class OAStore: ObservableObject {
                 seenKeys.insert(key)
 
                 let viewAttr: Int = {
+                    if let bp = item["browserConditionParam"] as? [String: Any], condType == "BROWSER" {
+                        if let v = bp["viewAttr"] as? Int { return v }
+                        if let v = Int(stringVal(bp["viewAttr"])) { return v }
+                    }
                     if let v = item["viewAttr"] as? Int { return v }
                     if let v = Int(stringVal(item["viewAttr"])) { return v }
                     return 2
@@ -754,6 +761,7 @@ final class OAStore: ObservableObject {
                     displayValue: displayVal,
                     conditionType: condType,
                     viewAttr: viewAttr,
+                    browserType: browserType,
                     options: opts,
                     groupTitle: groupTitle,
                     isHidden: itemHide
@@ -771,6 +779,57 @@ final class OAStore: ObservableObject {
             rawDefaults: rawDefaults,
             showFormFields: showFormFields
         )
+    }
+
+    /// 查询泛微通用 Browser 选择项（如办公地点 type=262）
+    func fetchHRMBrowserOptions(type: String) async -> [HRMFormOption] {
+        let cleanType = type.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanType.isEmpty else { return [] }
+        let encType = cleanType.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cleanType
+
+        // 1) 主路径：/api/public/browser/data/<type> 返回 sessionKey，再查 /api/ec/dev/table/datas
+        if let res = try? await OANet.getOAJSON("/api/public/browser/data/\(encType)?type=\(encType)&page=1&pageSize=100"),
+           let sessionKey = res["datas"] as? String, !sessionKey.isEmpty,
+           let table = try? await OANet.postOAJSON("/api/ec/dev/table/datas", form: [
+               "dataKey": sessionKey,
+               "current": "1",
+               "pageSize": "100",
+           ]),
+           let rows = table["datas"] as? [[String: Any]], !rows.isEmpty {
+            var out: [HRMFormOption] = []
+            var seen = Set<String>()
+            for row in rows {
+                let id = stripHTML(stringVal(row["id"] ?? row["randomFieldId"]))
+                guard !id.isEmpty, !seen.contains(id) else { continue }
+                seen.insert(id)
+                let name = stripHTML(stringVal(
+                    row["locationname"] ?? row["locationnamespan"] ?? row["name"] ?? row["address1"] ?? row["showname"]
+                ))
+                let desc = stripHTML(stringVal(row["locationdesc"] ?? row["locationdescspan"]))
+                let label: String
+                if !name.isEmpty && !desc.isEmpty && desc != name {
+                    label = "\(name)（\(desc)）"
+                } else {
+                    label = name.isEmpty ? id : name
+                }
+                out.append(HRMFormOption(key: id, showname: label))
+            }
+            if !out.isEmpty { return out }
+        }
+
+        // 2) 兜底路径：/api/public/browser/complete/<type> 返回 JSON 字符串数组
+        if let res = try? await OANet.getOAJSON("/api/public/browser/complete/\(encType)?q=&type=\(encType)"),
+           let rawStr = res["datas"] as? String,
+           let data = rawStr.data(using: .utf8),
+           let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            return arr.compactMap { item in
+                let id = stringVal(item["id"])
+                let name = stringVal(item["name"])
+                guard !id.isEmpty else { return nil }
+                return HRMFormOption(key: id, showname: name.isEmpty ? id : name)
+            }
+        }
+        return []
     }
 
     func saveMyHRMProfile(form: HRMProfileForm, editedValues: [String: String]) async throws {

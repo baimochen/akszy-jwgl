@@ -3965,9 +3965,12 @@ struct OAProfileEditorSheet: View {
 
     @State private var hrmForm: OAStore.HRMProfileForm? = nil
     @State private var editedValues: [String: String] = [:]
+    @State private var browserOptionsByKey: [String: [OAStore.HRMFormOption]] = [:]
+    @State private var loadingBrowserKeys: Set<String> = []
     @State private var empProfile: OAEmpUserDetail? = nil
     @State private var workStatusText = ""
     @State private var workStatusIcon = ""
+    @State private var statusClearRequested = false
     @State private var pendingAvatarData: Data? = nil
     @State private var currentAvatarImage: PlatformImage? = nil
     @State private var selectedAvatarPhoto: PhotosPickerItem? = nil
@@ -3994,169 +3997,71 @@ struct OAProfileEditorSheet: View {
         (hrmForm?.fields ?? []).filter { !$0.isHidden && !$0.isEditable && !fieldDisplayText($0).isEmpty }
     }
 
-    var body: some View {
-        NavigationStack {
-            Form {
-                if loadingProfile {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在读取最新 OA 资料与在线状态…")
-                                .font(AppFont.f(12))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                if !feedbackMsg.isEmpty || !loadErrorMsg.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !feedbackMsg.isEmpty {
-                                Text(feedbackMsg)
-                                    .font(AppFont.f(12))
-                                    .foregroundStyle(feedbackMsg.contains("成功") ? Color.green : Color.red)
-                            }
-                            if !loadErrorMsg.isEmpty {
-                                Text(loadErrorMsg)
-                                    .font(AppFont.f(12))
-                                    .foregroundStyle(Color.red)
-                            }
-                            if (hrmForm == nil || empProfile == nil) && !loadingProfile {
-                                Button("重新读取") {
-                                    Task { await loadEditorProfile() }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-
-                Section("头像照片") {
-                    HStack(spacing: 14) {
-                        Group {
-                            if let data = pendingAvatarData, let img = PlatformImage(data: data) {
-                                Image(platformImage: img).resizable().scaledToFill()
-                            } else if let currentAvatarImage {
-                                Image(platformImage: currentAvatarImage).resizable().scaledToFill()
-                            } else {
-                                Circle().fill(Color.accentColor.opacity(0.16))
-                                    .overlay {
-                                        let dn = displayName
-                                        Text(dn.count >= 2 ? String(dn.suffix(2)) : (dn.isEmpty ? "我" : dn))
-                                            .font(AppFont.f(16, .bold))
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                            }
-                        }
-                        .frame(width: 58, height: 58)
-                        .clipShape(Circle())
-
-                        if hrmForm?.canEditAvatar == false {
-                            Text("当前账号无修改头像权限")
-                                .font(AppFont.f(12))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            #if os(macOS)
-                            Button("更换头像") {
-                                let panel = NSOpenPanel()
-                                panel.canChooseFiles = true
-                                panel.canChooseDirectories = false
-                                panel.allowedContentTypes = [.image]
-                                if panel.runModal() == .OK, let url = panel.url,
-                                   let raw = try? Data(contentsOf: url) {
-                                    pendingAvatarData = Self.compressAvatarJPEG(raw) ?? raw
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            #else
-                            PhotosPicker(selection: $selectedAvatarPhoto, matching: .images) {
-                                Label("选择新头像", systemImage: "photo.on.rectangle")
-                            }
-                            #endif
-                        }
-                    }
-                }
-
-                Section("在线状态（E-Mobile）") {
-                    HStack(spacing: 8) {
-                        TextField("当前状态（留空即取消在线状态）", text: $workStatusText)
-                            .onChange(of: workStatusText) { _, newVal in
-                                if newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    workStatusIcon = ""
-                                }
-                            }
-                        if !workStatusText.isEmpty || !workStatusIcon.isEmpty {
-                            Button("清除状态") {
-                                workStatusText = ""
-                                workStatusIcon = ""
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            Button("默认在线（无状态）") {
-                                workStatusText = ""
-                                workStatusIcon = ""
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(workStatusText.isEmpty ? .accentColor : .secondary)
-                            .controlSize(.small)
-
-                            ForEach(chat.workCondPresets) { preset in
-                                Button {
-                                    workStatusText = preset.text
-                                    workStatusIcon = preset.icon
-                                } label: {
-                                    Text(preset.icon.isEmpty ? preset.text : "\(preset.icon) \(preset.text)")
-                                }
-                                .buttonStyle(.bordered)
-                                .tint(workStatusText == preset.text ? .accentColor : .secondary)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-
-                if !visibleEditableFields.isEmpty {
-                    Section("OA 个人资料（可编辑）") {
-                        ForEach(visibleEditableFields) { field in
-                            hrmFieldRow(field)
-                        }
-                    }
-                } else if hrmForm != nil {
-                    Section("OA 个人资料") {
-                        Text("当前 OA 人事卡片未开放可编辑字段")
-                            .font(AppFont.f(12))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !visibleReadOnlyFields.isEmpty {
-                    Section("OA 只读信息") {
-                        ForEach(visibleReadOnlyFields) { field in
-                            LabeledContent(field.label, value: fieldDisplayText(field))
-                                .font(AppFont.f(12.5))
-                        }
-                    }
-                }
-            }
-            .navigationTitle("编辑 OA 个人资料")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button(saving ? "保存中…" : "保存") {
-                        Task { await saveAll() }
-                    }
-                    .disabled(!canSaveAny)
-                }
-            }
+    private func presetLabel(_ preset: OAWorkCondPreset) -> String {
+        let ic = preset.icon.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ic.isEmpty || ic.contains("/") || ic.contains(".") {
+            return preset.text
         }
-        .desktopMinFrame(width: 480, height: 600)
+        return "\(ic) \(preset.text)"
+    }
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("编辑 OA 个人资料")
+                        .font(AppFont.f(16, .bold))
+                    Text("头像与资料同步至 OA 人事卡片；在线状态同步至 E-Mobile")
+                        .font(AppFont.f(11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(saving ? "保存中…" : "保存") {
+                    Task { await saveAll() }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSaveAny)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            if !feedbackMsg.isEmpty || !loadErrorMsg.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !feedbackMsg.isEmpty {
+                        Text(feedbackMsg)
+                            .font(AppFont.f(12, .medium))
+                            .foregroundStyle(feedbackMsg.contains("成功") ? Color.green : Color.red)
+                    }
+                    if !loadErrorMsg.isEmpty {
+                        Text(loadErrorMsg)
+                            .font(AppFont.f(12))
+                            .foregroundStyle(Color.red)
+                    }
+                    if (hrmForm == nil || empProfile == nil) && !loadingProfile {
+                        Button("重新读取") {
+                            Task { await loadEditorProfile() }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background((feedbackMsg.contains("成功") && loadErrorMsg.isEmpty ? Color.green : Color.red).opacity(0.08))
+                Divider()
+            }
+
+            editorForm
+                .formStyle(.grouped)
+        }
+        .frame(width: 540, height: 640)
         .onChange(of: selectedAvatarPhoto) { _, item in
             guard let item else { return }
             selectedAvatarPhoto = nil
@@ -4168,6 +4073,235 @@ struct OAProfileEditorSheet: View {
         }
         .task {
             await loadEditorProfile()
+        }
+        #else
+        NavigationStack {
+            editorForm
+                .navigationTitle("编辑 OA 个人资料")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { dismiss() }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(saving ? "保存中…" : "保存") {
+                            Task { await saveAll() }
+                        }
+                        .disabled(!canSaveAny)
+                    }
+                }
+        }
+        .onChange(of: selectedAvatarPhoto) { _, item in
+            guard let item else { return }
+            selectedAvatarPhoto = nil
+            Task {
+                if let raw = try? await item.loadTransferable(type: Data.self) {
+                    pendingAvatarData = Self.compressAvatarJPEG(raw) ?? raw
+                }
+            }
+        }
+        .task {
+            await loadEditorProfile()
+        }
+        #endif
+    }
+
+    private var editorForm: some View {
+        Form {
+            if loadingProfile {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取最新 OA 资料与在线状态…")
+                            .font(AppFont.f(12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            #if os(iOS)
+            if !feedbackMsg.isEmpty || !loadErrorMsg.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !feedbackMsg.isEmpty {
+                            Text(feedbackMsg)
+                                .font(AppFont.f(12))
+                                .foregroundStyle(feedbackMsg.contains("成功") ? Color.green : Color.red)
+                        }
+                        if !loadErrorMsg.isEmpty {
+                            Text(loadErrorMsg)
+                                .font(AppFont.f(12))
+                                .foregroundStyle(Color.red)
+                        }
+                        if (hrmForm == nil || empProfile == nil) && !loadingProfile {
+                            Button("重新读取") {
+                                Task { await loadEditorProfile() }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+            #endif
+
+            Section("头像照片") {
+                HStack(spacing: 14) {
+                    Group {
+                        if let data = pendingAvatarData, let img = PlatformImage(data: data) {
+                            Image(platformImage: img).resizable().scaledToFill()
+                        } else if let currentAvatarImage {
+                            Image(platformImage: currentAvatarImage).resizable().scaledToFill()
+                        } else {
+                            Circle().fill(Color.accentColor.opacity(0.16))
+                                .overlay {
+                                    let dn = displayName
+                                    Text(dn.count >= 2 ? String(dn.suffix(2)) : (dn.isEmpty ? "我" : dn))
+                                        .font(AppFont.f(16, .bold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                        }
+                    }
+                    .frame(width: 56, height: 56)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(displayName.isEmpty ? "OA 头像" : displayName)
+                            .font(AppFont.f(14, .semibold))
+                        Text(hrmForm?.canEditAvatar == false ? "当前账号无修改头像权限" : (pendingAvatarData != nil ? "已选择新照片，点击保存生效" : "支持常见图片格式，自动压缩为 JPEG"))
+                            .font(AppFont.f(11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if hrmForm?.canEditAvatar != false {
+                        #if os(macOS)
+                        Button("更换头像") {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = true
+                            panel.canChooseDirectories = false
+                            panel.allowedContentTypes = [.image]
+                            if panel.runModal() == .OK, let url = panel.url,
+                               let raw = try? Data(contentsOf: url) {
+                                pendingAvatarData = Self.compressAvatarJPEG(raw) ?? raw
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        #else
+                        PhotosPicker(selection: $selectedAvatarPhoto, matching: .images) {
+                            Label("选择新头像", systemImage: "photo.on.rectangle")
+                        }
+                        #endif
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            Section("在线状态（E-Mobile）") {
+                LabeledContent("当前状态") {
+                    HStack(spacing: 8) {
+                        TextField("", text: $workStatusText, prompt: Text("留空即取消在线状态"))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            #if os(macOS)
+                            .textFieldStyle(.plain)
+                            #endif
+                            .onChange(of: workStatusText) { _, newVal in
+                                if newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    workStatusIcon = ""
+                                } else {
+                                    statusClearRequested = false
+                                }
+                            }
+                        Button("清除") {
+                            workStatusText = ""
+                            workStatusIcon = ""
+                            statusClearRequested = true
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+
+                #if os(macOS)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 130), spacing: 6)], alignment: .leading, spacing: 6) {
+                    Button("默认在线") {
+                        workStatusText = ""
+                        workStatusIcon = ""
+                        statusClearRequested = true
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(workStatusText.isEmpty ? .accentColor : .secondary)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+
+                    ForEach(chat.workCondPresets) { preset in
+                        Button {
+                            workStatusText = preset.text
+                            workStatusIcon = preset.icon
+                            statusClearRequested = false
+                        } label: {
+                            Text(presetLabel(preset))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(workStatusText == preset.text ? .accentColor : .secondary)
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.vertical, 2)
+                #else
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button("默认在线（无状态）") {
+                            workStatusText = ""
+                            workStatusIcon = ""
+                            statusClearRequested = true
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(workStatusText.isEmpty ? .accentColor : .secondary)
+                        .controlSize(.small)
+
+                        ForEach(chat.workCondPresets) { preset in
+                            Button {
+                                workStatusText = preset.text
+                                workStatusIcon = preset.icon
+                                statusClearRequested = false
+                            } label: {
+                                Text(presetLabel(preset))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(workStatusText == preset.text ? .accentColor : .secondary)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                #endif
+            }
+
+            if !visibleEditableFields.isEmpty {
+                Section("OA 个人资料（可编辑）") {
+                    ForEach(visibleEditableFields) { field in
+                        hrmFieldRow(field)
+                    }
+                }
+            } else if hrmForm != nil {
+                Section("OA 个人资料") {
+                    Text("当前 OA 人事卡片未开放可编辑字段")
+                        .font(AppFont.f(12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !visibleReadOnlyFields.isEmpty {
+                Section("OA 只读信息") {
+                    ForEach(visibleReadOnlyFields) { field in
+                        LabeledContent(field.label, value: fieldDisplayText(field))
+                    }
+                }
+            }
         }
     }
 
@@ -4185,18 +4319,44 @@ struct OAProfileEditorSheet: View {
                 }
             }
         } else if field.conditionType == "BROWSER" {
-            LabeledContent(title) {
-                Text(fieldDisplayText(field).isEmpty ? "未设置" : fieldDisplayText(field))
-                    .foregroundStyle(.secondary)
+            let opts = browserOptionsByKey[field.key] ?? []
+            let curVal = editedValues[field.key] ?? field.value
+            if !opts.isEmpty {
+                Picker(title, selection: binding) {
+                    Text("请选择\(field.label)").tag("")
+                    ForEach(opts) { opt in
+                        Text(opt.showname).tag(opt.key)
+                    }
+                    if !curVal.isEmpty && !opts.contains(where: { $0.key == curVal }) {
+                        Text(field.displayValue.isEmpty ? curVal : field.displayValue).tag(curVal)
+                    }
+                }
+            } else {
+                LabeledContent(title) {
+                    HStack(spacing: 8) {
+                        Text(fieldDisplayText(field).isEmpty ? "未设置" : fieldDisplayText(field))
+                            .foregroundStyle(.secondary)
+                        if loadingBrowserKeys.contains(field.key) {
+                            ProgressView().controlSize(.small)
+                        } else if !field.browserType.isEmpty {
+                            Button("选择") {
+                                Task { await loadBrowserOptions(for: field) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
             }
         } else {
-            HStack {
-                Text(title)
-                    .font(AppFont.f(13))
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 72, alignment: .leading)
-                TextField("请输入\(field.label)", text: binding)
+            LabeledContent(title) {
+                TextField("", text: binding, prompt: Text("请输入\(field.label)"))
+                    .labelsHidden()
                     .multilineTextAlignment(.trailing)
+                    #if os(macOS)
+                    .textFieldStyle(.plain)
+                    .frame(minWidth: 160, maxWidth: 280)
+                    #endif
             }
         }
     }
@@ -4204,6 +4364,16 @@ struct OAProfileEditorSheet: View {
     private func fieldDisplayText(_ field: OAStore.HRMFormField) -> String {
         if !field.displayValue.isEmpty { return field.displayValue }
         return field.value
+    }
+
+    private func loadBrowserOptions(for field: OAStore.HRMFormField) async {
+        guard !field.browserType.isEmpty, !loadingBrowserKeys.contains(field.key) else { return }
+        loadingBrowserKeys.insert(field.key)
+        defer { loadingBrowserKeys.remove(field.key) }
+        let opts = await store.fetchHRMBrowserOptions(type: field.browserType)
+        if !opts.isEmpty {
+            browserOptionsByKey[field.key] = opts
+        }
     }
 
     private func loadEditorProfile() async {
@@ -4222,6 +4392,9 @@ struct OAProfileEditorSheet: View {
                 map[f.key] = f.value
             }
             editedValues = map
+            for f in form.fields where f.isEditable && f.conditionType == "BROWSER" && !f.browserType.isEmpty {
+                Task { await loadBrowserOptions(for: f) }
+            }
         } catch {
             errs.append("读取 OA 人事卡片失败：\(error.localizedDescription)")
         }
@@ -4282,7 +4455,7 @@ struct OAProfileEditorSheet: View {
         // 2) OA HRM 基本资料与联系方式（/api/hrm/resource/editResource）
         if let form = hrmForm {
             var changed: [String: String] = [:]
-            for f in form.fields where f.isEditable && f.conditionType != "BROWSER" {
+            for f in form.fields where f.isEditable {
                 let newVal = (editedValues[f.key] ?? f.value).trimmingCharacters(in: .whitespacesAndNewlines)
                 let oldVal = (form.rawDefaults[f.key] ?? f.value).trimmingCharacters(in: .whitespacesAndNewlines)
                 if newVal != oldVal {
@@ -4309,12 +4482,18 @@ struct OAProfileEditorSheet: View {
         if let baseEmp = empProfile {
             let trimmedStatus = workStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
             let targetIcon = trimmedStatus.isEmpty ? "" : workStatusIcon.trimmingCharacters(in: .whitespacesAndNewlines)
-            let statusChanged = trimmedStatus != baseEmp.workCondText
+            let statusChanged = statusClearRequested
+                || trimmedStatus != baseEmp.workCondText
                 || (trimmedStatus.isEmpty ? !baseEmp.workCondIcon.isEmpty : (targetIcon != baseEmp.workCondIcon))
             if statusChanged {
                 do {
                     try await chat.updateMyWorkStatus(text: trimmedStatus, icon: targetIcon)
-                    if let updated = chat.myEmpProfile {
+                    statusClearRequested = false
+                    if let fresh = try? await chat.fetchMyProfileDetail() {
+                        empProfile = fresh
+                        workStatusText = fresh.workCondText
+                        workStatusIcon = fresh.workCondIcon
+                    } else if let updated = chat.myEmpProfile {
                         empProfile = updated
                         workStatusText = updated.workCondText
                         workStatusIcon = updated.workCondIcon

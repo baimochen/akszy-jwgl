@@ -1551,7 +1551,9 @@ object OAIMClient {
             if (id.isEmpty()) continue
             val name = u.optString("base_user_name").ifEmpty { u.optString("name") }
             val pos = u.optString("position")
-            val ws = listOf(u.optString("work_cond_icon"), u.optString("work_cond_txt"))
+            val wsIconRaw = u.optString("work_cond_icon")
+            val wsIconClean = if (wsIconRaw.contains("/") || wsIconRaw.contains(".")) "" else wsIconRaw
+            val ws = listOf(wsIconClean, u.optString("work_cond_txt"))
                 .filter { it.isNotEmpty() }.joinToString(" ")
             out[id] = Triple(name, pos, ws)
         }
@@ -2091,12 +2093,13 @@ object OAIMClient {
             val wcJSON = runCatching { httpJson("GET", "${session.empBaseUrl}/emp/api/baseuser/workcond/list", null, session.accessToken) }.getOrNull()
             if (wcJSON != null) {
                 val list = mutableListOf<OAWorkCondPreset>()
+                val seenTexts = mutableSetOf<String>()
                 for (key in listOf("syslist", "commonlist")) {
                     val jArr = wcJSON.optJSONArray(key) ?: continue
                     for (i in 0 until jArr.length()) {
                         val it = jArr.optJSONObject(i) ?: continue
-                        val txt = it.optString("work_cond_txt")
-                        if (txt.isNotEmpty()) {
+                        val txt = it.optString("work_cond_txt").trim()
+                        if (txt.isNotEmpty() && seenTexts.add(txt)) {
                             list.add(OAWorkCondPreset(it.optString("id").ifEmpty { "${key}_$i" }, txt, it.optString("work_cond_icon")))
                         }
                     }

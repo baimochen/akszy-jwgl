@@ -54,6 +54,12 @@ struct SettingsView: View {
                     switch selectedTab {
                     case .profile:
                         OAProfileSummaryCard(store: oaStore, chat: oaStore.chat)
+                            .padding(14)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+                            )
 
                     case .general:
                         VStack(alignment: .leading, spacing: 8) {

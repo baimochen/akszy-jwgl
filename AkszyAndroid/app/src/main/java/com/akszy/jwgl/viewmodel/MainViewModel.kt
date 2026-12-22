@@ -264,6 +264,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val displayValue: String,
         val conditionType: String,
         val viewAttr: Int,
+        val browserType: String,
         val options: List<OAHRMFormOption>,
         val groupTitle: String,
         val isHidden: Boolean
@@ -329,17 +330,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
 
                 var canEditAvatar = true
-                runCatching { OANet.getOAJSON("/api/hrm/usericon/getHasRight") }.getOrNull()?.let { rr ->
-                    val rawVal = when {
-                        rr.has("result") -> rr.opt("result")
-                        rr.has("hasRight") -> rr.opt("hasRight")
-                        else -> rr.opt("status")
-                    }
-                    when (rawVal) {
-                        is Boolean -> canEditAvatar = rawVal
-                        else -> {
-                            val s = rawVal?.toString()?.trim()?.lowercase().orEmpty()
-                            if (s == "false" || s == "0") canEditAvatar = false
+                runCatching { OANet.getOAJSON("/api/hrm/usericon/getHasRight?userId=$encId") }.getOrNull()?.let { rr ->
+                    if (rr.has("hasRight")) {
+                        val rawVal = rr.opt("hasRight")
+                        when (rawVal) {
+                            is Boolean -> canEditAvatar = rawVal
+                            else -> {
+                                val s = rawVal?.toString()?.trim()?.lowercase().orEmpty()
+                                if (s == "false" || s == "0") canEditAvatar = false
+                            }
                         }
                     }
                 }
@@ -380,18 +379,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 rawV?.toString().orEmpty()
                             }
                         }
+                        var browserType = ""
                         val bParam = item.optJSONObject("browserConditionParam")
-                        val replaceDatas = bParam?.optJSONArray("replaceDatas")
-                        if (replaceDatas != null && replaceDatas.length() > 0) {
-                            val ids = mutableListOf<String>()
-                            val names = mutableListOf<String>()
-                            for (ri in 0 until replaceDatas.length()) {
-                                val rd = replaceDatas.optJSONObject(ri) ?: continue
-                                rd.optString("id").takeIf { it.isNotEmpty() }?.let { ids.add(it) }
-                                rd.optString("name").takeIf { it.isNotEmpty() }?.let { names.add(it) }
+                        if (bParam != null) {
+                            browserType = bParam.optString("type").trim()
+                            val replaceDatas = bParam.optJSONArray("replaceDatas")
+                            if (replaceDatas != null && replaceDatas.length() > 0) {
+                                val ids = mutableListOf<String>()
+                                val names = mutableListOf<String>()
+                                for (ri in 0 until replaceDatas.length()) {
+                                    val rd = replaceDatas.optJSONObject(ri) ?: continue
+                                    rd.optString("id").takeIf { it.isNotEmpty() }?.let { ids.add(it) }
+                                    rd.optString("name").takeIf { it.isNotEmpty() }?.let { names.add(it) }
+                                }
+                                if (valStr.isEmpty() && ids.isNotEmpty()) valStr = ids.joinToString(",")
+                                if (names.isNotEmpty()) displayStr = names.joinToString(", ")
                             }
-                            if (valStr.isEmpty() && ids.isNotEmpty()) valStr = ids.joinToString(",")
-                            if (names.isNotEmpty()) displayStr = names.joinToString(", ")
                         }
 
                         val opts = mutableListOf<OAHRMFormOption>()
@@ -416,7 +419,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (!itemHide) showFormFields.add(key)
                         if (!seenKeys.add(key)) continue
 
-                        val viewAttr = item.optInt("viewAttr", 2)
+                        val viewAttr = if (condType == "BROWSER" && bParam != null && bParam.has("viewAttr")) {
+                            bParam.optInt("viewAttr", item.optInt("viewAttr", 2))
+                        } else {
+                            item.optInt("viewAttr", 2)
+                        }
                         val label = stripHtmlTags(item.optString("label")).ifEmpty { key }
                         fields.add(
                             OAHRMFormField(
@@ -426,6 +433,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 displayValue = displayStr,
                                 conditionType = condType,
                                 viewAttr = viewAttr,
+                                browserType = browserType,
                                 options = opts,
                                 groupTitle = gTitle,
                                 isHidden = itemHide
@@ -445,6 +453,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     showFormFields = showFormFields
                 )
             }
+        }
+
+    /** 查询泛微通用 Browser 选择项（如办公地点 type=262） */
+    suspend fun fetchHRMBrowserOptions(type: String): List<OAHRMFormOption> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val cleanType = type.trim()
+            if (cleanType.isEmpty()) return@withContext emptyList()
+            val encType = java.net.URLEncoder.encode(cleanType, "UTF-8")
+
+            // 1) 主路径：/api/public/browser/data/<type> 返回 sessionKey，再查 /api/ec/dev/table/datas
+            val dataRes = runCatching {
+                OANet.getOAJSON("/api/public/browser/data/$encType?type=$encType&page=1&pageSize=100")
+            }.getOrNull()
+            val sessionKey = dataRes?.optString("datas").orEmpty()
+            if (sessionKey.isNotEmpty()) {
+                val table = runCatching {
+                    OANet.postOAJSON(
+                        "/api/ec/dev/table/datas",
+                        form = mapOf("dataKey" to sessionKey, "current" to "1", "pageSize" to "100")
+                    )
+                }.getOrNull()
+                val rows = table?.optJSONArray("datas")
+                if (rows != null && rows.length() > 0) {
+                    val out = mutableListOf<OAHRMFormOption>()
+                    val seen = mutableSetOf<String>()
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val id = stripHtmlTags(row.optString("id").ifEmpty { row.optString("randomFieldId") })
+                        if (id.isEmpty() || !seen.add(id)) continue
+                        val name = stripHtmlTags(
+                            listOf("locationname", "locationnamespan", "name", "address1", "showname")
+                                .firstNotNullOfOrNull { k -> row.optString(k).takeIf { it.isNotBlank() } }
+                                .orEmpty()
+                        )
+                        val desc = stripHtmlTags(
+                            row.optString("locationdesc").ifEmpty { row.optString("locationdescspan") }
+                        )
+                        val label = when {
+                            name.isNotEmpty() && desc.isNotEmpty() && desc != name -> "$name（$desc）"
+                            name.isNotEmpty() -> name
+                            else -> id
+                        }
+                        out.add(OAHRMFormOption(id, label))
+                    }
+                    if (out.isNotEmpty()) return@withContext out
+                }
+            }
+
+            // 2) 兜底路径：/api/public/browser/complete/<type>
+            val compRes = runCatching {
+                OANet.getOAJSON("/api/public/browser/complete/$encType?q=&type=$encType")
+            }.getOrNull()
+            val rawStr = compRes?.optString("datas").orEmpty()
+            if (rawStr.isNotEmpty()) {
+                val arr = runCatching { JSONArray(rawStr) }.getOrNull()
+                if (arr != null) {
+                    val out = mutableListOf<OAHRMFormOption>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        val name = obj.optString("name").trim()
+                        if (id.isNotEmpty()) out.add(OAHRMFormOption(id, name.ifEmpty { id }))
+                    }
+                    return@withContext out
+                }
+            }
+            emptyList()
         }
 
     suspend fun saveMyHRMProfile(form: OAHRMProfileForm, editedValues: Map<String, String>): Result<Unit> =
