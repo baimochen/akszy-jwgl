@@ -16,9 +16,9 @@
 
 | 平台 | 最新版本 | 直接下载地址 / 产物位置 |
 |---|---|---|
-| **iOS（未签名 `.ipa`）** | **`v1.5.19`** | [`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.5.19/AkszyJW-iOS-unsigned.ipa) |
-| **macOS（Apple Silicon）** | **`v1.5.19`** | [`AkszyJW-macOS-arm64.zip`](../../releases/download/v1.5.19/AkszyJW-macOS-arm64.zip) |
-| **Android（Kotlin Compose `.apk`）** | **`v1.5.19`** | [`AkszyJW-Android-v1.5.19.apk`](../../releases/download/v1.5.19/AkszyJW-Android-v1.5.19.apk)（亦见 [AkszyAndroid/README.md](./AkszyAndroid/README.md) 本地一键编译与 `adb install`） |
+| **iOS（未签名 `.ipa`）** | **`v1.5.20`** | [`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.5.20/AkszyJW-iOS-unsigned.ipa) |
+| **macOS（Apple Silicon）** | **`v1.5.20`** | [`AkszyJW-macOS-arm64.zip`](../../releases/download/v1.5.20/AkszyJW-macOS-arm64.zip) |
+| **Android（Kotlin Compose `.apk`）** | **`v1.5.20`** | [`AkszyJW-Android-v1.5.20.apk`](../../releases/download/v1.5.20/AkszyJW-Android-v1.5.20.apk)（亦见 [AkszyAndroid/README.md](./AkszyAndroid/README.md) 本地一键编译与 `adb install`） |
 
 - **iOS 安装方式**：将 `AkszyJW-iOS-unsigned.ipa` 导入 **AltStore / SideStore / Sideloadly / 爱思助手** 自签安装，或通过 **TrollStore** 免签安装；详情见 [AkszyIOS/README.md](./AkszyIOS/README.md)。
 - **macOS 安装方式**：解压 `AkszyJW-macOS-arm64.zip` 并将 `阿克苏教务.app` 拖入 `/Applications`；若首次打开提示未签名开发者，可在「系统设置 → 隐私与安全性」点击仍要打开，或执行 `xattr -cr /Applications/阿克苏教务.app`。

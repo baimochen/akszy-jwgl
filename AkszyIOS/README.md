@@ -18,14 +18,14 @@
 | `Sources/IOSSettingsView.swift` | 原生 `.insetGrouped` 设置页（账号热切、字号缩放滑块、只读写操作安全护栏说明、WebCache 清理） |
 | `Assets.xcassets/` | `AppIcon.appiconset` 应用桌面图标与 `SchoolCrest.imageset`（512×512 纯圆形无多余白边校徽图集） |
 | `project.yml` | XcodeGen 工程配置（部署目标 `iOS 17.0+`；当前排除 `MCPServer.swift` 及 6 个 macOS 专属界面文件） |
-| `Info.plist` | 当前版本 `1.5.19 (28)`（由 `project.yml` 注入）、日历与 Face ID 权限声明、支持 iPhone 横竖屏及 iPad |
+| `Info.plist` | 当前版本 `1.5.20 (29)`（由 `project.yml` 注入）、日历与 Face ID 权限声明、支持 iPhone 横竖屏及 iPad |
 
 ---
 
 ## 云端自动构建与安装说明
 
 1. **云端产物（推荐）**：推送修改至 GitHub 触发 `.github/workflows/ios.yml`（`Build iOS IPA`），在 `macos-latest`（`Xcode 26.6` + `iphoneos26.5` SDK）自动编译并产出未签名包 **`AkszyJW-iOS-unsigned.ipa`**。
-   - **最新直连（`v1.5.19`）**：[`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.5.19/AkszyJW-iOS-unsigned.ipa)
+   - **最新直连（`v1.5.20`）**：[`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.5.20/AkszyJW-iOS-unsigned.ipa)
 2. **安装到 iPhone / iPad**：
    - **AltStore / SideStore / Sideloadly / 爱思助手**（免越狱、个人 Apple ID 自签）：导入 `AkszyJW-iOS-unsigned.ipa` 签名安装（免费账号需每 7 天续签一次）。
    - **TrollStore（巨魔商店，适用对应系统版本）**：直接永久免签安装 `AkszyJW-iOS-unsigned.ipa`。

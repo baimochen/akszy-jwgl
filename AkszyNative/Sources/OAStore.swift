@@ -598,6 +598,260 @@ final class OAStore: ObservableObject {
         return list.enumerated().map { idx, raw in toTableRow(raw, fallbackId: "mt-\(idx)") }
     }
 
+    // MARK: - 泛微 e-cology 9 HRM 人事卡片动态编辑（头像 / 办公地点 / 电话 / 传真 / 邮箱 / 办公室）
+
+    struct HRMFormOption: Identifiable, Hashable {
+        let key: String
+        let showname: String
+        var id: String { key }
+    }
+
+    struct HRMFormField: Identifiable, Equatable {
+        let key: String
+        let label: String
+        var value: String
+        var displayValue: String
+        let conditionType: String   // INPUT / SELECT / BROWSER / TEXTAREA / DATEPICKER ...
+        let viewAttr: Int           // 1=只读, 2=可编辑, 3=必填可编辑
+        let options: [HRMFormOption]
+        let groupTitle: String
+        let isHidden: Bool
+        var id: String { key }
+        var isEditable: Bool { viewAttr >= 2 && !isHidden }
+        var isRequired: Bool { viewAttr == 3 }
+    }
+
+    struct HRMProfileForm: Equatable {
+        let hrmId: String
+        let editcontact: String
+        let avatarPath: String
+        let canEditAvatar: Bool
+        let fields: [HRMFormField]
+        let rawDefaults: [String: String]
+        let showFormFields: Set<String>
+    }
+
+    func fetchMyHRMProfileForm() async throws -> HRMProfileForm {
+        var hrmId = user.userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        var avatarPath = user.avatarPath
+
+        if let baseTitle = try? await OANet.getOAJSON("/api/hrm/resource/getResourceBaseTitle?isMobx=1"),
+           let res = baseTitle["result"] as? [String: Any] {
+            let rid = stringVal(res["id"])
+            if !rid.isEmpty { hrmId = rid }
+            let pic = stringVal(res["messagerurl"])
+            if !pic.isEmpty {
+                avatarPath = pic
+                user.avatarPath = pic
+            }
+            if user.name.isEmpty {
+                let ln = stringVal(res["lastname"])
+                if !ln.isEmpty { user.name = ln }
+            }
+        }
+        if hrmId.isEmpty {
+            let sync = try await OANet.getOAJSON("/api/ecode/sync")
+            if let data = sync["_data"] as? [String: Any],
+               let u = data["_user"] as? [String: Any] {
+                hrmId = stringVal(u["id"] ?? u["resourceId"])
+                if !hrmId.isEmpty { user.userId = hrmId }
+            }
+        }
+        guard !hrmId.isEmpty else {
+            throw OANetError.badResponse("未能获取 OA 人员 ID，请先刷新 OA 首页或重新登录")
+        }
+
+        let cardURL = "/api/hrm/resource/getResourceCard?operation=getResourceBaseView&is_multilang_set=true&viewattr=2&id=\(hrmId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? hrmId)"
+        let cardRes = try await OANet.getOAJSON(cardURL)
+        guard let result = cardRes["result"] as? [String: Any] else {
+            let msg = stringVal(cardRes["message"] ?? cardRes["msg"])
+            throw OANetError.badResponse(msg.isEmpty ? "读取 OA 个人资料表单失败" : msg)
+        }
+
+        var canEditAvatar = true
+        if let rightRes = try? await OANet.getOAJSON("/api/hrm/usericon/getHasRight") {
+            let rVal = rightRes["result"] ?? rightRes["hasRight"] ?? rightRes["status"]
+            if let b = rVal as? Bool {
+                canEditAvatar = b
+            } else {
+                let s = stringVal(rVal).lowercased()
+                if s == "false" || s == "0" { canEditAvatar = false }
+            }
+        }
+
+        let editcontact = stringVal(result["editcontact"])
+        let groups = result["conditions"] as? [[String: Any]] ?? []
+        var fields: [HRMFormField] = []
+        var rawDefaults: [String: String] = [:]
+        var showFormFields = Set<String>()
+        var seenKeys = Set<String>()
+
+        for group in groups {
+            let groupTitle = stringVal(group["title"])
+            let groupHide = (group["hide"] as? Bool) == true
+            let items = group["items"] as? [[String: Any]] ?? []
+            for item in items {
+                let domkeys = item["domkey"] as? [Any] ?? []
+                guard let firstKeyAny = domkeys.first else { continue }
+                let key = stringVal(firstKeyAny)
+                guard !key.isEmpty else { continue }
+                let condType = stringVal(item["conditionType"]).uppercased()
+                if condType == "RESOURCEIMG" { continue }
+
+                let otherParams = item["otherParams"] as? [String: Any] ?? [:]
+                let itemHide = groupHide || (otherParams["hide"] as? Bool) == true
+
+                var val = ""
+                var displayVal = ""
+                if let rawVal = item["value"] {
+                    if let arr = rawVal as? [Any] {
+                        val = arr.map { stringVal($0) }.filter { !$0.isEmpty }.joined(separator: ",")
+                    } else {
+                        val = stringVal(rawVal)
+                    }
+                }
+                if let bParam = item["browserConditionParam"] as? [String: Any],
+                   let replaceDatas = bParam["replaceDatas"] as? [[String: Any]], !replaceDatas.isEmpty {
+                    let ids = replaceDatas.map { stringVal($0["id"]) }.filter { !$0.isEmpty }
+                    let names = replaceDatas.map { stringVal($0["name"]) }.filter { !$0.isEmpty }
+                    if val.isEmpty && !ids.isEmpty { val = ids.joined(separator: ",") }
+                    if !names.isEmpty { displayVal = names.joined(separator: ", ") }
+                }
+
+                var opts: [HRMFormOption] = []
+                if let rawOpts = item["options"] as? [[String: Any]] {
+                    for opt in rawOpts {
+                        let ok = stringVal(opt["key"])
+                        let sn = stringVal(opt["showname"])
+                        opts.append(HRMFormOption(key: ok, showname: sn))
+                        if (opt["selected"] as? Bool) == true && val.isEmpty {
+                            val = ok
+                        }
+                    }
+                }
+                if condType == "SELECT", displayVal.isEmpty {
+                    displayVal = opts.first(where: { $0.key == val })?.showname ?? val
+                }
+                if displayVal.isEmpty {
+                    displayVal = stringVal(item["showname"])
+                }
+
+                rawDefaults[key] = val
+                if !itemHide { showFormFields.insert(key) }
+                if seenKeys.contains(key) { continue }
+                seenKeys.insert(key)
+
+                let viewAttr: Int = {
+                    if let v = item["viewAttr"] as? Int { return v }
+                    if let v = Int(stringVal(item["viewAttr"])) { return v }
+                    return 2
+                }()
+                let label = stripHTML(stringVal(item["label"]))
+                fields.append(HRMFormField(
+                    key: key,
+                    label: label.isEmpty ? key : label,
+                    value: val,
+                    displayValue: displayVal,
+                    conditionType: condType,
+                    viewAttr: viewAttr,
+                    options: opts,
+                    groupTitle: groupTitle,
+                    isHidden: itemHide
+                ))
+            }
+        }
+
+        let resolvedId = stringVal(result["id"]).isEmpty ? hrmId : stringVal(result["id"])
+        return HRMProfileForm(
+            hrmId: resolvedId,
+            editcontact: editcontact,
+            avatarPath: avatarPath,
+            canEditAvatar: canEditAvatar,
+            fields: fields,
+            rawDefaults: rawDefaults,
+            showFormFields: showFormFields
+        )
+    }
+
+    func saveMyHRMProfile(form: HRMProfileForm, editedValues: [String: String]) async throws {
+        var params = form.rawDefaults
+        for (k, v) in editedValues {
+            params[k] = v.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // 必填校验（仅校验当前界面可见且可编辑的必填字段）
+        for f in form.fields where f.isEditable && f.isRequired {
+            let v = (params[f.key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.isEmpty {
+                throw OANetError.badResponse("「\(f.label)」不能为空")
+            }
+        }
+
+        // 对齐官方 saveEditCard：保存前调用 hrmResourceCheck（只读校验）
+        var checkItems: [URLQueryItem] = [
+            URLQueryItem(name: "id", value: form.hrmId),
+            URLQueryItem(name: "sensitiveWordconfirm", value: "1"),
+        ]
+        for k in ["lastname", "workcode", "managerid", "mobile", "mobilecall"] where form.showFormFields.contains(k) {
+            checkItems.append(URLQueryItem(name: k, value: params[k] ?? ""))
+        }
+        var comps = URLComponents()
+        comps.path = "/api/hrm/resource/hrmResourceCheck"
+        comps.queryItems = checkItems
+        if let checkPath = comps.string,
+           let checkRes = try? await OANet.getOAJSON(checkPath) {
+            let st = stringVal(checkRes["status"])
+            let msgType = stringVal(checkRes["messagetype"])
+            if st == "-1" && msgType != "confirm" {
+                let msg = stripHTML(stringVal(checkRes["message"] ?? checkRes["msg"]))
+                throw OANetError.badResponse(msg.isEmpty ? "OA 资料校验未通过" : msg)
+            }
+        }
+
+        params["operation"] = "editresourcebasicinfo"
+        params["id"] = form.hrmId
+        params["editcontact"] = form.editcontact
+
+        // 写操作禁止自动重放
+        let saveRes = try await OANet.postOAJSON("/api/hrm/resource/editResource", form: params, allowRetryOnAuth: false)
+        let statusStr = stringVal(saveRes["status"])
+        guard statusStr == "1" else {
+            let msg = stripHTML(stringVal(saveRes["message"] ?? saveRes["msg"]))
+            throw OANetError.badResponse(msg.isEmpty ? "保存 OA 个人资料失败" : msg)
+        }
+        if let baseTitle = try? await OANet.getOAJSON("/api/hrm/resource/getResourceBaseTitle?isMobx=1"),
+           let res = baseTitle["result"] as? [String: Any] {
+            let pic = stringVal(res["messagerurl"])
+            if !pic.isEmpty { user.avatarPath = pic }
+            let ln = stringVal(res["lastname"])
+            if !ln.isEmpty { user.name = ln }
+        }
+    }
+
+    func saveMyHRMAvatar(hrmId: String, jpegData: Data) async throws {
+        guard !hrmId.isEmpty, !jpegData.isEmpty else {
+            throw OANetError.badResponse("头像数据无效")
+        }
+        let dataUrl = "data:image/jpeg;base64,\(jpegData.base64EncodedString())"
+        // 写操作禁止自动重放
+        let res = try await OANet.postOAJSON(
+            "/api/hrm/usericon/saveUserIcon",
+            form: [
+                "userId": hrmId,
+                "imageDataUrl": dataUrl,
+            ],
+            allowRetryOnAuth: false
+        )
+        guard stringVal(res["status"]) == "1" else {
+            let msg = stripHTML(stringVal(res["message"] ?? res["msg"]))
+            throw OANetError.badResponse(msg.isEmpty ? "保存 OA 头像失败" : msg)
+        }
+        if let baseTitle = try? await OANet.getOAJSON("/api/hrm/resource/getResourceBaseTitle?isMobx=1"),
+           let r = baseTitle["result"] as? [String: Any] {
+            let pic = stringVal(r["messagerurl"])
+            if !pic.isEmpty { user.avatarPath = pic }
+        }
+    }
+
     func fetchEcTable(sessionKey: String, page: Int = 1, pageSize: Int = 30) async throws -> [OATableRow] {
         let res = try await OANet.postOAJSON("/api/ec/dev/table/datas", form: [
             "dataKey": sessionKey,

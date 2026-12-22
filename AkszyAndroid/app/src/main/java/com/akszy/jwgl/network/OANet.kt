@@ -286,14 +286,18 @@ object OANet {
         if (resp.status == 200 && resp.body.isNotEmpty()) resp.body else null
     }.getOrNull()
 
-    suspend fun postOAJSON(path: String, form: Map<String, String> = emptyMap()): JSONObject =
-        requestOAJSON(path, method = "POST", form = form)
+    suspend fun postOAJSON(
+        path: String,
+        form: Map<String, String> = emptyMap(),
+        allowRetryOnAuth: Boolean = true
+    ): JSONObject = requestOAJSON(path, method = "POST", form = form, allowRetryOnAuth = allowRetryOnAuth)
 
     private suspend fun requestOAJSON(
         path: String,
         method: String,
         form: Map<String, String>?,
-        retried: Boolean = false
+        retried: Boolean = false,
+        allowRetryOnAuth: Boolean = true
     ): JSONObject {
         if (jar.value("ecology_JSessionid") == null && !retried) {
             bootstrapFromCAS()
@@ -302,18 +306,18 @@ object OANet {
         val resp = follow(URL(URL(OA_BASE), path), method = method, form = form)
         val obj = runCatching { JSONObject(resp.text()) }.getOrNull()
         if (obj == null) {
-            if (!retried) {
+            if (!retried && allowRetryOnAuth) {
                 bootstrapFromCAS(forceRefreshPortal = true, sinceGeneration = genBefore)
-                return requestOAJSON(path, method, form, retried = true)
+                return requestOAJSON(path, method, form, retried = true, allowRetryOnAuth = allowRetryOnAuth)
             }
             throw OANetException("OA 接口 $path 返回非 JSON")
         }
         val errCode = obj.optString("errorCode")
         val msg = obj.optString("msg")
         if (errCode == "002" || msg.contains("超时")) {
-            if (!retried) {
+            if (!retried && allowRetryOnAuth) {
                 bootstrapFromCAS(forceRefreshPortal = true, sinceGeneration = genBefore)
-                return requestOAJSON(path, method, form, retried = true)
+                return requestOAJSON(path, method, form, retried = true, allowRetryOnAuth = allowRetryOnAuth)
             }
             throw OANetException("OA 会话超时，请重新登录")
         }

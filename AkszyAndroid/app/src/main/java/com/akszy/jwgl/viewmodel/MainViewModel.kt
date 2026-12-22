@@ -255,80 +255,323 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun downloadIMMedia(mediaId: String, groupId: String? = null, fileName: String? = null): File =
         OAIMClient.downloadMediaFile(getApplication(), mediaId, groupId, fileName)
 
+    data class OAHRMFormOption(val key: String, val showname: String)
+
+    data class OAHRMFormField(
+        val key: String,
+        val label: String,
+        val value: String,
+        val displayValue: String,
+        val conditionType: String,
+        val viewAttr: Int,
+        val options: List<OAHRMFormOption>,
+        val groupTitle: String,
+        val isHidden: Boolean
+    ) {
+        val isEditable: Boolean get() = viewAttr >= 2 && !isHidden
+        val isRequired: Boolean get() = viewAttr == 3
+    }
+
+    data class OAHRMProfileForm(
+        val hrmId: String,
+        val editcontact: String,
+        val avatarPath: String,
+        val canEditAvatar: Boolean,
+        val fields: List<OAHRMFormField>,
+        val rawDefaults: Map<String, String>,
+        val showFormFields: Set<String>
+    )
+
+    private fun stripHtmlTags(s: String): String =
+        s.replace(Regex("<[^>]+>"), "").replace("&nbsp;", " ").trim()
+
+    suspend fun fetchMyHRMProfileFormResult(): Result<OAHRMProfileForm> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                var hrmId = _oa.value.user.userId.trim()
+                var avatarPath = _oa.value.user.avatarPath
+
+                runCatching { OANet.getOAJSON("/api/hrm/resource/getResourceBaseTitle?isMobx=1") }.getOrNull()?.let { bt ->
+                    val res = bt.optJSONObject("result")
+                    if (res != null) {
+                        val rid = res.optString("id").trim()
+                        if (rid.isNotEmpty()) hrmId = rid
+                        val pic = res.optString("messagerurl").trim()
+                        if (pic.isNotEmpty()) avatarPath = pic
+                        val ln = res.optString("lastname").trim()
+                        if (pic.isNotEmpty() || ln.isNotEmpty()) {
+                            _oa.update { st ->
+                                st.copy(
+                                    user = st.user.copy(
+                                        userId = hrmId.ifEmpty { st.user.userId },
+                                        avatarPath = if (pic.isNotEmpty()) pic else st.user.avatarPath,
+                                        name = if (st.user.name.isEmpty() && ln.isNotEmpty()) ln else st.user.name
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                if (hrmId.isEmpty()) {
+                    val sync = OANet.getOAJSON("/api/ecode/sync")
+                    val u = sync.optJSONObject("_data")?.optJSONObject("_user")
+                    hrmId = u?.optString("id").orEmpty().ifEmpty { u?.optString("resourceId").orEmpty() }
+                }
+                if (hrmId.isEmpty()) {
+                    throw OANetException("未能获取 OA 人员 ID，请先刷新 OA 首页或重新登录")
+                }
+
+                val encId = java.net.URLEncoder.encode(hrmId, "UTF-8")
+                val cardRes = OANet.getOAJSON("/api/hrm/resource/getResourceCard?operation=getResourceBaseView&is_multilang_set=true&viewattr=2&id=$encId")
+                val result = cardRes.optJSONObject("result")
+                    ?: throw OANetException(
+                        cardRes.optString("message").ifEmpty { cardRes.optString("msg") }.ifEmpty { "读取 OA 个人资料表单失败" }
+                    )
+
+                var canEditAvatar = true
+                runCatching { OANet.getOAJSON("/api/hrm/usericon/getHasRight") }.getOrNull()?.let { rr ->
+                    val rawVal = when {
+                        rr.has("result") -> rr.opt("result")
+                        rr.has("hasRight") -> rr.opt("hasRight")
+                        else -> rr.opt("status")
+                    }
+                    when (rawVal) {
+                        is Boolean -> canEditAvatar = rawVal
+                        else -> {
+                            val s = rawVal?.toString()?.trim()?.lowercase().orEmpty()
+                            if (s == "false" || s == "0") canEditAvatar = false
+                        }
+                    }
+                }
+
+                val editcontact = result.optString("editcontact")
+                val groups = result.optJSONArray("conditions") ?: JSONArray()
+                val fields = mutableListOf<OAHRMFormField>()
+                val rawDefaults = linkedMapOf<String, String>()
+                val showFormFields = linkedSetOf<String>()
+                val seenKeys = mutableSetOf<String>()
+
+                for (gi in 0 until groups.length()) {
+                    val g = groups.optJSONObject(gi) ?: continue
+                    val gTitle = g.optString("title")
+                    val gHide = g.optBoolean("hide", false)
+                    val items = g.optJSONArray("items") ?: continue
+                    for (ii in 0 until items.length()) {
+                        val item = items.optJSONObject(ii) ?: continue
+                        val domkeys = item.optJSONArray("domkey") ?: continue
+                        if (domkeys.length() == 0) continue
+                        val key = domkeys.optString(0).trim()
+                        if (key.isEmpty()) continue
+                        val condType = item.optString("conditionType").uppercase()
+                        if (condType == "RESOURCEIMG") continue
+
+                        val otherParams = item.optJSONObject("otherParams")
+                        val itemHide = gHide || (otherParams?.optBoolean("hide", false) == true)
+
+                        var valStr = ""
+                        var displayStr = ""
+                        if (item.has("value") && !item.isNull("value")) {
+                            val rawV = item.opt("value")
+                            valStr = if (rawV is JSONArray) {
+                                (0 until rawV.length()).mapNotNull { idx ->
+                                    rawV.optString(idx).takeIf { it.isNotEmpty() }
+                                }.joinToString(",")
+                            } else {
+                                rawV?.toString().orEmpty()
+                            }
+                        }
+                        val bParam = item.optJSONObject("browserConditionParam")
+                        val replaceDatas = bParam?.optJSONArray("replaceDatas")
+                        if (replaceDatas != null && replaceDatas.length() > 0) {
+                            val ids = mutableListOf<String>()
+                            val names = mutableListOf<String>()
+                            for (ri in 0 until replaceDatas.length()) {
+                                val rd = replaceDatas.optJSONObject(ri) ?: continue
+                                rd.optString("id").takeIf { it.isNotEmpty() }?.let { ids.add(it) }
+                                rd.optString("name").takeIf { it.isNotEmpty() }?.let { names.add(it) }
+                            }
+                            if (valStr.isEmpty() && ids.isNotEmpty()) valStr = ids.joinToString(",")
+                            if (names.isNotEmpty()) displayStr = names.joinToString(", ")
+                        }
+
+                        val opts = mutableListOf<OAHRMFormOption>()
+                        val rawOpts = item.optJSONArray("options")
+                        if (rawOpts != null) {
+                            for (oi in 0 until rawOpts.length()) {
+                                val o = rawOpts.optJSONObject(oi) ?: continue
+                                val ok = o.optString("key")
+                                val sn = o.optString("showname")
+                                opts.add(OAHRMFormOption(ok, sn))
+                                if (o.optBoolean("selected", false) && valStr.isEmpty()) valStr = ok
+                            }
+                        }
+                        if (condType == "SELECT" && displayStr.isEmpty()) {
+                            displayStr = opts.firstOrNull { it.key == valStr }?.showname ?: valStr
+                        }
+                        if (displayStr.isEmpty()) {
+                            displayStr = item.optString("showname")
+                        }
+
+                        rawDefaults[key] = valStr
+                        if (!itemHide) showFormFields.add(key)
+                        if (!seenKeys.add(key)) continue
+
+                        val viewAttr = item.optInt("viewAttr", 2)
+                        val label = stripHtmlTags(item.optString("label")).ifEmpty { key }
+                        fields.add(
+                            OAHRMFormField(
+                                key = key,
+                                label = label,
+                                value = valStr,
+                                displayValue = displayStr,
+                                conditionType = condType,
+                                viewAttr = viewAttr,
+                                options = opts,
+                                groupTitle = gTitle,
+                                isHidden = itemHide
+                            )
+                        )
+                    }
+                }
+
+                val resolvedId = result.optString("id").ifEmpty { hrmId }
+                OAHRMProfileForm(
+                    hrmId = resolvedId,
+                    editcontact = editcontact,
+                    avatarPath = avatarPath,
+                    canEditAvatar = canEditAvatar,
+                    fields = fields,
+                    rawDefaults = rawDefaults,
+                    showFormFields = showFormFields
+                )
+            }
+        }
+
+    suspend fun saveMyHRMProfile(form: OAHRMProfileForm, editedValues: Map<String, String>): Result<Unit> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val params = linkedMapOf<String, String>()
+                params.putAll(form.rawDefaults)
+                editedValues.forEach { (k, v) -> params[k] = v.trim() }
+
+                for (f in form.fields) {
+                    if (f.isEditable && f.isRequired && params[f.key].orEmpty().trim().isEmpty()) {
+                        throw OANetException("「${f.label}」不能为空")
+                    }
+                }
+
+                // 保存前调用官方 hrmResourceCheck（只读校验）
+                val qParts = mutableListOf(
+                    "id=${java.net.URLEncoder.encode(form.hrmId, "UTF-8")}",
+                    "sensitiveWordconfirm=1"
+                )
+                for (k in listOf("lastname", "workcode", "managerid", "mobile", "mobilecall")) {
+                    if (k in form.showFormFields) {
+                        val enc = java.net.URLEncoder.encode(params[k].orEmpty(), "UTF-8")
+                        qParts.add("$k=$enc")
+                    }
+                }
+                runCatching { OANet.getOAJSON("/api/hrm/resource/hrmResourceCheck?${qParts.joinToString("&")}") }
+                    .getOrNull()?.let { checkRes ->
+                        val st = checkRes.optString("status")
+                        val mt = checkRes.optString("messagetype")
+                        if (st == "-1" && mt != "confirm") {
+                            val msg = stripHtmlTags(checkRes.optString("message").ifEmpty { checkRes.optString("msg") })
+                            throw OANetException(msg.ifEmpty { "OA 资料校验未通过" })
+                        }
+                    }
+
+                params["operation"] = "editresourcebasicinfo"
+                params["id"] = form.hrmId
+                params["editcontact"] = form.editcontact
+
+                // 写操作禁止自动重放
+                val saveRes = OANet.postOAJSON("/api/hrm/resource/editResource", form = params, allowRetryOnAuth = false)
+                if (saveRes.optString("status") != "1") {
+                    val msg = stripHtmlTags(saveRes.optString("message").ifEmpty { saveRes.optString("msg") })
+                    throw OANetException(msg.ifEmpty { "保存 OA 个人资料失败" })
+                }
+
+                runCatching { OANet.getOAJSON("/api/hrm/resource/getResourceBaseTitle?isMobx=1") }.getOrNull()?.let { bt ->
+                    val r = bt.optJSONObject("result")
+                    if (r != null) {
+                        val pic = r.optString("messagerurl").trim()
+                        val ln = r.optString("lastname").trim()
+                        _oa.update { st ->
+                            st.copy(
+                                user = st.user.copy(
+                                    avatarPath = if (pic.isNotEmpty()) pic else st.user.avatarPath,
+                                    name = if (ln.isNotEmpty()) ln else st.user.name
+                                )
+                            )
+                        }
+                    }
+                }
+                Unit
+            }
+        }
+
+    suspend fun saveMyHRMAvatar(hrmId: String, avatarUri: Uri): Result<ByteArray> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val raw = getApplication<Application>().contentResolver.openInputStream(avatarUri)?.use { it.readBytes() }
+                    ?: throw OANetException("无法读取所选头像文件")
+                if (raw.isEmpty()) throw OANetException("头像文件为空")
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 800 || bounds.outHeight / sample > 800) sample *= 2
+                val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                val jpegBytes = if (bmp != null) {
+                    val scale = minOf(1.0f, 400f / maxOf(bmp.width, bmp.height).toFloat())
+                    val tw = maxOf(1, (bmp.width * scale).toInt())
+                    val th = maxOf(1, (bmp.height * scale).toInt())
+                    val scaled = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp
+                    val baos = java.io.ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+                    if (scaled !== bmp) scaled.recycle()
+                    bmp.recycle()
+                    baos.toByteArray()
+                } else raw
+
+                val b64 = android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
+                val res = OANet.postOAJSON(
+                    "/api/hrm/usericon/saveUserIcon",
+                    form = mapOf(
+                        "userId" to hrmId,
+                        "imageDataUrl" to "data:image/jpeg;base64,$b64"
+                    ),
+                    allowRetryOnAuth = false
+                )
+                if (res.optString("status") != "1") {
+                    val msg = stripHtmlTags(res.optString("message").ifEmpty { res.optString("msg") })
+                    throw OANetException(msg.ifEmpty { "保存 OA 头像失败" })
+                }
+                runCatching { OANet.getOAJSON("/api/hrm/resource/getResourceBaseTitle?isMobx=1") }.getOrNull()?.let { bt ->
+                    val pic = bt.optJSONObject("result")?.optString("messagerurl")?.trim().orEmpty()
+                    if (pic.isNotEmpty()) {
+                        _oa.update { st -> st.copy(user = st.user.copy(avatarPath = pic)) }
+                    }
+                }
+                jpegBytes
+            }
+        }
+
+    suspend fun saveMyWorkStatus(text: String, icon: String = ""): Result<Unit> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { OAIMClient.updateMyWorkStatus(text, icon) }
+        }
+
+    suspend fun fetchOAAvatarBytes(pathOrUrl: String): ByteArray? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            OANet.getOABytes(pathOrUrl)
+        }
+
     suspend fun fetchMyOAProfileDetail(): OAEmpUserDetail? =
         runCatching { OAIMClient.fetchMyProfileDetail() }.getOrNull()
 
     suspend fun fetchMyOAProfileDetailResult(): Result<OAEmpUserDetail> =
         runCatching { OAIMClient.fetchMyProfileDetail() }
-
-    suspend fun saveMyOAProfileAndStatus(
-        name: String? = null,
-        gender: Int? = null,
-        email: String? = null,
-        mobile: String? = null,
-        telephone: String? = null,
-        otherphone: String? = null,
-        nickName: String? = null,
-        workStatusText: String = "",
-        workStatusIcon: String = "",
-        newAvatarUri: Uri? = null,
-        saveProfile: Boolean = false,
-        saveStatus: Boolean = false
-    ): Result<Unit> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val errors = mutableListOf<String>()
-        var anySaved = false
-
-        if (saveProfile) {
-            if (name != null && name.isBlank()) {
-                errors.add("姓名不能为空")
-            } else {
-                val avatarResult = runCatching {
-                    newAvatarUri?.let { uri ->
-                        val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                        if (raw != null && raw.isNotEmpty()) {
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-                            var sample = 1
-                            while (bounds.outWidth / sample > 800 || bounds.outHeight / sample > 800) sample *= 2
-                            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, BitmapFactory.Options().apply { inSampleSize = sample })
-                            if (bmp != null) {
-                                val scale = minOf(1.0f, 400f / maxOf(bmp.width, bmp.height).toFloat())
-                                val tw = maxOf(1, (bmp.width * scale).toInt())
-                                val th = maxOf(1, (bmp.height * scale).toInt())
-                                val scaled = if (tw != bmp.width || th != bmp.height) Bitmap.createScaledBitmap(bmp, tw, th, true) else bmp
-                                val baos = java.io.ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
-                                if (scaled !== bmp) scaled.recycle()
-                                bmp.recycle()
-                                baos.toByteArray()
-                            } else raw
-                        } else null
-                    }
-                }
-                runCatching {
-                    val bytes = avatarResult.getOrThrow()
-                    OAIMClient.updateMyProfile(name, gender, email, mobile, telephone, otherphone, nickName, bytes)
-                    anySaved = true
-                }.onFailure { err ->
-                    errors.add("资料保存失败：${err.message ?: "未知错误"}")
-                }
-            }
-        }
-        if (saveStatus) {
-            runCatching {
-                OAIMClient.updateMyWorkStatus(workStatusText, workStatusIcon)
-                anySaved = true
-            }.onFailure { err ->
-                errors.add("状态保存失败：${err.message ?: "未知错误"}")
-            }
-        }
-        if (errors.isEmpty()) {
-            Result.success(Unit)
-        } else {
-            val prefix = if (anySaved) "部分保存成功；" else ""
-            Result.failure(IllegalStateException(prefix + errors.joinToString("；")))
-        }
-    }
 
     suspend fun loadEMPMediaBytes(mediaId: String): ByteArray? =
         OAIMClient.loadEMPMediaBytes(getApplication(), mediaId)

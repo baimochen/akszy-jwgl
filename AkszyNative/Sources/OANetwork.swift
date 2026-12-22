@@ -451,8 +451,8 @@ enum OANet {
         try await requestOAJSON(path, method: "GET", form: nil)
     }
 
-    static func postOAJSON(_ path: String, form: [String: String] = [:]) async throws -> [String: Any] {
-        try await requestOAJSON(path, method: "POST", form: form)
+    static func postOAJSON(_ path: String, form: [String: String] = [:], allowRetryOnAuth: Bool = true) async throws -> [String: Any] {
+        try await requestOAJSON(path, method: "POST", form: form, allowRetryOnAuth: allowRetryOnAuth)
     }
 
     static func getPortalJSON(_ path: String) async throws -> [String: Any] {
@@ -479,7 +479,7 @@ enum OANet {
         return obj
     }
 
-    private static func requestOAJSON(_ path: String, method: String, form: [String: String]?, retried: Bool = false) async throws -> [String: Any] {
+    private static func requestOAJSON(_ path: String, method: String, form: [String: String]?, retried: Bool = false, allowRetryOnAuth: Bool = true) async throws -> [String: Any] {
         if jar.value(named: "ecology_JSessionid") == nil && !retried {
             try await bootstrapFromCAS()
         }
@@ -489,18 +489,18 @@ enum OANet {
         }
         let (data, _) = try await follow(url, method: method, form: form)
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            if !retried {
+            if !retried && allowRetryOnAuth {
                 try await bootstrapFromCAS(forceRefreshPortal: true, sinceGeneration: genBefore)
-                return try await requestOAJSON(path, method: method, form: form, retried: true)
+                return try await requestOAJSON(path, method: method, form: form, retried: true, allowRetryOnAuth: allowRetryOnAuth)
             }
             throw OANetError.badResponse("OA 接口 \(path) 返回非 JSON")
         }
         let errCode = obj["errorCode"] as? String ?? ""
         let msg = obj["msg"] as? String ?? ""
         if errCode == "002" || msg.contains("超时") {
-            if !retried {
+            if !retried && allowRetryOnAuth {
                 try await bootstrapFromCAS(forceRefreshPortal: true, sinceGeneration: genBefore)
-                return try await requestOAJSON(path, method: method, form: form, retried: true)
+                return try await requestOAJSON(path, method: method, form: form, retried: true, allowRetryOnAuth: allowRetryOnAuth)
             }
             throw OANetError.casSessionNeeded
         }

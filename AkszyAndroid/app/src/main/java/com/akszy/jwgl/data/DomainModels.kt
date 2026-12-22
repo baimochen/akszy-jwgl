@@ -85,7 +85,8 @@ data class OAUserProfile(
     val name: String = "",
     val department: String = "",
     val subCompany: String = "",
-    val secLevel: String = ""
+    val secLevel: String = "",
+    val avatarPath: String = ""
 )
 
 data class OATableRow(

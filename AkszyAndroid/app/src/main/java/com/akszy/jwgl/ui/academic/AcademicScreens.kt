@@ -856,14 +856,9 @@ private fun AndroidOAProfileEditorDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var loadedDetail by remember { mutableStateOf(initialProfile) }
-    var name by remember { mutableStateOf(initialProfile?.name.orEmpty()) }
-    var gender by remember { mutableIntStateOf(initialProfile?.gender ?: 1) }
-    var nickName by remember { mutableStateOf(initialProfile?.nickName.orEmpty()) }
-    var mobile by remember { mutableStateOf(initialProfile?.mobile.orEmpty()) }
-    var telephone by remember { mutableStateOf(initialProfile?.telephone.orEmpty()) }
-    var otherphone by remember { mutableStateOf(initialProfile?.otherphone.orEmpty()) }
-    var email by remember { mutableStateOf(initialProfile?.email.orEmpty()) }
+    var hrmForm by remember { mutableStateOf<MainViewModel.OAHRMProfileForm?>(null) }
+    val editedValues = remember { mutableStateMapOf<String, String>() }
+    var empProfile by remember { mutableStateOf(initialProfile) }
     var workStatusText by remember { mutableStateOf(initialProfile?.workCondText.orEmpty()) }
     var workStatusIcon by remember { mutableStateOf(initialProfile?.workCondIcon.orEmpty()) }
     var pickedAvatarUri by remember { mutableStateOf<Uri?>(null) }
@@ -872,26 +867,45 @@ private fun AndroidOAProfileEditorDialog(
     var reloadKey by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var successMsg by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(reloadKey) {
         loadingProfile = true
         errorMsg = null
-        vm.fetchMyOAProfileDetailResult()
-            .onSuccess { fresh ->
-                loadedDetail = fresh
-                if (name.isEmpty()) name = fresh.name
-                gender = fresh.gender
-                if (nickName.isEmpty()) nickName = fresh.nickName
-                if (mobile.isEmpty()) mobile = fresh.mobile
-                if (telephone.isEmpty()) telephone = fresh.telephone
-                if (otherphone.isEmpty()) otherphone = fresh.otherphone
-                if (email.isEmpty()) email = fresh.email
-                if (workStatusText.isEmpty()) workStatusText = fresh.workCondText
-                if (workStatusIcon.isEmpty()) workStatusIcon = fresh.workCondIcon
+        successMsg = null
+        val errs = mutableListOf<String>()
+
+        vm.fetchMyHRMProfileFormResult()
+            .onSuccess { form ->
+                hrmForm = form
+                editedValues.clear()
+                form.fields.forEach { f -> editedValues[f.key] = f.value }
+                if (previewBmp == null && form.avatarPath.isNotEmpty()) {
+                    val bytes = vm.fetchOAAvatarBytes(form.avatarPath)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        previewBmp = withContext(Dispatchers.IO) {
+                            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                        }
+                    }
+                }
             }
             .onFailure { err ->
-                errorMsg = "读取 OA 资料失败：${err.message ?: "请检查网络或重新登录"}"
+                errs.add("读取 OA 人事卡片失败：${err.message ?: "请检查网络或重新登录"}")
             }
+
+        vm.fetchMyOAProfileDetailResult()
+            .onSuccess { fresh ->
+                empProfile = fresh
+                workStatusText = fresh.workCondText
+                workStatusIcon = fresh.workCondIcon
+            }
+            .onFailure { err ->
+                errs.add("读取在线状态失败：${err.message ?: "请检查网络或重新登录"}")
+            }
+
+        if (errs.isNotEmpty()) {
+            errorMsg = errs.joinToString("；")
+        }
         loadingProfile = false
     }
 
@@ -911,6 +925,15 @@ private fun AndroidOAProfileEditorDialog(
         }
     }
 
+    val canSaveAny = !saving && !loadingProfile && (hrmForm != null || empProfile != null)
+    val editableFields = remember(hrmForm) { hrmForm?.fields?.filter { !it.isHidden && it.isEditable }.orEmpty() }
+    val readOnlyFields = remember(hrmForm) {
+        hrmForm?.fields?.filter { !it.isHidden && !it.isEditable && (it.displayValue.isNotEmpty() || it.value.isNotEmpty()) }.orEmpty()
+    }
+    val displayName = editedValues["lastname"]?.takeIf { it.isNotBlank() }
+        ?: empProfile?.name?.takeIf { it.isNotBlank() }
+        ?: "我"
+
     Dialog(
         onDismissRequest = { if (!saving) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -926,59 +949,88 @@ private fun AndroidOAProfileEditorDialog(
                     },
                     actions = {
                         TextButton(
-                            enabled = !saving && !loadingProfile && loadedDetail != null,
+                            enabled = canSaveAny,
                             onClick = {
-                                val base = loadedDetail ?: run {
-                                    errorMsg = "未读取到 OA 原始资料，已禁止保存以避免覆盖服务端数据"
-                                    return@TextButton
-                                }
                                 saving = true
                                 errorMsg = null
+                                successMsg = null
                                 scope.launch {
-                                    val changedName = name.trim().takeIf { it != base.name }
-                                    val changedGender = gender.takeIf { it != base.gender }
-                                    val changedEmail = email.trim().takeIf { it != base.email }
-                                    val changedMobile = mobile.trim().takeIf { it != base.mobile }
-                                    val changedTelephone = telephone.trim().takeIf { it != base.telephone }
-                                    val changedOtherphone = otherphone.trim().takeIf { it != base.otherphone }
-                                    val changedNickName = nickName.trim().takeIf { it != base.nickName }
-                                    val profileChanged = pickedAvatarUri != null ||
-                                        changedName != null ||
-                                        changedGender != null ||
-                                        changedEmail != null ||
-                                        changedMobile != null ||
-                                        changedTelephone != null ||
-                                        changedOtherphone != null ||
-                                        changedNickName != null
-                                    val statusChanged =
-                                        workStatusText.trim() != base.workCondText ||
-                                        workStatusIcon != base.workCondIcon
-                                    val res = vm.saveMyOAProfileAndStatus(
-                                        name = changedName,
-                                        gender = changedGender,
-                                        email = changedEmail,
-                                        mobile = changedMobile,
-                                        telephone = changedTelephone,
-                                        otherphone = changedOtherphone,
-                                        nickName = changedNickName,
-                                        workStatusText = workStatusText.trim(),
-                                        workStatusIcon = workStatusIcon,
-                                        newAvatarUri = pickedAvatarUri,
-                                        saveProfile = profileChanged,
-                                        saveStatus = statusChanged
-                                    )
-                                    saving = false
-                                    res.onSuccess { onDismiss() }
-                                        .onFailure { err ->
-                                            val updated = vm.chat.value.myEmpProfile
-                                            if (updated != null) {
-                                                loadedDetail = updated
-                                                if (err.message?.startsWith("部分保存成功") == true) {
+                                    val errs = mutableListOf<String>()
+                                    var anySaved = false
+
+                                    // 1) OA 头像 (/api/hrm/usericon/saveUserIcon)
+                                    val uri = pickedAvatarUri
+                                    if (uri != null) {
+                                        val form = hrmForm
+                                        if (form != null) {
+                                            vm.saveMyHRMAvatar(form.hrmId, uri)
+                                                .onSuccess { jpeg ->
                                                     pickedAvatarUri = null
+                                                    anySaved = true
+                                                    val bmp = withContext(Dispatchers.IO) {
+                                                        runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull()
+                                                    }
+                                                    if (bmp != null) previewBmp = bmp
                                                 }
-                                            }
-                                            errorMsg = err.message ?: "保存失败"
+                                                .onFailure { errs.add("头像保存失败：${it.message ?: "未知错误"}") }
+                                        } else {
+                                            errs.add("未读取到 OA 人事卡片，无法保存头像")
                                         }
+                                    }
+
+                                    // 2) OA 基本资料与联系方式 (/api/hrm/resource/editResource)
+                                    val form = hrmForm
+                                    if (form != null) {
+                                        val changed = linkedMapOf<String, String>()
+                                        for (f in form.fields) {
+                                            if (!f.isEditable || f.conditionType == "BROWSER") continue
+                                            val newVal = editedValues[f.key]?.trim() ?: f.value.trim()
+                                            val oldVal = (form.rawDefaults[f.key] ?: f.value).trim()
+                                            if (newVal != oldVal) changed[f.key] = newVal
+                                        }
+                                        if (changed.isNotEmpty()) {
+                                            vm.saveMyHRMProfile(form, changed)
+                                                .onSuccess {
+                                                    anySaved = true
+                                                    vm.fetchMyHRMProfileFormResult().onSuccess { refreshed ->
+                                                        hrmForm = refreshed
+                                                        editedValues.clear()
+                                                        refreshed.fields.forEach { f -> editedValues[f.key] = f.value }
+                                                    }
+                                                }
+                                                .onFailure { errs.add("资料保存失败：${it.message ?: "未知错误"}") }
+                                        }
+                                    }
+
+                                    // 3) E-Mobile 在线工作状态 (/emp/api/baseuser/workcond/set)
+                                    val baseEmp = empProfile
+                                    if (baseEmp != null) {
+                                        val trimmedStatus = workStatusText.trim()
+                                        val targetIcon = if (trimmedStatus.isEmpty()) "" else workStatusIcon.trim()
+                                        val statusChanged = trimmedStatus != baseEmp.workCondText ||
+                                            (if (trimmedStatus.isEmpty()) baseEmp.workCondIcon.isNotEmpty() else targetIcon != baseEmp.workCondIcon)
+                                        if (statusChanged) {
+                                            vm.saveMyWorkStatus(trimmedStatus, targetIcon)
+                                                .onSuccess {
+                                                    anySaved = true
+                                                    vm.chat.value.myEmpProfile?.let { updated ->
+                                                        empProfile = updated
+                                                        workStatusText = updated.workCondText
+                                                        workStatusIcon = updated.workCondIcon
+                                                    }
+                                                }
+                                                .onFailure { errs.add("状态保存失败：${it.message ?: "未知错误"}") }
+                                        }
+                                    }
+
+                                    saving = false
+                                    if (errs.isEmpty()) {
+                                        successMsg = if (anySaved) "保存成功" else "保存成功（无变更）"
+                                        onDismiss()
+                                    } else {
+                                        val prefix = if (anySaved) "部分保存成功；" else ""
+                                        errorMsg = prefix + errs.joinToString("；")
+                                    }
                                 }
                             }
                         ) {
@@ -1003,7 +1055,7 @@ private fun AndroidOAProfileEditorDialog(
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Text(
-                            "正在读取最新 OA 资料…",
+                            "正在读取最新 OA 资料与在线状态…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1025,16 +1077,20 @@ private fun AndroidOAProfileEditorDialog(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            if (loadedDetail == null && !loadingProfile) {
+                            if ((hrmForm == null || empProfile == null) && !loadingProfile) {
                                 TextButton(
                                     onClick = { reloadKey++ },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text("重新读取 OA 资料")
+                                    Text("重新读取")
                                 }
                             }
                         }
                     }
+                }
+
+                successMsg?.let { ok ->
+                    Text(ok, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                 }
 
                 // 头像区域
@@ -1057,7 +1113,7 @@ private fun AndroidOAProfileEditorDialog(
                         } else {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
-                                    name.takeLast(2).ifEmpty { "我" },
+                                    displayName.takeLast(2),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
@@ -1066,17 +1122,25 @@ private fun AndroidOAProfileEditorDialog(
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FilledTonalButton(
-                            onClick = {
-                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        if (hrmForm?.canEditAvatar == false) {
+                            Text(
+                                "当前账号无修改头像权限",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            FilledTonalButton(
+                                onClick = {
+                                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }
+                            ) {
+                                Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("更换头像")
                             }
-                        ) {
-                            Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("更换头像")
                         }
-                        val dept = loadedDetail?.department.orEmpty()
-                        val wc = loadedDetail?.workCode?.takeIf { it.isNotBlank() } ?: fallbackWorkCode
+                        val dept = empProfile?.department.orEmpty()
+                        val wc = empProfile?.workCode?.takeIf { it.isNotBlank() } ?: fallbackWorkCode
                         if (dept.isNotEmpty() || wc.isNotEmpty()) {
                             Text(
                                 listOf(dept, if (wc.isNotEmpty()) "工号 $wc" else "").filter { it.isNotEmpty() }.joinToString(" · "),
@@ -1089,101 +1153,141 @@ private fun AndroidOAProfileEditorDialog(
                     }
                 }
 
-                // 工作状态快捷选择
-                Text("工作状态", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                if (presets.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                // 在线工作状态（E-Mobile）
+                Text("在线状态（E-Mobile）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = workStatusText.isEmpty(),
+                        onClick = {
+                            workStatusText = ""
+                            workStatusIcon = ""
+                        },
+                        label = { Text("默认在线（清除状态）") }
+                    )
+                    presets.forEach { preset ->
+                        val selected = workStatusText == preset.text
                         FilterChip(
-                            selected = workStatusText.isEmpty(),
+                            selected = selected,
                             onClick = {
-                                workStatusText = ""
-                                workStatusIcon = ""
+                                workStatusText = preset.text
+                                workStatusIcon = preset.icon
                             },
-                            label = { Text("默认在线") }
+                            label = { Text(if (preset.icon.isEmpty()) preset.text else "${preset.icon} ${preset.text}") }
                         )
-                        presets.forEach { preset ->
-                            val selected = workStatusText == preset.text
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    workStatusText = preset.text
-                                    workStatusIcon = preset.icon
-                                },
-                                label = { Text(preset.text) }
-                            )
-                        }
                     }
                 }
                 OutlinedTextField(
                     value = workStatusText,
-                    onValueChange = { workStatusText = it },
-                    label = { Text("自定义工作状态") },
+                    onValueChange = { newVal ->
+                        workStatusText = newVal
+                        if (newVal.trim().isEmpty()) workStatusIcon = ""
+                    },
+                    label = { Text("自定义状态（留空即取消）") },
+                    trailingIcon = if (workStatusText.isNotEmpty() || workStatusIcon.isNotEmpty()) {
+                        {
+                            IconButton(onClick = {
+                                workStatusText = ""
+                                workStatusIcon = ""
+                            }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清除状态")
+                            }
+                        }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("基本信息", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("姓名") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("性别", style = MaterialTheme.typography.bodyMedium)
-                    FilterChip(
-                        selected = gender == 1,
-                        onClick = { gender = 1 },
-                        label = { Text("男") }
-                    )
-                    FilterChip(
-                        selected = gender == 2,
-                        onClick = { gender = 2 },
-                        label = { Text("女") }
+                // OA 人事卡片动态可编辑字段
+                if (editableFields.isNotEmpty()) {
+                    Text("OA 个人资料（可编辑）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    editableFields.forEach { field ->
+                        val title = if (field.isRequired) "${field.label} *" else field.label
+                        when {
+                            field.conditionType == "SELECT" && field.options.isNotEmpty() -> {
+                                val curVal = editedValues[field.key] ?: field.value
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        field.options.forEach { opt ->
+                                            FilterChip(
+                                                selected = curVal == opt.key,
+                                                onClick = { editedValues[field.key] = opt.key },
+                                                label = { Text(opt.showname.ifEmpty { "（空）" }) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            field.conditionType == "BROWSER" -> {
+                                OutlinedTextField(
+                                    value = field.displayValue.ifEmpty { field.value }.ifEmpty { "未设置" },
+                                    onValueChange = {},
+                                    label = { Text(title) },
+                                    readOnly = true,
+                                    enabled = false,
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            else -> {
+                                OutlinedTextField(
+                                    value = editedValues[field.key] ?: field.value,
+                                    onValueChange = { editedValues[field.key] = it },
+                                    label = { Text(title) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                } else if (hrmForm != null) {
+                    Text(
+                        "当前 OA 人事卡片未开放可编辑字段",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                OutlinedTextField(
-                    value = nickName,
-                    onValueChange = { nickName = it },
-                    label = { Text("个人昵称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = mobile,
-                    onValueChange = { mobile = it },
-                    label = { Text("手机号码") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = telephone,
-                    onValueChange = { telephone = it },
-                    label = { Text("办公电话") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = otherphone,
-                    onValueChange = { otherphone = it },
-                    label = { Text("备用电话") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("电子邮箱") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                if (readOnlyFields.isNotEmpty()) {
+                    Text("OA 只读信息", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            readOnlyFields.forEach { field ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        field.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        field.displayValue.ifEmpty { field.value },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(24.dp))
             }
         }

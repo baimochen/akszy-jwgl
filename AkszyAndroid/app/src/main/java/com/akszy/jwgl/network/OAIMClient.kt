@@ -1564,7 +1564,10 @@ object OAIMClient {
             connectTimeout = 15000
             readTimeout = 15000
             setRequestProperty("Accept", "application/json")
-            if (accessToken != null) setRequestProperty("emaccesstk", accessToken)
+            if (accessToken != null) {
+                setRequestProperty("emaccesstk", accessToken)
+                setRequestProperty("access_token", accessToken)
+            }
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -2005,7 +2008,8 @@ object OAIMClient {
         message: String
     ) : Exception(message)
 
-    private val empAuthExpiredErrCodes = setOf(40001, 40014, 42001)
+    /** 对齐官方 E-Mobile 7 src/common/error.js 的全部无效 token 错误码 */
+    private val empAuthExpiredErrCodes = setOf(42001, 41025, 41001, 40001, 125, -3)
 
     private fun checkEmpError(res: JSONObject, fallback: String) {
         val code = res.optInt("errcode", 0)
@@ -2151,11 +2155,13 @@ object OAIMClient {
 
     suspend fun updateMyWorkStatus(text: String, icon: String = "") = withContext(Dispatchers.IO) {
         val trimmed = text.trim()
+        // 对齐官方 JobStatePanel.js：清空时 text 与 icon 必须同时为空；有文字无图标时默认补 😀
+        val effectiveIcon = if (trimmed.isEmpty()) "" else icon.trim().ifEmpty { "😀" }
         // 写操作禁止自动重放，会话失效时仅清理缓存并提示用户重试
         val session = ensureEmpSession()
         try {
             val t = java.net.URLEncoder.encode(trimmed, "UTF-8")
-            val ic = java.net.URLEncoder.encode(icon, "UTF-8")
+            val ic = java.net.URLEncoder.encode(effectiveIcon, "UTF-8")
             val res = httpJson("GET", "${session.empBaseUrl}/emp/api/baseuser/workcond/set?work_cond_txt=$t&work_cond_icon=$ic", null, session.accessToken)
             checkEmpError(res, "设置工作状态失败")
         } catch (e: Throwable) {
@@ -2167,7 +2173,7 @@ object OAIMClient {
             throw e
         }
         _state.update { cur ->
-            cur.copy(myEmpProfile = cur.myEmpProfile?.copy(workCondText = trimmed, workCondIcon = icon))
+            cur.copy(myEmpProfile = cur.myEmpProfile?.copy(workCondText = trimmed, workCondIcon = effectiveIcon))
         }
     }
 

@@ -1,7 +1,7 @@
 # 阿克苏职业技术学院 教务助手 · 交接与项目总档
 
 > 写给下一个新窗口 / 接手开发的 AI 与开发者。读完这份即可无缝衔接当前代码、架构、构建环境与已知坑位。  
-> 最近更新：2026-12-22（当前已发布：`v1.5.19` / Build `28`，含 iOS `.ipa`、macOS `.zip`、Android `.apk`）
+> 最近更新：2026-12-22（当前已发布：`v1.5.20` / Build `29`，含 iOS `.ipa`、macOS `.zip`、Android `.apk`）
 
 ---
 
@@ -26,13 +26,13 @@
 ## 1. 仓库与产物最新状态
 
 - **GitHub 仓库**：`https://github.com/baimochen/akszy-jwgl`（分支：`main`）
-- **最新 iOS 安装包（`v1.5.19` / `1.5.19 (28)`）**：
-  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.5.19/AkszyJW-iOS-unsigned.ipa`
-- **最新 macOS 安装包（`v1.5.19` / `1.5.19 (28)`）**：
-  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.5.19/AkszyJW-macOS-arm64.zip`
-- **最新 Android 安装包（`v1.5.19` / `versionCode 28`）**：
-  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.5.19/AkszyJW-Android-v1.5.19.apk`
-  - 本地产物：`AkszyAndroid/AkszyJW-Android-v1.5.19.apk`
+- **最新 iOS 安装包（`v1.5.20` / `1.5.20 (29)`）**：
+  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.5.20/AkszyJW-iOS-unsigned.ipa`
+- **最新 macOS 安装包（`v1.5.20` / `1.5.20 (29)`）**：
+  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.5.20/AkszyJW-macOS-arm64.zip`
+- **最新 Android 安装包（`v1.5.20` / `versionCode 29`）**：
+  - 直连：`https://github.com/baimochen/akszy-jwgl/releases/download/v1.5.20/AkszyJW-Android-v1.5.20.apk`
+  - 本地产物：`AkszyAndroid/AkszyJW-Android-v1.5.20.apk`
 - ⚠️ **注意工作区根目录杂项**：本机工作区根目录下存在未追踪的个人文档（`Linux操作系统实训手册.md`、`mycossurvey/`、`孙浩然_*`、`离职交接文档.*`、`辞职报告.docx`），提交代码时**绝对不要**执行 `git add -A` 或 `git add .`，务必只用 `git add -u` 并显式指定新增项目路径。
 
 ---
@@ -65,7 +65,7 @@ akszy-jwgl/
 │   │   └── IOSSettingsView.swift ← 账号热切、字号调节、安全护栏说明、WebCache 清理
 │   ├── Assets.xcassets/         ← AppIcon.appiconset + 512x512 裁切校徽 SchoolCrest.imageset
 │   ├── project.yml              ← XcodeGen 工程描述（iOS 17.0+；排除 macOS 专属 7 个文件）
-│   ├── Info.plist               ← 版本变量（由 project.yml 注入 1.5.19 / 28）、日历与 Face ID 权限声明
+│   ├── Info.plist               ← 版本变量（由 project.yml 注入 1.5.20 / 29）、日历与 Face ID 权限声明
 │   ├── README.md                ← iOS 端结构、云端打包与自签安装说明
 │   └── AkszyJW-iOS-unsigned.ipa ← 从云端回落的最新未签名 IPA
 └── python/                      ← Python 对照实现 + 接口文档 + 离线测试
@@ -139,7 +139,7 @@ gh run download "$RUN_ID" -R baimochen/akszy-jwgl -n AkszyJW-iOS-unsigned -D Aks
 ## 5. 给下一个窗口的待办 / 可选方向建议
 
 如果接下来继续迭代，可以在新窗口按以下方向推进：
-1. **真机自签实测与界面微调**：将本仓库 `v1.5.19`（`AkszyJW-iOS-unsigned.ipa`）通过 AltStore / SideStore / Sideloadly 安装到真机，检查除登录页外其余 4 个 Tab（工作台、消息、课表、教务大厅 59 项子页面、我的）在真机刘海/灵动岛及 iOS 深浅色模式下的实际渲染与交互体验。
+1. **真机自签实测与界面微调**：将本仓库 `v1.5.20`（`AkszyJW-iOS-unsigned.ipa`）通过 AltStore / SideStore / Sideloadly 安装到真机，检查除登录页外其余 4 个 Tab（工作台、消息、课表、教务大厅 59 项子页面、我的）在真机刘海/灵动岛及 iOS 深浅色模式下的实际渲染与交互体验。
 2. **领域视图的 iOS 专项手感打磨**：共享的 7 个领域模块（`RescheduleView`、`GradesSuiteView`、`ExamSuiteView`、`TrainingPlanView`、`QualityAndResourcesView`、`GraduationView`、`ClassroomBorrowView`）目前虽已通过 `#if os(iOS)` 做窄屏堆叠兼容，但尚未像 8 个 `IOS*.swift` 视图一样全部重做为移动端专属手势/卡片交互，可根据真机常用度逐个优化。
 3. **教学周历 / 个人调课 iOS 专属体验**：为 iOS 版「个人调课」与「教学周历」添加更贴近手机单手操作的筛选卡片与预览流程（仍保持安全只读锁）。
-4. **同步发布 macOS / Android 增量版（如有改动）**：`v1.5.19` 已包含三端完整构建产物；未来若修改共享解析/领域模块影响到 macOS 或 Android，记得重新运行 `./AkszyNative/build.sh`、`./AkszyAndroid/build.sh` 并同步上传新版 Release 资产。
+4. **同步发布 macOS / Android 增量版（如有改动）**：`v1.5.20` 已包含三端完整构建产物；未来若修改共享解析/领域模块影响到 macOS 或 Android，记得重新运行 `./AkszyNative/build.sh`、`./AkszyAndroid/build.sh` 并同步上传新版 Release 资产。

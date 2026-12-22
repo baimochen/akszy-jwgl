@@ -3963,27 +3963,76 @@ struct OAProfileEditorSheet: View {
     @ObservedObject var chat: OAChatStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var name = ""
-    @State private var gender = 1
-    @State private var mobile = ""
-    @State private var telephone = ""
-    @State private var otherphone = ""
-    @State private var email = ""
-    @State private var nickName = ""
+    @State private var hrmForm: OAStore.HRMProfileForm? = nil
+    @State private var editedValues: [String: String] = [:]
+    @State private var empProfile: OAEmpUserDetail? = nil
     @State private var workStatusText = ""
     @State private var workStatusIcon = ""
     @State private var pendingAvatarData: Data? = nil
     @State private var currentAvatarImage: PlatformImage? = nil
     @State private var selectedAvatarPhoto: PhotosPickerItem? = nil
-    @State private var loadedProfile: OAEmpUserDetail? = nil
     @State private var loadingProfile = false
     @State private var saving = false
     @State private var feedbackMsg = ""
+    @State private var loadErrorMsg = ""
+
+    private var canSaveAny: Bool {
+        !saving && !loadingProfile && (hrmForm != nil || empProfile != nil)
+    }
+
+    private var displayName: String {
+        if let v = editedValues["lastname"], !v.isEmpty { return v }
+        if !store.user.name.isEmpty { return store.user.name }
+        return empProfile?.name ?? ""
+    }
+
+    private var visibleEditableFields: [OAStore.HRMFormField] {
+        (hrmForm?.fields ?? []).filter { !$0.isHidden && $0.isEditable }
+    }
+
+    private var visibleReadOnlyFields: [OAStore.HRMFormField] {
+        (hrmForm?.fields ?? []).filter { !$0.isHidden && !$0.isEditable && !fieldDisplayText($0).isEmpty }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("头像") {
+                if loadingProfile {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取最新 OA 资料与在线状态…")
+                                .font(AppFont.f(12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if !feedbackMsg.isEmpty || !loadErrorMsg.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if !feedbackMsg.isEmpty {
+                                Text(feedbackMsg)
+                                    .font(AppFont.f(12))
+                                    .foregroundStyle(feedbackMsg.contains("成功") ? Color.green : Color.red)
+                            }
+                            if !loadErrorMsg.isEmpty {
+                                Text(loadErrorMsg)
+                                    .font(AppFont.f(12))
+                                    .foregroundStyle(Color.red)
+                            }
+                            if (hrmForm == nil || empProfile == nil) && !loadingProfile {
+                                Button("重新读取") {
+                                    Task { await loadEditorProfile() }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+
+                Section("头像照片") {
                     HStack(spacing: 14) {
                         Group {
                             if let data = pendingAvatarData, let img = PlatformImage(data: data) {
@@ -3993,7 +4042,8 @@ struct OAProfileEditorSheet: View {
                             } else {
                                 Circle().fill(Color.accentColor.opacity(0.16))
                                     .overlay {
-                                        Text(name.count >= 2 ? String(name.suffix(2)) : (name.isEmpty ? "我" : name))
+                                        let dn = displayName
+                                        Text(dn.count >= 2 ? String(dn.suffix(2)) : (dn.isEmpty ? "我" : dn))
                                             .font(AppFont.f(16, .bold))
                                             .foregroundStyle(Color.accentColor)
                                     }
@@ -4002,81 +4052,93 @@ struct OAProfileEditorSheet: View {
                         .frame(width: 58, height: 58)
                         .clipShape(Circle())
 
-                        #if os(macOS)
-                        Button("更换头像") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseFiles = true
-                            panel.canChooseDirectories = false
-                            panel.allowedContentTypes = [.image]
-                            if panel.runModal() == .OK, let url = panel.url,
-                               let raw = try? Data(contentsOf: url) {
-                                pendingAvatarData = Self.compressAvatarJPEG(raw) ?? raw
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        #else
-                        PhotosPicker(selection: $selectedAvatarPhoto, matching: .images) {
-                            Label("选择新头像", systemImage: "photo.on.rectangle")
-                        }
-                        #endif
-                    }
-                }
-
-                Section("工作状态") {
-                    TextField("当前工作状态（如 忙碌 / 会议中 / 休假中）", text: $workStatusText)
-                    if !chat.workCondPresets.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(chat.workCondPresets) { preset in
-                                    Button(preset.text) {
-                                        workStatusText = preset.text
-                                        workStatusIcon = preset.icon
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("OA 个人信息") {
-                    TextField("姓名", text: $name)
-                    Picker("性别", selection: $gender) {
-                        Text("男").tag(1)
-                        Text("女").tag(2)
-                    }
-                    TextField("手机号", text: $mobile)
-                    TextField("办公电话", text: $telephone)
-                    TextField("其他电话", text: $otherphone)
-                    TextField("邮箱", text: $email)
-                    TextField("昵称", text: $nickName)
-                }
-
-                if loadingProfile {
-                    Section {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("正在读取最新 OA 资料…")
+                        if hrmForm?.canEditAvatar == false {
+                            Text("当前账号无修改头像权限")
                                 .font(AppFont.f(12))
                                 .foregroundStyle(.secondary)
+                        } else {
+                            #if os(macOS)
+                            Button("更换头像") {
+                                let panel = NSOpenPanel()
+                                panel.canChooseFiles = true
+                                panel.canChooseDirectories = false
+                                panel.allowedContentTypes = [.image]
+                                if panel.runModal() == .OK, let url = panel.url,
+                                   let raw = try? Data(contentsOf: url) {
+                                    pendingAvatarData = Self.compressAvatarJPEG(raw) ?? raw
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            #else
+                            PhotosPicker(selection: $selectedAvatarPhoto, matching: .images) {
+                                Label("选择新头像", systemImage: "photo.on.rectangle")
+                            }
+                            #endif
                         }
                     }
                 }
 
-                if !feedbackMsg.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(feedbackMsg)
-                                .font(AppFont.f(12))
-                                .foregroundStyle(feedbackMsg.contains("成功") ? Color.green : Color.red)
-                            if loadedProfile == nil && !loadingProfile {
-                                Button("重新读取 OA 资料") {
-                                    Task { await loadEditorProfile() }
+                Section("在线状态（E-Mobile）") {
+                    HStack(spacing: 8) {
+                        TextField("当前状态（留空即取消在线状态）", text: $workStatusText)
+                            .onChange(of: workStatusText) { _, newVal in
+                                if newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    workStatusIcon = ""
+                                }
+                            }
+                        if !workStatusText.isEmpty || !workStatusIcon.isEmpty {
+                            Button("清除状态") {
+                                workStatusText = ""
+                                workStatusIcon = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button("默认在线（无状态）") {
+                                workStatusText = ""
+                                workStatusIcon = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(workStatusText.isEmpty ? .accentColor : .secondary)
+                            .controlSize(.small)
+
+                            ForEach(chat.workCondPresets) { preset in
+                                Button {
+                                    workStatusText = preset.text
+                                    workStatusIcon = preset.icon
+                                } label: {
+                                    Text(preset.icon.isEmpty ? preset.text : "\(preset.icon) \(preset.text)")
                                 }
                                 .buttonStyle(.bordered)
+                                .tint(workStatusText == preset.text ? .accentColor : .secondary)
                                 .controlSize(.small)
                             }
+                        }
+                    }
+                }
+
+                if !visibleEditableFields.isEmpty {
+                    Section("OA 个人资料（可编辑）") {
+                        ForEach(visibleEditableFields) { field in
+                            hrmFieldRow(field)
+                        }
+                    }
+                } else if hrmForm != nil {
+                    Section("OA 个人资料") {
+                        Text("当前 OA 人事卡片未开放可编辑字段")
+                            .font(AppFont.f(12))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if !visibleReadOnlyFields.isEmpty {
+                    Section("OA 只读信息") {
+                        ForEach(visibleReadOnlyFields) { field in
+                            LabeledContent(field.label, value: fieldDisplayText(field))
+                                .font(AppFont.f(12.5))
                         }
                     }
                 }
@@ -4090,11 +4152,11 @@ struct OAProfileEditorSheet: View {
                     Button(saving ? "保存中…" : "保存") {
                         Task { await saveAll() }
                     }
-                    .disabled(saving || loadingProfile || loadedProfile == nil)
+                    .disabled(!canSaveAny)
                 }
             }
         }
-        .desktopMinFrame(width: 460, height: 540)
+        .desktopMinFrame(width: 480, height: 600)
         .onChange(of: selectedAvatarPhoto) { _, item in
             guard let item else { return }
             selectedAvatarPhoto = nil
@@ -4109,118 +4171,158 @@ struct OAProfileEditorSheet: View {
         }
     }
 
+    @ViewBuilder
+    private func hrmFieldRow(_ field: OAStore.HRMFormField) -> some View {
+        let binding = Binding<String>(
+            get: { editedValues[field.key] ?? field.value },
+            set: { editedValues[field.key] = $0 }
+        )
+        let title = field.isRequired ? "\(field.label) *" : field.label
+        if field.conditionType == "SELECT", !field.options.isEmpty {
+            Picker(title, selection: binding) {
+                ForEach(field.options) { opt in
+                    Text(opt.showname.isEmpty ? "（空）" : opt.showname).tag(opt.key)
+                }
+            }
+        } else if field.conditionType == "BROWSER" {
+            LabeledContent(title) {
+                Text(fieldDisplayText(field).isEmpty ? "未设置" : fieldDisplayText(field))
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            HStack {
+                Text(title)
+                    .font(AppFont.f(13))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 72, alignment: .leading)
+                TextField("请输入\(field.label)", text: binding)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+
+    private func fieldDisplayText(_ field: OAStore.HRMFormField) -> String {
+        if !field.displayValue.isEmpty { return field.displayValue }
+        return field.value
+    }
+
     private func loadEditorProfile() async {
         loadingProfile = true
+        loadErrorMsg = ""
+        feedbackMsg = ""
         defer { loadingProfile = false }
+
+        var errs: [String] = []
+
+        do {
+            let form = try await store.fetchMyHRMProfileForm()
+            hrmForm = form
+            var map: [String: String] = [:]
+            for f in form.fields {
+                map[f.key] = f.value
+            }
+            editedValues = map
+        } catch {
+            errs.append("读取 OA 人事卡片失败：\(error.localizedDescription)")
+        }
+
         do {
             let p = try await chat.fetchMyProfileDetail()
-            loadedProfile = p
-            name = p.name
-            gender = p.gender == 2 ? 2 : 1
-            mobile = p.mobile
-            telephone = p.telephone
-            otherphone = p.otherphone
-            email = p.email
-            nickName = p.nickName
+            empProfile = p
             workStatusText = p.workCondText
             workStatusIcon = p.workCondIcon
-            if !p.avatarMediaId.isEmpty,
-               let data = await chat.loadEMPMediaImageData(mediaId: p.avatarMediaId) {
-                currentAvatarImage = PlatformImage(data: data)
-            }
         } catch {
-            if let p = chat.myEmpProfile {
-                loadedProfile = p
-                name = p.name
-                gender = p.gender == 2 ? 2 : 1
-                mobile = p.mobile
-                telephone = p.telephone
-                otherphone = p.otherphone
-                email = p.email
-                nickName = p.nickName
-                workStatusText = p.workCondText
-                workStatusIcon = p.workCondIcon
-            } else if name.isEmpty {
-                name = store.user.name
+            if let cached = chat.myEmpProfile {
+                empProfile = cached
+                workStatusText = cached.workCondText
+                workStatusIcon = cached.workCondIcon
             }
-            feedbackMsg = "读取 OA 资料失败：\(error.localizedDescription)"
+            errs.append("读取在线状态失败：\(error.localizedDescription)")
         }
-        if currentAvatarImage == nil, !store.user.avatarPath.isEmpty {
-            currentAvatarImage = await store.loadAvatarImage(path: store.user.avatarPath)
+
+        if !errs.isEmpty {
+            loadErrorMsg = errs.joined(separator: "；")
+        }
+
+        if let ap = hrmForm?.avatarPath ?? (store.user.avatarPath.isEmpty ? nil : store.user.avatarPath), !ap.isEmpty,
+           let img = await store.loadAvatarImage(path: ap) {
+            currentAvatarImage = img
+        } else if let mid = empProfile?.avatarMediaId, !mid.isEmpty,
+                  let data = await chat.loadEMPMediaImageData(mediaId: mid) {
+            currentAvatarImage = PlatformImage(data: data)
         }
     }
 
     private func saveAll() async {
-        guard let base = loadedProfile else {
-            feedbackMsg = "未读取到 OA 原始资料，已禁止保存以避免覆盖服务端数据"
-            return
-        }
         saving = true
         feedbackMsg = ""
         defer { saving = false }
 
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedMobile = mobile.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedTelephone = telephone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedOtherphone = otherphone.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedNickName = nickName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedStatus = workStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let baseGender = base.gender == 2 ? 2 : 1
-        let changedName: String? = trimmedName != base.name ? trimmedName : nil
-        let changedGender: Int? = gender != baseGender ? gender : nil
-        let changedEmail: String? = trimmedEmail != base.email ? trimmedEmail : nil
-        let changedMobile: String? = trimmedMobile != base.mobile ? trimmedMobile : nil
-        let changedTelephone: String? = trimmedTelephone != base.telephone ? trimmedTelephone : nil
-        let changedOtherphone: String? = trimmedOtherphone != base.otherphone ? trimmedOtherphone : nil
-        let changedNickName: String? = trimmedNickName != base.nickName ? trimmedNickName : nil
-        let avatarChanged = pendingAvatarData != nil
-
-        let profileChanged = avatarChanged
-            || changedName != nil
-            || changedGender != nil
-            || changedEmail != nil
-            || changedMobile != nil
-            || changedTelephone != nil
-            || changedOtherphone != nil
-            || changedNickName != nil
-        let statusChanged = trimmedStatus != base.workCondText || workStatusIcon != base.workCondIcon
-
         var errors: [String] = []
         var anySaved = false
 
-        if profileChanged {
-            if changedName?.isEmpty == true {
-                errors.append("姓名不能为空")
-            } else {
+        // 1) OA HRM 头像（/api/hrm/usericon/saveUserIcon）
+        if let avatarData = pendingAvatarData {
+            if let form = hrmForm {
                 do {
-                    try await chat.updateMyProfile(
-                        name: changedName,
-                        gender: changedGender,
-                        email: changedEmail,
-                        mobile: changedMobile,
-                        telephone: changedTelephone,
-                        otherphone: changedOtherphone,
-                        nickName: changedNickName,
-                        newAvatarData: pendingAvatarData
-                    )
+                    try await store.saveMyHRMAvatar(hrmId: form.hrmId, jpegData: avatarData)
                     pendingAvatarData = nil
-                    if let updated = chat.myEmpProfile {
-                        loadedProfile = updated
-                    }
                     anySaved = true
+                    if let img = PlatformImage(data: avatarData) {
+                        currentAvatarImage = img
+                    }
+                } catch {
+                    errors.append("头像保存失败：\(error.localizedDescription)")
+                }
+            } else {
+                errors.append("未读取到 OA 人事卡片，无法保存头像")
+            }
+        }
+
+        // 2) OA HRM 基本资料与联系方式（/api/hrm/resource/editResource）
+        if let form = hrmForm {
+            var changed: [String: String] = [:]
+            for f in form.fields where f.isEditable && f.conditionType != "BROWSER" {
+                let newVal = (editedValues[f.key] ?? f.value).trimmingCharacters(in: .whitespacesAndNewlines)
+                let oldVal = (form.rawDefaults[f.key] ?? f.value).trimmingCharacters(in: .whitespacesAndNewlines)
+                if newVal != oldVal {
+                    changed[f.key] = newVal
+                }
+            }
+            if !changed.isEmpty {
+                do {
+                    try await store.saveMyHRMProfile(form: form, editedValues: changed)
+                    anySaved = true
+                    if let refreshed = try? await store.fetchMyHRMProfileForm() {
+                        hrmForm = refreshed
+                        var map: [String: String] = [:]
+                        for f in refreshed.fields { map[f.key] = f.value }
+                        editedValues = map
+                    }
                 } catch {
                     errors.append("资料保存失败：\(error.localizedDescription)")
                 }
             }
         }
-        if statusChanged {
-            do {
-                try await chat.updateMyWorkStatus(text: trimmedStatus, icon: workStatusIcon)
-                anySaved = true
-            } catch {
-                errors.append("状态保存失败：\(error.localizedDescription)")
+
+        // 3) E-Mobile 在线工作状态（/emp/api/baseuser/workcond/set）
+        if let baseEmp = empProfile {
+            let trimmedStatus = workStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetIcon = trimmedStatus.isEmpty ? "" : workStatusIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusChanged = trimmedStatus != baseEmp.workCondText
+                || (trimmedStatus.isEmpty ? !baseEmp.workCondIcon.isEmpty : (targetIcon != baseEmp.workCondIcon))
+            if statusChanged {
+                do {
+                    try await chat.updateMyWorkStatus(text: trimmedStatus, icon: targetIcon)
+                    if let updated = chat.myEmpProfile {
+                        empProfile = updated
+                        workStatusText = updated.workCondText
+                        workStatusIcon = updated.workCondIcon
+                    }
+                    anySaved = true
+                } catch {
+                    errors.append("状态保存失败：\(error.localizedDescription)")
+                }
             }
         }
 

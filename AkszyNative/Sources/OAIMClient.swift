@@ -2844,7 +2844,13 @@ final class OAChatStore: ObservableObject {
 
         let detail = OAEmpUserDetail(
             userId: session.userId,
-            name: Self.str(u["name"]).isEmpty ? Self.str(infoJSON["base_user_name"]) : Self.str(u["name"]),
+            name: {
+                let n = Self.str(u["name"])
+                if !n.isEmpty { return n }
+                let ubn = Self.str(u["base_user_name"])
+                if !ubn.isEmpty { return ubn }
+                return Self.str(infoJSON["base_user_name"])
+            }(),
             workCode: Self.str(u["workcode"]),
             department: depts.joined(separator: " · "),
             position: Self.str(u["position"]),
@@ -3008,6 +3014,14 @@ final class OAChatStore: ObservableObject {
 
     func updateMyWorkStatus(text: String, icon: String = "") async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 对齐官方 JobStatePanel.js：清空时 text 与 icon 必须同时为空；有文字无图标时默认补 😀
+        let effectiveIcon: String
+        if trimmed.isEmpty {
+            effectiveIcon = ""
+        } else {
+            let cleanIcon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
+            effectiveIcon = cleanIcon.isEmpty ? "😀" : cleanIcon
+        }
         // 写操作禁止自动重放，会话失效时仅清理缓存并提示用户重试
         let session = try await ensureEmpSession()
         do {
@@ -3016,7 +3030,7 @@ final class OAChatStore: ObservableObject {
             }
             comps.queryItems = [
                 URLQueryItem(name: "work_cond_txt", value: trimmed),
-                URLQueryItem(name: "work_cond_icon", value: icon),
+                URLQueryItem(name: "work_cond_icon", value: effectiveIcon),
             ]
             guard let reqURL = comps.url else {
                 throw OAIMError.authFailed("工作状态接口地址无效")
@@ -3033,12 +3047,13 @@ final class OAChatStore: ObservableObject {
         }
         if var cur = myEmpProfile {
             cur.workCondText = trimmed
-            cur.workCondIcon = icon
+            cur.workCondIcon = effectiveIcon
             myEmpProfile = cur
         }
     }
 
-    private static let empAuthExpiredErrCodes: Set<Int> = [40001, 40014, 42001]
+    /// 对齐官方 E-Mobile 7 src/common/error.js 的全部无效 token 错误码
+    private static let empAuthExpiredErrCodes: Set<Int> = [42001, 41025, 41001, 40001, 125, -3]
 
     private func checkEMPError(_ json: [String: Any], fallback: String) throws {
         let code = (json["errcode"] as? Int) ?? Int(Self.str(json["errcode"])) ?? 0
@@ -3554,6 +3569,7 @@ final class OAChatStore: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue(accessToken, forHTTPHeaderField: "emaccesstk")
+        req.setValue(accessToken, forHTTPHeaderField: "access_token")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, resp) = try await URLSession.shared.data(for: req)
         return try parseEMPJSONResponse(data: data, resp: resp)
@@ -3566,6 +3582,7 @@ final class OAChatStore: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if let accessToken {
             req.setValue(accessToken, forHTTPHeaderField: "emaccesstk")
+            req.setValue(accessToken, forHTTPHeaderField: "access_token")
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: json)
         let (data, resp) = try await URLSession.shared.data(for: req)
