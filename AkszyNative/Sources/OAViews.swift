@@ -1134,15 +1134,7 @@ struct OAChatThreadPane: View {
         #endif
         .oaContactSheet($peerContactSheet, store: store)
         .sheet(isPresented: $showTeacherTimetable) {
-            LookupView(
-                initialKind: .teacher,
-                initialName: liveConversation.title,
-                autoQuery: true,
-                onDismiss: { showTeacherTimetable = false }
-            )
-            #if os(macOS)
-            .frame(minWidth: 780, idealWidth: 940, minHeight: 560, idealHeight: 680)
-            #endif
+            teacherTimetableSheetContent
         }
         .overlay(alignment: .top) {
             VStack(spacing: 6) {
@@ -1292,6 +1284,26 @@ struct OAChatThreadPane: View {
                 OAChatVideoPlayerSheet(url: url)
             }
         }
+    }
+
+    @ViewBuilder
+    private var teacherTimetableSheetContent: some View {
+        #if os(macOS)
+        LookupView(
+            initialKind: .teacher,
+            initialName: liveConversation.title,
+            autoQuery: true,
+            onDismiss: { showTeacherTimetable = false }
+        )
+        .frame(minWidth: 780, idealWidth: 940, minHeight: 560, idealHeight: 680)
+        #else
+        IOSLookupView(
+            initialKind: .teacher,
+            initialName: liveConversation.title,
+            autoQuery: true,
+            onDismiss: { showTeacherTimetable = false }
+        )
+        #endif
     }
 
     private var iMessageCanvasBackground: Color {

@@ -4,6 +4,9 @@ import SwiftUI
 struct IOSLookupView: View {
     var initialKind: LookupKind = .teacher
     var embedded: Bool = false
+    var initialName: String = ""
+    var autoQuery: Bool = false
+    var onDismiss: (() -> Void)? = nil
 
     struct Suggestion: Identifiable {
         let id = UUID()
@@ -100,6 +103,9 @@ struct IOSLookupView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if let onDismiss {
+                    Button("完成", action: onDismiss)
+                }
                 if !semesters.isEmpty {
                     Menu {
                         ForEach(semesters, id: \.0) { code, label in
@@ -134,7 +140,14 @@ struct IOSLookupView: View {
         }
         .task {
             kind = initialKind
+            let prefill = initialName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefill.isEmpty && keyword.isEmpty {
+                keyword = prefill
+            }
             await loadMeta()
+            if autoQuery && !prefill.isEmpty {
+                await runDirectSearchOrPickFirst()
+            }
         }
     }
 
