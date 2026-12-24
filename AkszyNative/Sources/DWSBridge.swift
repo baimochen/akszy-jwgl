@@ -266,58 +266,107 @@ enum DWSBridge {
         ]
     }
 
-    private static func runProcess(executable: String, arguments: [String], timeoutSec: TimeInterval) async -> CommandResult {
-        await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: executable)
-                proc.arguments = arguments
-
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
-                proc.standardInput = FileHandle.nullDevice
-
-                var timedOut = false
-                let lock = NSLock()
-                var finished = false
-
-                let killer = DispatchWorkItem {
-                    lock.lock()
-                    let already = finished
-                    lock.unlock()
-                    if !already && proc.isRunning {
-                        timedOut = true
-                        proc.terminate()
-                    }
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSec, execute: killer)
-
-                do {
-                    try proc.run()
-                } catch {
-                    killer.cancel()
-                    cont.resume(returning: CommandResult(exitCode: -1, stdout: "", stderr: error.localizedDescription, timedOut: false))
-                    return
-                }
-
-                let outData = Self.readLimited(outPipe.fileHandleForReading, limit: maxOutputBytes)
-                let errData = Self.readLimited(errPipe.fileHandleForReading, limit: 64 * 1024)
-                proc.waitUntilExit()
-
+    static func runProcess(
+        executable: String,
+        arguments: [String],
+        timeoutSec: TimeInterval,
+        workingDirectory: URL? = nil,
+        maxBytes: Int = maxOutputBytes
+    ) async -> CommandResult {
+        final class ProcBox: @unchecked Sendable {
+            let lock = NSLock()
+            var proc: Process?
+            var cancelled = false
+            func cancel() {
                 lock.lock()
-                finished = true
+                cancelled = true
+                let p = proc
                 lock.unlock()
-                killer.cancel()
-
-                cont.resume(returning: CommandResult(
-                    exitCode: proc.terminationStatus,
-                    stdout: String(decoding: outData, as: UTF8.self),
-                    stderr: String(decoding: errData, as: UTF8.self),
-                    timedOut: timedOut
-                ))
+                if let p, p.isRunning { p.terminate() }
             }
+        }
+        let box = ProcBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: executable)
+                    proc.arguments = arguments
+                    if let wd = workingDirectory {
+                        proc.currentDirectoryURL = wd
+                    }
+
+                    let outPipe = Pipe()
+                    let errPipe = Pipe()
+                    proc.standardOutput = outPipe
+                    proc.standardError = errPipe
+                    proc.standardInput = FileHandle.nullDevice
+
+                    var timedOut = false
+                    let lock = NSLock()
+                    var finished = false
+
+                    let killer = DispatchWorkItem {
+                        lock.lock()
+                        let already = finished
+                        lock.unlock()
+                        if !already && proc.isRunning {
+                            timedOut = true
+                            proc.terminate()
+                        }
+                    }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSec, execute: killer)
+
+                    box.lock.lock()
+                    box.proc = proc
+                    let alreadyCancelled = box.cancelled
+                    box.lock.unlock()
+                    if alreadyCancelled {
+                        killer.cancel()
+                        cont.resume(returning: CommandResult(exitCode: -1, stdout: "", stderr: "已取消", timedOut: false))
+                        return
+                    }
+
+                    do {
+                        try proc.run()
+                    } catch {
+                        killer.cancel()
+                        cont.resume(returning: CommandResult(exitCode: -1, stdout: "", stderr: error.localizedDescription, timedOut: false))
+                        return
+                    }
+
+                    // 并发排空 stdout/stderr，防止任一管道缓冲区写满导致死锁
+                    let group = DispatchGroup()
+                    var outData = Data()
+                    var errData = Data()
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        outData = Self.readLimited(outPipe.fileHandleForReading, limit: maxBytes)
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        errData = Self.readLimited(errPipe.fileHandleForReading, limit: 64 * 1024)
+                        group.leave()
+                    }
+                    group.wait()
+                    proc.waitUntilExit()
+
+                    lock.lock()
+                    finished = true
+                    lock.unlock()
+                    killer.cancel()
+
+                    cont.resume(returning: CommandResult(
+                        exitCode: proc.terminationStatus,
+                        stdout: String(decoding: outData, as: UTF8.self),
+                        stderr: String(decoding: errData, as: UTF8.self),
+                        timedOut: timedOut
+                    ))
+                }
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
 

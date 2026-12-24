@@ -111,36 +111,45 @@ struct DomainHeaderBar: View {
 }
 
 struct ReadOnlySafetyBanner: View {
+    @ObservedObject private var safetyUnlock = AppSafetyUnlock.shared
     let message: String
+    var unlockedMessage: String? = nil
     var onOpenWeb: (() -> Void)? = nil
 
     var body: some View {
+        let isUnlocked = safetyUnlock.isUnlocked
+        let activeTint: Color = isUnlocked ? .orange : .blue
+        let activeIcon = isUnlocked ? "lock.open.fill" : "lock.shield.fill"
+        let activeText = isUnlocked
+            ? (unlockedMessage ?? "已通过隐藏口令临时解锁写操作：打开具体详情或申请表单后，确认参数无误可直接提交到教务。")
+            : message
+
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                Image(systemName: "lock.shield.fill")
-                    .foregroundStyle(.blue)
-                Text(message)
+                Image(systemName: activeIcon)
+                    .foregroundStyle(activeTint)
+                Text(activeText)
                     .font(AppFont.f(11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 if let onOpenWeb {
-                    Button("切到网页模式操作", action: onOpenWeb)
+                    Button(isUnlocked ? "网页模式" : "切到网页模式操作", action: onOpenWeb)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "lock.shield.fill")
-                        .foregroundStyle(.blue)
-                    Text(message)
+                    Image(systemName: activeIcon)
+                        .foregroundStyle(activeTint)
+                    Text(activeText)
                         .font(AppFont.f(11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let onOpenWeb {
-                    Button("切到网页模式操作", action: onOpenWeb)
+                    Button(isUnlocked ? "网页模式" : "切到网页模式操作", action: onOpenWeb)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
@@ -149,7 +158,7 @@ struct ReadOnlySafetyBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .background(activeTint.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
     }
 }
 
@@ -290,7 +299,9 @@ struct RemoteDrilldownSheet: View {
                         }
 
                         ForEach(forms) { f in
-                            ReadOnlyFormInspectorCard(form: f)
+                            ReadOnlyFormInspectorCard(form: f, basePath: target.path) {
+                                Task { await load() }
+                            }
                         }
                     }
                     .padding(.horizontal, 18)
@@ -346,14 +357,27 @@ struct RemoteDrilldownSheet: View {
     }
 }
 
-/// 详情页/申请页内使用的安全表单只读查看器（禁止任何真实 POST）
+/// 详情页/申请页内使用的安全表单查看器（未解锁时仅只读预览；通过隐藏口令解锁后可确认真实提交）
 private struct ReadOnlyFormInspectorCard: View {
     let form: HTMLForm
+    let basePath: String
+    var onSubmitted: () -> Void = {}
+
+    @ObservedObject private var safetyUnlock = AppSafetyUnlock.shared
     @State private var draftValues: [String: String] = [:]
     @State private var showPayload = false
+    @State private var showConfirm = false
+    @State private var submitting = false
+    @State private var submitMessage: String? = nil
+    @State private var submitIsError = false
+
+    private var targetPath: String {
+        let candidate = !form.jsTarget.isEmpty ? form.jsTarget : form.action
+        return candidate.isEmpty ? basePath : candidate
+    }
 
     var body: some View {
-        GroupBox("表单字段结构（只读预览，不发送提交）") {
+        GroupBox(safetyUnlock.isUnlocked ? "表单操作（已解锁写权限，谨慎提交）" : "表单字段结构（只读预览，不发送提交）") {
             VStack(alignment: .leading, spacing: 10) {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], alignment: .leading, spacing: 10) {
                     ForEach(form.visibleFields) { f in
@@ -382,13 +406,45 @@ private struct ReadOnlyFormInspectorCard: View {
                     }
                 }
 
+                if let msg = submitMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: submitIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(submitIsError ? .red : .green)
+                        Text(msg)
+                            .font(AppFont.f(11.5))
+                            .textSelection(.enabled)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background((submitIsError ? Color.red : Color.green).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                }
+
                 HStack(spacing: 10) {
-                    Button(showPayload ? "收起请求参数预览" : "预览拟提交参数（安全只读）") {
+                    if safetyUnlock.isUnlocked {
+                        Button {
+                            showConfirm = true
+                        } label: {
+                            Label(submitting ? "提交中…" : (form.submitLabel.isEmpty ? "确认提交" : form.submitLabel), systemImage: "paperplane.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(submitting)
+                        .alert("确认发送真实写请求？", isPresented: $showConfirm) {
+                            Button("确认提交", role: .destructive) {
+                                Task { await performSubmit() }
+                            }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("即将向教务接口提交表单：\(targetPath)，请核对参数后再确认。")
+                        }
+                    }
+
+                    Button(showPayload ? "收起请求参数预览" : "预览拟提交参数") {
                         showPayload.toggle()
                     }
                     .buttonStyle(.bordered)
-                    if !form.action.isEmpty {
-                        Text("目标：\(form.action)")
+                    if !targetPath.isEmpty {
+                        Text("目标：\(targetPath)")
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
@@ -420,6 +476,27 @@ private struct ReadOnlyFormInspectorCard: View {
                 d[f.name] = f.value
             }
             draftValues = d
+        }
+    }
+
+    private func performSubmit() async {
+        submitting = true
+        submitMessage = nil
+        submitIsError = false
+        defer { submitting = false }
+        var payload: [String: String] = [:]
+        for f in form.fields where !f.name.isEmpty {
+            payload[f.name] = draftValues[f.name] ?? f.value
+        }
+        do {
+            let resp = try await Net.post(targetPath, form: payload, relativeTo: basePath)
+            let flat = HTMLTable.strip(resp).trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = flat.isEmpty ? "请求已返回（HTTP 200）" : String(flat.prefix(180))
+            submitMessage = "提交已返回：\(preview)"
+            onSubmitted()
+        } catch {
+            submitIsError = true
+            submitMessage = "提交失败：\(error.localizedDescription)"
         }
     }
 
@@ -626,25 +703,23 @@ struct DomainQueryView: View {
 
     private var filterCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 340), spacing: 12)], alignment: .leading, spacing: 10) {
-                ForEach(visibleFields) { f in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 4) {
-                            Text(f.label.isEmpty ? f.name : f.label)
-                                .font(AppFont.f(11, .medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            if spec.requiredFields[f.name] != nil {
-                                Text("*").font(AppFont.f(11, .bold)).foregroundStyle(.red)
+            if visibleFields.count <= 2 {
+                HStack(alignment: .bottom, spacing: 12) {
+                    ForEach(visibleFields) { f in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 4) {
+                                Text(f.displayLabel)
+                                    .font(AppFont.f(11, .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if spec.requiredFields[f.name] != nil {
+                                    Text("*").font(AppFont.f(11, .bold)).foregroundStyle(.red)
+                                }
                             }
+                            filterControl(for: f)
+                                .frame(minWidth: 160, maxWidth: 260)
                         }
-                        filterControl(for: f)
                     }
-                }
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
                     queryButtons
                     Spacer()
                     if spec.hasFineReportNote {
@@ -653,12 +728,41 @@ struct DomainQueryView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 10) { queryButtons }
-                    if spec.hasFineReportNote {
-                        Label("支持在网页模式中触发帆软打印", systemImage: "printer")
-                            .font(AppFont.f(10.5))
-                            .foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 12)], alignment: .leading, spacing: 10) {
+                    ForEach(visibleFields) { f in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 4) {
+                                Text(f.displayLabel)
+                                    .font(AppFont.f(11, .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if spec.requiredFields[f.name] != nil {
+                                    Text("*").font(AppFont.f(11, .bold)).foregroundStyle(.red)
+                                }
+                            }
+                            filterControl(for: f)
+                        }
+                    }
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        queryButtons
+                        Spacer()
+                        if spec.hasFineReportNote {
+                            Label("支持在网页模式中触发帆软打印", systemImage: "printer")
+                                .font(AppFont.f(10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) { queryButtons }
+                        if spec.hasFineReportNote {
+                            Label("支持在网页模式中触发帆软打印", systemImage: "printer")
+                                .font(AppFont.f(10.5))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -746,7 +850,8 @@ struct DomainQueryView: View {
         do {
             let payload = buildPayload()
             let html = try await Net.post(spec.entryPath, form: payload)
-            applyParsedForm(html, preservingValues: false)
+            // 保留其他已选筛选条件与学期，避免级联刷新清空用户输入
+            applyParsedForm(html, preservingValues: true)
         } catch NetError.sessionExpired {
             sessionExpired = true
             error = NetError.sessionExpired.localizedDescription

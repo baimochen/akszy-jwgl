@@ -287,6 +287,9 @@ fun LookupScreen(
                                 DropdownMenuItem(text = { Text(l) }, onClick = {
                                     selectedSem = v
                                     showSemMenu = false
+                                    if (keyword.isNotBlank() && table.courses.isNotEmpty()) {
+                                        executeQuery()
+                                    }
                                 })
                             }
                         }

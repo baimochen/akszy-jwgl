@@ -1,10 +1,14 @@
 package com.akszy.jwgl.ui.oa
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -14,10 +18,13 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -210,6 +217,77 @@ fun OAHubScreen(
     }
 }
 
+private data class OACreateWorkflowItem(
+    val id: String,
+    val name: String,
+    val mobileUrl: String
+)
+
+private data class OACreateWorkflowGroup(
+    val id: String,
+    val name: String,
+    val items: List<OACreateWorkflowItem>
+)
+
+private suspend fun fetchOACreateWorkflowGroups(): List<OACreateWorkflowGroup> {
+    val res = OANet.getOAJSON("/api/workflow/createreq/wfinfo?needall=1&tabkey=1&menuid=10&ismobile=1")
+    val arr = res.optJSONArray("datas") ?: return emptyList()
+    val groups = mutableListOf<OACreateWorkflowGroup>()
+    for (i in 0 until arr.length()) {
+        val g = arr.optJSONObject(i) ?: continue
+        val beans = g.optJSONArray("wfbeans") ?: continue
+        val items = mutableListOf<OACreateWorkflowItem>()
+        for (j in 0 until beans.length()) {
+            val b = beans.optJSONObject(j) ?: continue
+            val id = b.optString("id").trim()
+            val name = HTMLHelper.strip(b.optString("name"))
+            if (name.isEmpty()) continue
+            val rawUrl = b.optString("mobileurl").trim()
+            val url = when {
+                rawUrl.startsWith("http") -> rawUrl
+                rawUrl.isNotEmpty() -> "${OANet.OA_BASE}${if (rawUrl.startsWith("/")) rawUrl else "/$rawUrl"}"
+                id.isNotEmpty() -> "${OANet.OA_BASE}/spa/workflow/static4mobile/index.html#/req?workflowid=$id&iscreate=1"
+                else -> "${OANet.OA_BASE}/spa/workflow/static4mobile/index.html#/add?moduleid=10"
+            }
+            items.add(OACreateWorkflowItem(id.ifEmpty { "$i-$j" }, name, url))
+        }
+        if (items.isNotEmpty()) {
+            groups.add(
+                OACreateWorkflowGroup(
+                    id = g.optString("id").ifEmpty { "grp-$i" },
+                    name = HTMLHelper.strip(g.optString("typeName")).ifEmpty { "常用流程" },
+                    items = items
+                )
+            )
+        }
+    }
+    return groups
+}
+
+private fun oaFieldDisplayLabel(key: String): String = when (key.lowercase()) {
+    "requestname", "requestnamenew" -> "流程标题"
+    "workflowname" -> "流程类型"
+    "requestid", "requestidspan" -> "流程编号"
+    "creater", "creatername", "creator" -> "发起人"
+    "createdate", "createdatespan" -> "创建日期"
+    "createtime" -> "创建时间"
+    "currentnodename" -> "当前节点"
+    "status" -> "状态"
+    "subject", "docsubject" -> "主题"
+    "doclastmoddate" -> "更新时间"
+    "doccreatername" -> "文档作者"
+    "sender", "sendname", "sendfrom" -> "发件人"
+    "senddate" -> "发送时间"
+    "begindate" -> "开始日期"
+    "enddate" -> "结束日期"
+    "begintime" -> "开始时间"
+    "endtime" -> "结束时间"
+    "title", "name" -> "标题"
+    "address" -> "地点"
+    "description", "remark", "content" -> "内容摘要"
+    else -> key
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OAModuleDetailScreen(
@@ -218,15 +296,27 @@ fun OAModuleDetailScreen(
     onOpenWeb: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var rows by remember { mutableStateOf<List<OATableRow>>(emptyList()) }
+    var createGroups by remember { mutableStateOf<List<OACreateWorkflowGroup>>(emptyList()) }
+    var createQuery by remember { mutableStateOf("") }
+    var emailUnread by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    var selectedDetail by remember { mutableStateOf<Triple<String, OATableRow, String>?>(null) }
+
+    val webUrl = if (entry.mobileUrlPath.startsWith("http")) entry.mobileUrlPath
+    else "${OANet.OA_BASE}${entry.mobileUrlPath}"
 
     LaunchedEffect(entry.id) {
         loading = true
         error = null
         runCatching {
             when {
+                entry.routeType == "createWorkflow" -> {
+                    createGroups = fetchOACreateWorkflowGroups()
+                    emptyList()
+                }
                 entry.routeType.startsWith("workflow:") -> {
                     val scope = OAWorkflowScope.valueOf(entry.routeType.removePrefix("workflow:"))
                     vm.fetchOAWorkflows(scope)
@@ -235,7 +325,11 @@ fun OAModuleDetailScreen(
                 entry.routeType == "docs" -> vm.fetchOADocs(false)
                 entry.routeType == "allDocs" -> vm.fetchOADocs(true)
                 entry.routeType == "cowork" -> vm.fetchOACowork()
-                entry.routeType == "email" -> vm.fetchOAEmails().second
+                entry.routeType == "email" -> {
+                    val res = vm.fetchOAEmails()
+                    emailUnread = res.first
+                    res.second
+                }
                 entry.routeType == "schedule" -> vm.fetchOASchedule()
                 entry.routeType == "meeting" -> vm.fetchOAMeetings()
                 else -> emptyList()
@@ -243,9 +337,6 @@ fun OAModuleDetailScreen(
         }.onSuccess { rows = it }.onFailure { error = it.message }
         loading = false
     }
-
-    val webUrl = if (entry.mobileUrlPath.startsWith("http")) entry.mobileUrlPath
-    else "${OANet.OA_BASE}${entry.mobileUrlPath}"
 
     Scaffold(
         topBar = {
@@ -267,6 +358,141 @@ fun OAModuleDetailScreen(
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when {
                 loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                entry.routeType == "createWorkflow" -> {
+                    val q = createQuery.trim()
+                    val filteredGroups = remember(q, createGroups) {
+                        if (q.isEmpty()) createGroups
+                        else createGroups.mapNotNull { g ->
+                            val hits = g.items.filter { FuzzySearch.matches(q, listOf(it.name, g.name)) }
+                            if (hits.isEmpty()) null else g.copy(items = hits)
+                        }
+                    }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        OutlinedTextField(
+                            value = createQuery,
+                            onValueChange = { createQuery = it },
+                            placeholder = { Text("搜索流程模板…", maxLines = 1, softWrap = false) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                            trailingIcon = {
+                                if (createQuery.isNotEmpty()) {
+                                    IconButton(onClick = { createQuery = "" }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "清空")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                        LazyColumn(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (error != null) {
+                                item {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            error ?: "",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (filteredGroups.isEmpty()) {
+                                item {
+                                    OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                if (q.isEmpty()) "未获取到可用流程列表，可前往 OA 网页端发起流程" else "未匹配到「$q」相关流程",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            val fallbackEntries = listOf(
+                                                "全部可发起流程" to "${OANet.OA_BASE}/spa/workflow/static4mobile/index.html#/add?moduleid=10",
+                                                "流程中心" to "${OANet.OA_BASE}/spa/workflow/static4mobile/index.html#/center"
+                                            )
+                                            fallbackEntries.forEach { (label, url) ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { onOpenWeb(url) }
+                                                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Rounded.AddCircleOutline, null, tint = MaterialTheme.colorScheme.primary)
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Text(label, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                filteredGroups.forEach { group ->
+                                    item(key = "wfgrp-${group.id}") {
+                                        OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp)) {
+                                                Text(
+                                                    "${group.name} (${group.items.size})",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                                )
+                                                group.items.forEachIndexed { idx, wf ->
+                                                    if (idx > 0) {
+                                                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable { onOpenWeb(wf.mobileUrl) }
+                                                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(Icons.Rounded.Description, null, tint = Color(entry.tintHex), modifier = Modifier.size(18.dp))
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Text(
+                                                            wf.name,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            modifier = Modifier.weight(1f),
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                entry.routeType == "drive" -> Column(
+                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.Cloud, null, tint = Color(entry.tintHex), modifier = Modifier.size(48.dp))
+                    Text("校园云盘需要通过统一单点页面访问", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = { onOpenWeb(webUrl) }) { Text("打开云盘网页版") }
+                }
                 error != null -> Column(
                     modifier = Modifier.align(Alignment.Center).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -287,24 +513,116 @@ fun OAModuleDetailScreen(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (entry.routeType == "email") {
+                        item {
+                            OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("收件箱未读", style = MaterialTheme.typography.bodyMedium)
+                                    Text("$emailUnread 封", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
                     items(rows) { row ->
                         val title = row.firstValue(listOf("requestname", "requestnamenew", "subject", "docsubject", "title", "name", "workflowname")).ifEmpty { "记录" }
                         val sub = listOf(
-                            row.firstValue(listOf("creater", "creatername", "creator", "sender")),
+                            row.firstValue(listOf("creater", "creatername", "creator", "sender", "sendname")),
                             row.firstValue(listOf("createdate", "doclastmoddate", "begindate", "senddate"))
                         ).filter { it.isNotEmpty() }.joinToString(" · ")
-                        OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(title, fontWeight = FontWeight.SemiBold)
-                                if (sub.isNotEmpty()) {
-                                    Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val reqId = row.firstValue(listOf("requestid", "requestId"))
+                        val docId = row.firstValue(listOf("docid", "id"))
+                        val targetUrl = when {
+                            entry.routeType.startsWith("workflow:") && reqId.isNotEmpty() ->
+                                "${OANet.OA_BASE}/spa/workflow/static4mobile/index.html#/req?requestid=$reqId"
+                            entry.routeType == "email" && docId.isNotEmpty() ->
+                                "${OANet.OA_BASE}/spa/email/static4mobile/index.html#/view?id=$docId"
+                            (entry.routeType == "docs" || entry.routeType == "allDocs") && docId.isNotEmpty() ->
+                                "${OANet.OA_BASE}/spa/document/index.jsp?id=$docId"
+                            else -> webUrl
+                        }
+                        OutlinedCard(
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { selectedDetail = Triple(title, row, targetUrl) }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (sub.isNotEmpty()) {
+                                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
+                                Icon(
+                                    Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    selectedDetail?.let { (dTitle, dRow, dUrl) ->
+        val entries = remember(dRow) {
+            dRow.fields.entries
+                .filter { it.value.isNotBlank() && !it.key.lowercase().endsWith("link") }
+                .map { oaFieldDisplayLabel(it.key) to it.value }
+        }
+        AlertDialog(
+            onDismissRequest = { selectedDetail = null },
+            title = { Text(dTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (entries.isEmpty()) {
+                        Text("暂无更多字段信息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        entries.forEach { (k, v) ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    k,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.width(84.dp)
+                                )
+                                Text(v, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        val copyText = buildString {
+                            appendLine(dTitle)
+                            entries.forEach { (k, v) -> appendLine("$k：$v") }
+                        }.trim()
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("oa_row", copyText))
+                        Toast.makeText(context, "已复制全部信息", Toast.LENGTH_SHORT).show()
+                    }) { Text("复制全部") }
+                    TextButton(onClick = {
+                        selectedDetail = null
+                        onOpenWeb(dUrl)
+                    }) { Text("打开网页") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedDetail = null }) { Text("关闭") }
+            }
+        )
     }
 }
 
@@ -367,7 +685,7 @@ internal fun OAContactsTab(
             searching = false
             return@LaunchedEffect
         }
-        delay(260L)
+        delay(300L)
         runServerSearch(q)
     }
 
@@ -543,10 +861,20 @@ internal fun OAMyDepartmentScreen(
     val scope = rememberCoroutineScope()
     var members by remember { mutableStateOf<List<OAContactPerson>>(emptyList()) }
     var query by remember { mutableStateOf("") }
+    var debouncedQuery by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var refreshing by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<OAContactPerson?>(null) }
+
+    LaunchedEffect(query) {
+        if (query.isBlank()) {
+            debouncedQuery = ""
+        } else {
+            delay(300L)
+            debouncedQuery = query
+        }
+    }
 
     suspend fun loadMembers(pull: Boolean = false) {
         if (pull) refreshing = true else loading = true
@@ -563,8 +891,8 @@ internal fun OAMyDepartmentScreen(
 
     LaunchedEffect(Unit) { loadMembers(false) }
 
-    val filtered = remember(query, members) {
-        val q = query.trim()
+    val filtered = remember(debouncedQuery, members) {
+        val q = debouncedQuery.trim()
         if (q.isEmpty()) members
         else members.filter { FuzzySearch.matches(q, listOf(it.name, it.jobTitle, it.mobile, it.workcode)) }
     }
@@ -870,28 +1198,29 @@ private object OAContactAvatarLoader {
     private val failed = Collections.synchronizedSet(mutableSetOf<String>())
     private val semaphore = Semaphore(6)
 
-    private fun normalize(rawPath: String): String? {
-        val trimmed = rawPath.trim()
+    private fun normalize(rawPath: String?): String? {
+        val trimmed = rawPath?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.contains("icon_m_wev8") || trimmed.contains("icon_w_wev8")) {
             return null
         }
         return trimmed
     }
 
-    fun cached(rawPath: String): Bitmap? {
+    fun cached(rawPath: String?): Bitmap? {
         val key = normalize(rawPath) ?: return null
-        return cache.get(key)
+        val bmp = cache.get(key)
+        return if (bmp != null && !bmp.isRecycled) bmp else null
     }
 
-    suspend fun load(rawPath: String): Bitmap? {
+    suspend fun load(rawPath: String?): Bitmap? {
         val key = normalize(rawPath) ?: return null
-        cache.get(key)?.let { return it }
+        cached(key)?.let { return it }
         if (failed.contains(key)) return null
         return withContext(Dispatchers.IO) {
             semaphore.withPermit {
-                cache.get(key)?.let { return@withPermit it }
+                cached(key)?.let { return@withPermit it }
                 if (failed.contains(key)) return@withPermit null
-                val bytes = OANet.getOABytes(key)
+                val bytes = runCatching { OANet.getOABytes(key) }.getOrNull()
                 if (bytes == null || bytes.isEmpty()) {
                     failed.add(key)
                     return@withPermit null
@@ -911,12 +1240,13 @@ private object OAContactAvatarLoader {
                         BitmapFactory.Options().apply { inSampleSize = sample }
                     )
                 }.getOrNull()
-                if (bmp != null) {
+                if (bmp != null && !bmp.isRecycled) {
                     cache.put(key, bmp)
+                    bmp
                 } else {
                     failed.add(key)
+                    null
                 }
-                bmp
             }
         }
     }
@@ -927,7 +1257,7 @@ private fun OAContactAvatar(person: OAContactPerson, size: Dp = 42.dp) {
     val path = person.avatarPath
     var bitmap by remember(path) { mutableStateOf(OAContactAvatarLoader.cached(path)) }
     LaunchedEffect(path) {
-        if (bitmap == null && path.isNotBlank()) {
+        if ((bitmap == null || bitmap?.isRecycled == true) && path.isNotBlank()) {
             bitmap = OAContactAvatarLoader.load(path)
         }
     }
@@ -936,7 +1266,7 @@ private fun OAContactAvatar(person: OAContactPerson, size: Dp = 42.dp) {
         shape = CircleShape,
         color = MaterialTheme.colorScheme.primaryContainer
     ) {
-        val bmp = bitmap
+        val bmp = bitmap?.takeUnless { it.isRecycled }
         if (bmp != null) {
             Image(
                 bitmap = bmp.asImageBitmap(),

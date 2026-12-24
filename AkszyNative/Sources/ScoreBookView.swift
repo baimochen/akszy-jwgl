@@ -28,43 +28,34 @@ struct ScoreBookView: View {
 
     @State private var semesters: [(String, String)] = []
     @State private var selectedSemester = ""
+    @State private var keyword = ""
     @State private var courses: [CourseItem] = []
     @State private var loading = true
     @State private var error: String?
     @State private var sessionExpired = false
     @State private var activeRoster: RosterSelection?
+    @State private var copiedID: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Text("成绩登分册").font(AppFont.f(20, .bold))
-
-                if !semesters.isEmpty {
-                    Picker("学期", selection: $selectedSemester) {
-                        ForEach(semesters, id: \.0) { Text($0.1).tag($0.0) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text("成绩登分册").font(AppFont.f(20, .bold))
+                    filterBar
+                    Spacer()
+                    actionButtons
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("成绩登分册").font(AppFont.f(20, .bold))
+                        Spacer()
+                        actionButtons
                     }
-                    .labelsHidden()
-                    .frame(width: 145)
-                    .onChange(of: selectedSemester) { _, _ in Task { await fetchCourses() } }
+                    HStack {
+                        filterBar
+                        Spacer()
+                    }
                 }
-
-                if !loading && error == nil {
-                    Text("共 \(courses.count) 门开课")
-                        .font(AppFont.f(11)).foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button { onOpenWeb("/kbxx/cjdfccx") } label: {
-                    Label("网页模式", systemImage: "globe")
-                }
-                .buttonStyle(.bordered)
-
-                Button { Task { await fetchCourses() } } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .disabled(loading)
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
@@ -95,37 +86,7 @@ struct ScoreBookView: View {
                 ScrollView {
                     VStack(spacing: 10) {
                         ForEach(courses) { c in
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 8) {
-                                        Text(c.name).font(AppFont.f(14, .semibold))
-                                        Text(c.code).font(AppFont.f(10))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 6).padding(.vertical, 1)
-                                            .background(Color.primary.opacity(0.06), in: Capsule())
-                                        if !c.examType.isEmpty {
-                                            Text(c.examType).font(AppFont.f(10))
-                                                .foregroundStyle(.blue)
-                                                .padding(.horizontal, 6).padding(.vertical, 1)
-                                                .background(Color.blue.opacity(0.10), in: Capsule())
-                                        }
-                                    }
-                                    Text("\(c.klass) · 人数 \(c.studentCount) · \(c.attr)/\(c.nature) · \(c.hours) 学时 · 开课号 \(c.classID)")
-                                        .font(AppFont.f(11))
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer()
-                                Button("查看学生名单") {
-                                    activeRoster = RosterSelection(course: c, semester: selectedSemester)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(c.classID.isEmpty)
-                            }
-                            .padding(14)
-                            .background(PlatformColor.cardBg.opacity(0.65),
-                                        in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
+                            courseRow(c)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -137,6 +98,102 @@ struct ScoreBookView: View {
         .task { await bootstrap() }
         .sheet(item: $activeRoster) { sel in
             StudentRosterSheet(course: sel.course, semester: sel.semester)
+        }
+    }
+
+    private func courseRow(_ c: CourseItem) -> some View {
+        let isCopied = copiedID == c.classID
+        let copyColor: Color = isCopied ? .green : .secondary
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(c.name).font(AppFont.f(14, .semibold))
+                    if !c.code.isEmpty {
+                        badgePill(c.code, fg: .secondary, bg: Color.primary.opacity(0.06))
+                    }
+                    if !c.examType.isEmpty {
+                        badgePill(c.examType, fg: .blue, bg: Color.blue.opacity(0.10))
+                    }
+                }
+                Text("\(c.klass) · 人数 \(c.studentCount) · \(c.attr)/\(c.nature) · \(c.hours) 学时")
+                    .font(AppFont.f(11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !c.classID.isEmpty {
+                    Button {
+                        PlatformPasteboard.copy(c.classID)
+                        copiedID = c.classID
+                    } label: {
+                        Label(
+                            isCopied ? "已复制开课号 \(c.classID)" : "开课号 \(c.classID)",
+                            systemImage: isCopied ? "checkmark" : "doc.on.doc"
+                        )
+                        .font(AppFont.f(10))
+                        .foregroundStyle(copyColor)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Spacer()
+            Button("查看学生名单") {
+                activeRoster = RosterSelection(course: c, semester: selectedSemester)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(c.classID.isEmpty)
+        }
+        .padding(14)
+        .background(PlatformColor.cardBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
+    }
+
+    private func badgePill(_ text: String, fg: Color, bg: Color) -> some View {
+        Text(text)
+            .font(AppFont.f(10))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(bg, in: Capsule())
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            if !semesters.isEmpty {
+                Picker("学期", selection: $selectedSemester) {
+                    ForEach(semesters, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .labelsHidden()
+                .frame(width: 145)
+                .onChange(of: selectedSemester) { _, _ in Task { await fetchCourses() } }
+            }
+
+            TextField("课程/班级关键字", text: $keyword)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 120, maxWidth: 180)
+                .onSubmit { Task { await fetchCourses() } }
+
+            Button("查询") { Task { await fetchCourses() } }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+            if !loading && error == nil {
+                Text("共 \(courses.count) 门开课")
+                    .font(AppFont.f(11)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var actionButtons: some View {
+        HStack(spacing: 8) {
+            Button { onOpenWeb("/kbxx/cjdfccx") } label: {
+                Label("网页模式", systemImage: "globe")
+            }
+            .buttonStyle(.bordered)
+
+            Button { Task { await fetchCourses() } } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
+            .disabled(loading)
         }
     }
 
@@ -176,18 +233,45 @@ struct ScoreBookView: View {
         do {
             let html = try await Net.post("/jsxsd/kbxx/cjdfcxx", form: [
                 "xnxqid": selectedSemester,
-                "key": "",
+                "key": keyword.trimmingCharacters(in: .whitespacesAndNewlines),
             ])
             guard let t = HTMLTable.parse(html) else {
                 courses = []
                 return
             }
+            // 按表头名动态匹配列索引，避免服务端增删列导致错位
+            func colIdx(_ keys: [String], fallback: Int) -> Int {
+                if let hit = t.headers.firstIndex(where: { h in keys.contains(where: { h.contains($0) }) }) {
+                    return hit
+                }
+                return fallback
+            }
+            let iIdx = colIdx(["序号"], fallback: 0)
+            let iCode = colIdx(["课程编号", "课程代码"], fallback: 1)
+            let iName = colIdx(["课程名称"], fallback: 2)
+            let iGroup = colIdx(["教学班", "分组"], fallback: 3)
+            let iClassID = colIdx(["开课编号", "通知单号", "jx0404"], fallback: 4)
+            let iAttr = colIdx(["课程属性"], fallback: 5)
+            let iNature = colIdx(["课程性质"], fallback: 6)
+            let iExam = colIdx(["考核方式", "考试"], fallback: 7)
+            let iHours = colIdx(["学时"], fallback: 8)
+            let iKlass = colIdx(["上课班级", "班级"], fallback: 9)
+            let iCount = colIdx(["人数"], fallback: 10)
+
             courses = t.rows.compactMap { r in
-                guard r.count >= 11 else { return nil }
+                guard r.count >= 5 else { return nil }
                 return CourseItem(
-                    index: r[0], code: r[1], name: r[2], groupName: r[3],
-                    classID: r[4], attr: r[5], nature: r[6], examType: r[7],
-                    hours: r[8], klass: r[9], studentCount: r[10]
+                    index: r[safe: iIdx] ?? "",
+                    code: r[safe: iCode] ?? "",
+                    name: r[safe: iName] ?? "",
+                    groupName: r[safe: iGroup] ?? "",
+                    classID: r[safe: iClassID] ?? "",
+                    attr: r[safe: iAttr] ?? "",
+                    nature: r[safe: iNature] ?? "",
+                    examType: r[safe: iExam] ?? "",
+                    hours: r[safe: iHours] ?? "",
+                    klass: r[safe: iKlass] ?? "",
+                    studentCount: r[safe: iCount] ?? ""
                 )
             }
         } catch NetError.sessionExpired {
@@ -245,7 +329,7 @@ private struct StudentRosterSheet: View {
             }
         }
         .padding(18)
-        .desktopSheetFrame(width: 680, height: 540)
+        .desktopSheetFrame(width: 720, height: 560)
         .task { await load() }
     }
 
@@ -259,18 +343,29 @@ private struct StudentRosterSheet: View {
                 "jx0404id": course.classID,
                 "dyfs": mode,
             ])
+            var headers: [String] = []
             var rows: [[String]] = []
             for tr in HTMLTable.groupMatches("<tr[^>]*>([\\s\\S]*?)</tr>", html) {
                 guard tr.count > 1 else { continue }
+                let ths = HTMLTable.groupMatches("<th[^>]*>([\\s\\S]*?)</th>", tr[1])
+                    .map { HTMLTable.strip($0.count > 1 ? $0[1] : "") }
+                if headers.isEmpty && ths.count >= 3 && ths.contains(where: { $0.contains("学号") || $0.contains("姓名") }) {
+                    headers = ths
+                }
                 let tds = HTMLTable.groupMatches("<td[^>]*>([\\s\\S]*?)</td>", tr[1])
                     .map { HTMLTable.strip($0.count > 1 ? $0[1] : "") }
                 guard tds.count >= 3,
                       let seq = Int(tds[0]), seq > 0,
                       tds[1].count >= 6,
                       !tds[2].isEmpty else { continue }
-                rows.append([tds[0], tds[1], tds[2]])
+                rows.append(tds)
             }
-            table = HTMLTable(headers: ["序号", "学号", "姓名"], rows: rows, isEmptyResult: rows.isEmpty)
+            if headers.isEmpty {
+                let maxCols = rows.map(\.count).max() ?? 3
+                let defaults = ["序号", "学号", "姓名", "班级", "性别", "专业", "备注"]
+                headers = (0..<maxCols).map { $0 < defaults.count ? defaults[$0] : "列 \($0 + 1)" }
+            }
+            table = HTMLTable(headers: headers, rows: rows, isEmptyResult: rows.isEmpty)
         } catch {
             self.error = "读取名单失败：\(error.localizedDescription)"
         }

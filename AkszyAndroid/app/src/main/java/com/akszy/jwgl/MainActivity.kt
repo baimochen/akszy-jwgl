@@ -32,6 +32,7 @@ import com.akszy.jwgl.network.OAChatConversation
 import com.akszy.jwgl.service.NotificationHelper
 import com.akszy.jwgl.ui.academic.GenericAcademicScreen
 import com.akszy.jwgl.ui.academic.SettingsScreen
+import com.akszy.jwgl.ui.components.WebFallbackScreen
 import com.akszy.jwgl.ui.home.HomeScreen
 import com.akszy.jwgl.ui.hub.ModulesHubScreen
 import com.akszy.jwgl.ui.login.LoginScreen
@@ -48,6 +49,7 @@ import com.akszy.jwgl.viewmodel.MainViewModel
 
 sealed interface AppOverlayRoute {
     data class Academic(val title: String, val path: String) : AppOverlayRoute
+    data class WebPage(val title: String, val url: String) : AppOverlayRoute
     data class Lookup(val kind: LookupKind, val initialName: String = "", val autoQuery: Boolean = false) : AppOverlayRoute
     data class OAChat(val conv: OAChatConversation) : AppOverlayRoute
     data class OA(val dest: OADestination) : AppOverlayRoute
@@ -252,6 +254,7 @@ fun AkszyAppRoot(
             if (topOverlay != null) {
                 when (val r: AppOverlayRoute = topOverlay) {
                     is AppOverlayRoute.Academic -> GenericAcademicScreen(r.title, r.path) { popOverlay() }
+                    is AppOverlayRoute.WebPage -> WebFallbackScreen(r.title, r.url) { popOverlay() }
                     is AppOverlayRoute.Lookup -> LookupScreen(r.kind, r.initialName, r.autoQuery) { popOverlay() }
                     is AppOverlayRoute.OAChat -> OAChatThreadScreen(
                         conversation = r.conv,
@@ -271,7 +274,7 @@ fun AkszyAppRoot(
                     is AppOverlayRoute.OAEntry -> OAModuleDetailScreen(
                         entry = r.entry,
                         vm = vm,
-                        onOpenWeb = { url -> pushOverlay(AppOverlayRoute.Academic(r.entry.title, url)) },
+                        onOpenWeb = { url -> pushOverlay(AppOverlayRoute.WebPage(r.entry.title, url)) },
                         onBack = { popOverlay() }
                     )
                     is AppOverlayRoute.XG -> XGHubScreen(initialDest = r.dest, xgState = xg, vm = vm) { popOverlay() }
@@ -382,10 +385,13 @@ fun AkszyAppRoot(
                             onResetShortcuts = vm::resetCustomShortcuts,
                             onOpenShortcut = ::openShortcut,
                             onOpenAcademicItem = { item ->
-                                if (item.path.contains("jskb_list")) {
-                                    selectTab(2)
-                                } else {
-                                    pushOverlay(AppOverlayRoute.Academic(item.name, item.path))
+                                when {
+                                    item.path.contains("jskb_list") -> selectTab(2)
+                                    item.path.contains("kbxx_teacher") -> pushOverlay(AppOverlayRoute.Lookup(LookupKind.TEACHER))
+                                    item.path.contains("kbxx_xzb") -> pushOverlay(AppOverlayRoute.Lookup(LookupKind.CLASS))
+                                    item.path.contains("kbxx_classroom") -> pushOverlay(AppOverlayRoute.Lookup(LookupKind.CLASSROOM))
+                                    item.path.contains("kbxx_kc") -> pushOverlay(AppOverlayRoute.Lookup(LookupKind.COURSE))
+                                    else -> pushOverlay(AppOverlayRoute.Academic(item.name, item.path))
                                 }
                             },
                             onOpenOADest = { d ->

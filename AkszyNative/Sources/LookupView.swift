@@ -209,6 +209,11 @@ struct LookupView: View {
                 }
                 .labelsHidden()
                 .frame(width: 124)
+                .onChange(of: selectedSemester) { _, _ in
+                    if !name.trimmingCharacters(in: .whitespaces).isEmpty && !table.courses.isEmpty {
+                        Task { await query() }
+                    }
+                }
             }
 
             TextField(placeholder, text: $name)

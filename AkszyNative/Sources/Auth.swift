@@ -190,6 +190,22 @@ final class Auth: ObservableObject {
         phase = .ready
     }
 
+    /// 供学工/OA 快速验证码续期后就地更新会话（不退回登录页）
+    func applyRefreshedCookies(_ map: [String: String], username: String) {
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        CookieFile.save(map, username: user.isEmpty ? nil : user)
+        client = AkszyCASClient(cookies: map)
+        cookieCount = map.count
+        if !user.isEmpty {
+            Credentials.remember(username: user)
+            setActiveUsername(user)
+        } else {
+            OANet.reloadForActiveAccount()
+            XGNet.reloadForActiveAccount()
+        }
+        lastKeepAliveAt = Date()
+    }
+
     /// 多账号切换：使用隔离续期校验目标账号 Cookie，避免写串旧账号文件；断网时保留当前会话并提示失败
     func switchAccount(to target: String) async -> Bool {
         let cached = CookieFile.loadAccount(target)

@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// 教室借用申请 & 借用记录原生页（安全只读：支持查借用记录与可用空闲教室筛选，绝不真实提交借用单）
+/// 教室借用申请 & 借用记录原生页（支持查看借用记录、筛选全部空闲教室、下钻详情及口令解锁后的申请表单）
 struct ClassroomBorrowView: View {
     enum Tab: String, CaseIterable {
         case records = "借用记录"
-        case apply = "可用教室查询（安全预览）"
+        case apply = "可用教室查询"
     }
 
     @EnvironmentObject var auth: Auth
@@ -16,16 +16,31 @@ struct ClassroomBorrowView: View {
     @State private var selectedSemester = ""
 
     @State private var recordsTable = HTMLTable()
-    @State private var applyTable = HTMLTable()
+    @State private var applyTableFull = HTMLTable()
+    @State private var showAllApplyRows = false
     @State private var loading = true
     @State private var error: String?
     @State private var sessionExpired = false
+    @State private var drilldown: DrilldownTarget?
 
     // 借用筛选（对应 jsjy_query）
     @State private var campuses: [(String, String)] = [("", "全部校区")]
     @State private var selectedCampus = ""
     @State private var roomTypes: [(String, String)] = [("", "全部类型")]
     @State private var selectedRoomType = ""
+
+    private var activeApplyTable: HTMLTable {
+        if showAllApplyRows || applyTableFull.rows.count <= 200 {
+            return applyTableFull
+        }
+        return HTMLTable(
+            headers: applyTableFull.headers,
+            rows: Array(applyTableFull.rows.prefix(200)),
+            cellLinks: Array(applyTableFull.cellLinks.prefix(200)),
+            cellActionLinks: Array(applyTableFull.cellActionLinks.prefix(200)),
+            isEmptyResult: applyTableFull.isEmptyResult
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -52,23 +67,22 @@ struct ClassroomBorrowView: View {
             .padding(.top, 16)
 
             if tab == .apply {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        applyNotice
-                        Spacer()
-                        applyFilters
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        applyNotice
-                        HStack {
-                            applyFilters
-                            Spacer()
+                ReadOnlySafetyBanner(message: "安全只读模式：可按校区与教室类型查询全部场地并点开详情预览；如需真实提交借用单，请切换「网页模式」或解锁隐藏口令。") {
+                    onOpenWeb("/kbxx/jsjy_query")
+                }
+                .padding(.horizontal, 20)
+
+                HStack(spacing: 8) {
+                    applyFilters
+                    Spacer()
+                    if applyTableFull.rows.count > 200 {
+                        Button(showAllApplyRows ? "仅显示前 200 行" : "加载全部（共 \(applyTableFull.rows.count) 行）") {
+                            showAllApplyRows.toggle()
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 20)
             }
 
@@ -88,13 +102,17 @@ struct ClassroomBorrowView: View {
                 }.frame(maxWidth: .infinity)
                 Spacer()
             } else {
-                let activeTable = tab == .records ? recordsTable : applyTable
+                let activeTable = tab == .records ? recordsTable : activeApplyTable
                 NativeTableView(
                     title: tab == .records ? "教室借用记录" : "可用教室列表",
                     table: activeTable,
                     showHeader: false,
                     searchable: true,
-                    exportable: true
+                    exportable: true,
+                    onRefresh: { Task { await loadCurrentTab() } },
+                    onOpenLink: { href, linkTitle in
+                        drilldown = DrilldownTarget(title: linkTitle, path: href)
+                    }
                 )
                 .padding(.horizontal, 20)
                 .padding(.bottom, 12)
@@ -109,6 +127,9 @@ struct ClassroomBorrowView: View {
             tab = newTab
             Task { await loadCurrentTab() }
         }
+        .sheet(item: $drilldown) { target in
+            RemoteDrilldownSheet(target: target, onOpenWeb: onOpenWeb)
+        }
     }
 
     private var tabAndSemPickers: some View {
@@ -118,7 +139,7 @@ struct ClassroomBorrowView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 245)
+            .frame(width: 220)
             .onChange(of: tab) { _, _ in Task { await loadCurrentTab() } }
 
             if !semesters.isEmpty {
@@ -146,15 +167,6 @@ struct ClassroomBorrowView: View {
             }
             .buttonStyle(.bordered)
             .disabled(loading)
-        }
-    }
-
-    private var applyNotice: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "shield.lefthalf.filled").foregroundStyle(.blue)
-            Text("安全只读模式：可按校区与教室类型查询教学场地；如需真实提交请点「网页模式」。")
-                .font(AppFont.f(11)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -225,6 +237,7 @@ struct ClassroomBorrowView: View {
         loading = true
         error = nil
         sessionExpired = false
+        showAllApplyRows = false
         defer { loading = false }
         do {
             let html = try await Net.post("/jsxsd/kbxx/jsjy_query2", form: [
@@ -232,13 +245,7 @@ struct ClassroomBorrowView: View {
                 "xqid": selectedCampus,
                 "jslx": selectedRoomType,
             ])
-            if let parsed = HTMLTable.parse(html) {
-                // 截断超大规模全量表至前 200 行以保持流畅，保留筛选与导出
-                let limited = parsed.rows.count > 200 ? Array(parsed.rows.prefix(200)) : parsed.rows
-                applyTable = HTMLTable(headers: parsed.headers, rows: limited, isEmptyResult: limited.isEmpty)
-            } else {
-                applyTable = HTMLTable(isEmptyResult: true)
-            }
+            applyTableFull = HTMLTable.parse(html) ?? HTMLTable(isEmptyResult: true)
         } catch NetError.sessionExpired {
             sessionExpired = true
             error = NetError.sessionExpired.localizedDescription

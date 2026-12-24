@@ -56,10 +56,13 @@ enum OAWorkflowScope: String, Hashable {
 
     var apiScope: String {
         switch self {
-        case .doing, .copy, .supervise, .proxy, .center: return "doing"
+        case .doing, .center: return "doing"
         case .done: return "done"
         case .mine: return "mine"
         case .complete: return "complete"
+        case .copy: return "copy"
+        case .supervise: return "supervise"
+        case .proxy: return "proxy"
         }
     }
 
@@ -69,7 +72,10 @@ enum OAWorkflowScope: String, Hashable {
         case .done: return "#/center/done"
         case .mine: return "#/center/mine"
         case .complete: return "#/center/complete"
-        case .copy, .supervise, .proxy, .center: return "#/center"
+        case .copy: return "#/center/copy"
+        case .supervise: return "#/center/supervise"
+        case .proxy: return "#/center/proxy"
+        case .center: return "#/center"
         }
     }
 }
@@ -199,6 +205,117 @@ struct OAMessageGroupItem: Identifiable {
     let id: String
     let title: String
     let count: Int
+}
+
+struct OAAttachmentItem: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let url: URL
+    let sizeText: String
+    let typeLabel: String
+}
+
+struct OADetailKV: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let value: String
+}
+
+struct OARowDetailPayload {
+    var title: String
+    var subtitle: String = ""
+    var bodyText: String = ""
+    var fields: [OADetailKV] = []
+    var attachments: [OAAttachmentItem] = []
+    var sourceLabel: String = "列表字段摘要"
+    var isFallback: Bool = true
+    var deepLinkURL: URL? = nil
+    var extraMeta: [String: String] = [:]
+}
+
+enum OAWorkbenchActionKind: String, CaseIterable, Identifiable {
+    case approve
+    case reject
+    case forward
+    case markRead
+    case delete
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .approve: return "同意"
+        case .reject: return "退回"
+        case .forward: return "转发"
+        case .markRead: return "标已读"
+        case .delete: return "删除"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .approve: return "checkmark.circle.fill"
+        case .reject: return "arrow.uturn.backward.circle.fill"
+        case .forward: return "arrowshape.turn.up.right.fill"
+        case .markRead: return "envelope.open.fill"
+        case .delete: return "trash.fill"
+        }
+    }
+
+    var isDestructive: Bool {
+        self == .reject || self == .delete
+    }
+
+    var tint: Color {
+        switch self {
+        case .approve: return .green
+        case .reject: return .orange
+        case .forward: return .blue
+        case .markRead: return .teal
+        case .delete: return .red
+        }
+    }
+
+    var needsComment: Bool {
+        self == .approve || self == .reject || self == .forward
+    }
+
+    var confirmTitle: String {
+        switch self {
+        case .approve: return "确认同意并提交？"
+        case .reject: return "确认退回此流程？"
+        case .forward: return "确认转发此流程？"
+        case .markRead: return "确认标记为已读？"
+        case .delete: return "确认删除此记录？"
+        }
+    }
+}
+
+extension OAModuleRoute {
+    var workbenchItemId: String {
+        switch self {
+        case .workflow(let s):
+            switch s {
+            case .doing: return "doing"
+            case .done: return "done"
+            case .mine: return "mine"
+            case .complete: return "complete"
+            case .copy: return "copy"
+            case .supervise: return "supervise"
+            case .proxy: return "proxy"
+            case .center: return "wfCenter"
+            }
+        case .createWorkflow: return "createWf"
+        case .news: return "news"
+        case .docs(let isAll): return isAll ? "sysDoc" : "docs"
+        case .createDoc: return "createDoc"
+        case .cloudDrive: return "drive"
+        case .cowork: return "cowork"
+        case .email: return "email"
+        case .schedule: return "schedule"
+        case .meeting: return "meeting"
+        }
+    }
 }
 
 @MainActor
@@ -596,6 +713,598 @@ final class OAStore: ObservableObject {
         let res = try await OANet.postOAJSON("/api/meeting/calendar/getData", form: [:])
         let list = (res["mobileEvents"] as? [[String: Any]]) ?? (res["events"] as? [[String: Any]]) ?? []
         return list.enumerated().map { idx, raw in toTableRow(raw, fallbackId: "mt-\(idx)") }
+    }
+
+    // MARK: - 云盘与新建文档模板
+
+    func fetchCloudDriveItems(folderId: String? = nil) async throws -> [OATableRow] {
+        let fid = (folderId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var encodedFid = fid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fid
+        if encodedFid.isEmpty { encodedFid = "0" }
+
+        // 优先尝试泛微 Ecology 9 网盘/云盘 REST 接口
+        let candidatePaths: [String] = [
+            "/api/doc/networkdisk/list?folderId=\(encodedFid)&page=1&pageSize=40",
+            "/api/doc/networkdisk/getFiles?folderId=\(encodedFid)&current=1&pageSize=40",
+            "/api/doc/category/getCategoryList?parentid=\(encodedFid)&ismobile=1",
+        ]
+        for path in candidatePaths {
+            if let res = try? await OANet.getOAJSON(path) {
+                let rawList = extractFirstDictArray(res, keys: ["datas", "list", "files", "items", "result"])
+                if !rawList.isEmpty {
+                    return rawList.enumerated().map { idx, raw in
+                        var row = toTableRow(raw, fallbackId: "drive-\(encodedFid)-\(idx)")
+                        var f = row.fields
+                        if f["isFolder"] == nil {
+                            let isDir = stringVal(raw["isFolder"] ?? raw["isfolder"] ?? raw["isDir"]).lowercased()
+                            let typeStr = stringVal(raw["type"] ?? raw["filetype"] ?? raw["nodeType"]).lowercased()
+                            if isDir == "1" || isDir == "true" || typeStr.contains("folder") || typeStr.contains("dir") || path.contains("category") {
+                                f["isFolder"] = "1"
+                            } else {
+                                f["isFolder"] = "0"
+                            }
+                        }
+                        if f["folderId"] == nil {
+                            let nextId = stringVal(raw["folderId"] ?? raw["id"] ?? raw["categoryid"])
+                            if !nextId.isEmpty { f["folderId"] = nextId }
+                        }
+                        f["_source"] = "networkdisk"
+                        row = OATableRow(id: row.id, fields: f)
+                        return row
+                    }
+                }
+            }
+        }
+
+        // 若校内云盘独立部署于 share.akszy.com，则回退展示 OA 可读文档库并明确标注回退来源
+        let docs = try await fetchDocs(allDocs: false)
+        return docs.map { doc in
+            var f = doc.fields
+            f["isFolder"] = "0"
+            f["_cloudFallback"] = "1"
+            if f["typename"] == nil {
+                f["typename"] = f["seccategoryname"] ?? "OA 文档回退"
+            }
+            return OATableRow(id: doc.id, fields: f)
+        }
+    }
+
+    func fetchDocTemplates() async throws -> [OATableRow] {
+        // 尝试泛微新建文档分类 / 模板接口
+        let paths = [
+            "/api/doc/add/getDocTemplates?ismobile=1",
+            "/api/doc/seccategory/getSecCategoryList?ismobile=1",
+            "/api/doc/category/list?type=create&ismobile=1",
+        ]
+        for path in paths {
+            if let res = try? await OANet.getOAJSON(path) {
+                let rawList = extractFirstDictArray(res, keys: ["datas", "list", "templates", "items", "result"])
+                if !rawList.isEmpty {
+                    return rawList.enumerated().map { idx, raw in
+                        var f = toTableRow(raw, fallbackId: "tpl-\(idx)").fields
+                        if f["category"] == nil {
+                            f["category"] = f["typename"] ?? f["parentName"] ?? f["maincategoryname"] ?? "通用文档"
+                        }
+                        if f["title"] == nil {
+                            f["title"] = f["name"] ?? f["templatename"] ?? f["docsubject"] ?? "文档模板 #\(idx + 1)"
+                        }
+                        f["_source"] = "server"
+                        return OATableRow(id: f["id"] ?? "tpl-\(idx)", fields: f)
+                    }
+                }
+            }
+        }
+
+        // 尝试从系统文档抽样提取真实分类，并合并学校常用标准文档模板
+        var rows: [OATableRow] = []
+        if let docs = try? await fetchDocs(allDocs: true), !docs.isEmpty {
+            var seen = Set<String>()
+            for doc in docs {
+                let cat = doc.firstValue(for: ["seccategoryname", "typename", "category", "maincategoryname"])
+                if !cat.isEmpty && seen.insert(cat).inserted && rows.count < 8 {
+                    rows.append(OATableRow(id: "cat-\(rows.count)", fields: [
+                        "title": "\(cat)（参考模板）",
+                        "category": cat,
+                        "summary": "来源于学校 OA 现有文档目录「\(cat)」，可在网页编辑器中基于该目录新建文档。",
+                        "creater": doc.firstValue(for: ["creater", "creatername", "owner"]),
+                        "doclastmoddate": doc.firstValue(for: ["doclastmoddate", "createdate"]),
+                        "_templateFallback": "1",
+                    ]))
+                }
+            }
+        }
+
+        let builtIns: [(String, String, String, String)] = [
+            ("tpl-notice", "通知公告标准模板", "通知公告", "标题：关于____的通知\n主送单位：各学院、各部门\n\n一、工作目标\n二、具体安排与时间节点\n三、工作要求与联系人\n\n阿克苏职业技术学院\n____年__月__日"),
+            ("tpl-request", "校内工作请示模板", "公文", "标题：关于____的请示\n主送领导/部门：\n\n一、基本情况与背景\n二、拟请示事项及理由\n三、经费/资源需求说明\n\n妥否，请批示。"),
+            ("tpl-report", "阶段工作报告模板", "工作总结", "标题：____阶段工作情况报告\n\n一、主要工作完成情况\n二、存在问题与原因分析\n三、下一步工作计划与建议"),
+            ("tpl-minutes", "会议纪要模板", "会议管理", "会议名称：\n会议时间：\n会议地点：\n主持人：\n参会人员：\n记录人：\n\n一、议题审议情况\n二、会议决定与分工\n三、落实期限与督办人"),
+            ("tpl-teach", "教学教务方案模板", "教学教务", "方案名称：\n适用专业/年级：\n牵头教研室：\n\n一、指导思想与教学目标\n二、课程与实训安排\n三、考核评价标准\n四、质量保障措施"),
+            ("tpl-summary", "年度/学期总结模板", "工作总结", "标题：____学期/年度工作总结\n\n一、核心业绩与亮点\n二、数据指标完成情况\n三、不足之处与改进措施\n四、下一周期重点任务"),
+        ]
+        for (id, title, cat, outline) in builtIns {
+            rows.append(OATableRow(id: id, fields: [
+                "title": title,
+                "category": cat,
+                "summary": "标准化公文与教务文档提纲，支持一键复制或跳转 OA 网页编辑器新建。",
+                "outline": outline,
+                "_templateFallback": "1",
+            ]))
+        }
+        return rows
+    }
+
+    // MARK: - 工作台行详情拉取（带优雅降级回退）
+
+    func fetchRowDetail(itemId: String, row: OATableRow) async -> OARowDetailPayload {
+        let baseTitle = row.firstValue(for: [
+            "requestname", "requestnamenew", "subject", "docsubject",
+            "title", "name", "workflowname", "coworkname"
+        ])
+        let resolvedTitle = baseTitle.isEmpty ? "记录 #\(row.id)" : baseTitle
+        let deepLink = defaultDeepLink(itemId: itemId, row: row)
+        var payload = OARowDetailPayload(
+            title: resolvedTitle,
+            subtitle: buildRowSubtitle(row),
+            bodyText: row.firstValue(for: ["content", "summary", "outline", "remark", "description", "memo", "note"]),
+            fields: buildFallbackKVs(from: row),
+            attachments: extractAttachments(from: row.fields),
+            sourceLabel: "列表字段摘要",
+            isFallback: true,
+            deepLinkURL: deepLink,
+            extraMeta: row.fields
+        )
+
+        let id = resolveDetailIdentifier(itemId: itemId, row: row)
+        guard !id.isEmpty, let encId = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return payload
+        }
+
+        let isWorkflow = ["doing", "done", "mine", "complete", "copy", "proxy", "supervise", "wfCenter"].contains(itemId)
+        let isDoc = ["docs", "sysDoc", "drive"].contains(itemId)
+        let isNews = itemId == "news"
+        let isEmail = itemId == "email"
+        let isCowork = itemId == "cowork"
+        let isSchedule = itemId == "schedule"
+        let isMeeting = itemId == "meeting"
+
+        var candidateEndpoints: [String] = []
+        if isWorkflow {
+            candidateEndpoints = [
+                "/api/workflow/reqform/loadForm?requestid=\(encId)&ismobile=1",
+                "/api/workflow/reqform/requestLog?requestid=\(encId)&pageSize=15&current=1",
+            ]
+        } else if isEmail {
+            candidateEndpoints = [
+                "/api/email/view/mailDetail?mailId=\(encId)",
+                "/api/email/view/info?id=\(encId)",
+                "/api/email/view/getMailContent?mailid=\(encId)",
+            ]
+        } else if isNews {
+            candidateEndpoints = [
+                "/api/doc/news/detail?id=\(encId)",
+                "/api/doc/detail/viewDoc?id=\(encId)",
+                "/api/doc/mobile/docinfo?id=\(encId)",
+            ]
+        } else if isDoc {
+            candidateEndpoints = [
+                "/api/doc/detail/viewDoc?id=\(encId)",
+                "/api/doc/mobile/docinfo?id=\(encId)",
+            ]
+        } else if isCowork {
+            candidateEndpoints = [
+                "/api/cowork/base/getCoworkDetail?id=\(encId)",
+                "/api/cowork/discuss/getCoworkDiscussList?id=\(encId)&pagesize=15&pageNum=1",
+            ]
+        } else if isSchedule {
+            candidateEndpoints = [
+                "/api/workplan/calendar/viewPlan?id=\(encId)",
+                "/api/workplan/detail/getPlan?id=\(encId)",
+            ]
+        } else if isMeeting {
+            candidateEndpoints = [
+                "/api/meeting/base/view?id=\(encId)",
+                "/api/meeting/detail/getData?id=\(encId)",
+            ]
+        }
+
+        var gotOnlineData = false
+        var mergedFields: [String: String] = row.fields
+        var bodyParts: [String] = []
+        var fetchedAttachments: [OAAttachmentItem] = payload.attachments
+
+        for path in candidateEndpoints {
+            guard let json = try? await OANet.getOAJSON(path) else { continue }
+            // 检查是否为空错误包或未登录状态
+            let err = stringVal(json["errorCode"])
+            if !err.isEmpty && err != "0" && err != "200" { continue }
+
+            var hitInThisEndpoint = false
+
+            if path.contains("requestLog") {
+                let logs = extractFirstDictArray(json, keys: ["log_loglist", "datas", "list", "result"])
+                if !logs.isEmpty {
+                    let logLines = logs.prefix(12).compactMap { log -> String? in
+                        let op = stripHTML(stringVal(log["operatorName"] ?? log["operator"] ?? log["lastname"]))
+                        let node = stripHTML(stringVal(log["nodeName"] ?? log["nodename"]))
+                        let time = stripHTML(stringVal(log["operateDate"] ?? log["operatedate"]))
+                        let remark = stripHTML(stringVal(log["remark"] ?? log["logcontent"]))
+                        let head = [op, node, time].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if head.isEmpty && remark.isEmpty { return nil }
+                        return remark.isEmpty ? head : "\(head)\n\(remark)"
+                    }
+                    if !logLines.isEmpty {
+                        bodyParts.append("【流转与签字意见】\n" + logLines.joined(separator: "\n\n"))
+                        hitInThisEndpoint = true
+                    }
+                }
+            } else if path.contains("getCoworkDiscussList") {
+                let list = extractFirstDictArray(json, keys: ["datas", "list", "result"])
+                if !list.isEmpty {
+                    let lines = list.prefix(15).compactMap { d -> String? in
+                        let who = stripHTML(stringVal(d["discussantName"] ?? d["createrName"] ?? d["creator"]))
+                        let time = stripHTML(stringVal(d["createdate"] ?? d["createtime"]))
+                        let content = stripHTML(stringVal(d["remark"] ?? d["content"]))
+                        if content.isEmpty { return nil }
+                        let head = [who, time].filter { !$0.isEmpty }.joined(separator: " · ")
+                        return head.isEmpty ? content : "\(head)\n\(content)"
+                    }
+                    if !lines.isEmpty {
+                        bodyParts.append("【协作讨论】\n" + lines.joined(separator: "\n\n"))
+                        hitInThisEndpoint = true
+                    }
+                }
+            } else {
+                let dicts = unwrapDetailDicts(json)
+                for d in dicts {
+                    for (k, v) in d {
+                        let s = stripHTML(stringVal(v))
+                        if !s.isEmpty && s.count < 3000 {
+                            if mergedFields[k] == nil || mergedFields[k]!.isEmpty {
+                                mergedFields[k] = s
+                            }
+                        }
+                    }
+                    for bodyKey in ["doccontent", "newscontent", "content", "mailcontent", "remark", "description", "summary", "text"] {
+                        if let raw = d[bodyKey] {
+                            let clean = stripHTMLWithNewlines(stringVal(raw))
+                            if clean.count > 6 && !bodyParts.contains(clean) {
+                                bodyParts.append(clean)
+                                hitInThisEndpoint = true
+                            }
+                        }
+                    }
+                    // 提取常见元数据用于写操作（如 workflowid / nodeid）
+                    if let params = d["params"] as? [String: Any] {
+                        for mk in ["workflowid", "nodeid", "lastnodeid", "requestid", "isremark", "currentnodetype"] {
+                            let mv = stringVal(params[mk])
+                            if !mv.isEmpty { mergedFields[mk] = mv }
+                        }
+                    }
+                    let nestedAtts = extractAttachmentsFromJSON(d)
+                    for att in nestedAtts where !fetchedAttachments.contains(where: { $0.url == att.url && $0.name == att.name }) {
+                        fetchedAttachments.append(att)
+                        hitInThisEndpoint = true
+                    }
+                }
+                // 兼容 loadForm 的 maindata 字段结构
+                if let mainData = json["maindata"] as? [String: Any] {
+                    for (_, v) in mainData {
+                        if let fieldObj = v as? [String: Any] {
+                            let val = stripHTML(stringVal(fieldObj["value"] ?? fieldObj["specialobj"]))
+                            if !val.isEmpty {
+                                hitInThisEndpoint = true
+                                if val.count > 60 && !bodyParts.contains(val) {
+                                    bodyParts.append(val)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if hitInThisEndpoint {
+                gotOnlineData = true
+            }
+        }
+
+        // 若 JSON 接口未命中正文，且 deepLink 不是 SPA #/ 空壳，则尝试解析 HTML 正文
+        if !gotOnlineData, let link = deepLink, link.host == OANet.oaBase.host,
+           !link.absoluteString.contains("#/") {
+            if let (data, resp) = try? await OANet.follow(link), resp.statusCode == 200,
+               let html = String(data: data, encoding: .utf8),
+               !isSPAShellHTML(html) {
+                let extracted = stripHTMLWithNewlines(html)
+                if extracted.count > 40 {
+                    bodyParts.append(String(extracted.prefix(2400)))
+                    gotOnlineData = true
+                }
+            }
+        }
+
+        payload.extraMeta = mergedFields
+        let mergedRow = OATableRow(id: row.id, fields: mergedFields)
+        payload.fields = buildFallbackKVs(from: mergedRow)
+        payload.attachments = fetchedAttachments
+        if !bodyParts.isEmpty {
+            payload.bodyText = bodyParts.joined(separator: "\n\n")
+        }
+        if gotOnlineData {
+            payload.isFallback = false
+            payload.sourceLabel = "在线实时详情"
+        } else {
+            payload.isFallback = true
+            payload.sourceLabel = "列表字段摘要（接口未返回完整正文）"
+        }
+        return payload
+    }
+
+    // MARK: - AppSafetyUnlock 门禁写操作
+
+    func performWorkbenchAction(itemId: String, row: OATableRow, action: String, comment: String) async throws -> String {
+        guard AppSafetyUnlock.shared.isUnlocked else {
+            throw OANetError.badResponse("当前处于只读安全保护状态，请先解锁写操作或使用网页模式办理。")
+        }
+
+        let trimmedComment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isWorkflow = ["doing", "done", "mine", "complete", "copy", "proxy", "supervise", "wfCenter"].contains(itemId)
+        let isEmail = itemId == "email"
+
+        if isWorkflow {
+            let reqId = row.firstValue(for: ["requestid", "requestId", "id"])
+            guard !reqId.isEmpty else {
+                throw OANetError.badResponse("缺少 requestid，无法执行流程操作")
+            }
+            var wfId = row.firstValue(for: ["workflowid", "workflowId"])
+            var nodeId = row.firstValue(for: ["nodeid", "currentnodeid"])
+
+            if wfId.isEmpty || nodeId.isEmpty {
+                let detail = await fetchRowDetail(itemId: itemId, row: row)
+                if wfId.isEmpty { wfId = detail.extraMeta["workflowid"] ?? "" }
+                if nodeId.isEmpty { nodeId = detail.extraMeta["nodeid"] ?? detail.extraMeta["currentnodeid"] ?? "" }
+            }
+
+            switch action {
+            case OAWorkbenchActionKind.approve.rawValue, OAWorkbenchActionKind.reject.rawValue:
+                let src = action == "approve" ? "submit" : "reject"
+                var form: [String: String] = [
+                    "requestid": reqId,
+                    "src": src,
+                    "remark": trimmedComment.isEmpty ? (action == "approve" ? "同意" : "退回修改") : trimmedComment,
+                    "ismobile": "1",
+                ]
+                if !wfId.isEmpty { form["workflowid"] = wfId }
+                if !nodeId.isEmpty { form["nodeid"] = nodeId }
+                let res = try await OANet.postOAJSON("/api/workflow/reqform/requestOperation", form: form, allowRetryOnAuth: false)
+                try ensureOAWriteSucceeded(res, fallbackError: action == "approve" ? "流程提交同意失败，请在网页模式确认必填字段" : "流程退回失败，请在网页模式办理")
+                return action == "approve" ? "已提交同意意见" : "已退回此流程"
+
+            case OAWorkbenchActionKind.forward.rawValue:
+                throw OANetError.badResponse("转发流程需选择具体接收人员，请在网页模式办理转发。")
+
+            case OAWorkbenchActionKind.delete.rawValue:
+                let res = try await OANet.postOAJSON(
+                    "/api/workflow/reqform/doDelete",
+                    form: ["requestid": reqId, "ismobile": "1"],
+                    allowRetryOnAuth: false
+                )
+                try ensureOAWriteSucceeded(res, fallbackError: "当前流程状态不支持删除，请在网页模式确认权限")
+                return "已删除流程记录"
+
+            default:
+                throw OANetError.badResponse("不支持的流程操作：\(action)")
+            }
+        }
+
+        if isEmail {
+            let mailId = row.firstValue(for: ["mailid", "mailId", "id"])
+            guard !mailId.isEmpty else {
+                throw OANetError.badResponse("缺少邮件 ID")
+            }
+            switch action {
+            case OAWorkbenchActionKind.markRead.rawValue:
+                let res = try await OANet.postOAJSON(
+                    "/api/email/list/updateReadStatus",
+                    form: ["mailIds": mailId, "isRead": "1", "folderid": "0"],
+                    allowRetryOnAuth: false
+                )
+                try ensureOAWriteSucceeded(res, fallbackError: "标记已读失败，请在网页模式查看")
+                return "已标记为已读"
+
+            case OAWorkbenchActionKind.delete.rawValue:
+                let res = try await OANet.postOAJSON(
+                    "/api/email/list/delete",
+                    form: ["mailIds": mailId, "folderid": "0"],
+                    allowRetryOnAuth: false
+                )
+                try ensureOAWriteSucceeded(res, fallbackError: "删除邮件失败，请在网页模式处理")
+                return "已删除该邮件"
+
+            default:
+                throw OANetError.badResponse("不支持的邮件操作：\(action)")
+            }
+        }
+
+        throw OANetError.badResponse("该模块写操作暂仅支持网页模式办理。")
+    }
+
+    private func ensureOAWriteSucceeded(_ res: [String: Any], fallbackError: String) throws {
+        let status = stringVal(res["status"] ?? res["type"] ?? res["code"]).lowercased()
+        let apiStatus = res["api_status"] as? Bool
+        let flag = res["flag"] as? Bool
+        let ok = status == "1" || status == "true" || status == "success" || status == "200" || apiStatus == true || flag == true
+        if !ok {
+            let msg = stripHTML(stringVal(res["msg"] ?? res["message"] ?? res["errMsg"] ?? res["detail"]))
+            throw OANetError.badResponse(msg.isEmpty ? fallbackError : msg)
+        }
+    }
+
+    private func resolveDetailIdentifier(itemId: String, row: OATableRow) -> String {
+        switch itemId {
+        case "doing", "done", "mine", "complete", "copy", "proxy", "supervise", "wfCenter":
+            return row.firstValue(for: ["requestid", "requestId", "id"])
+        case "email":
+            return row.firstValue(for: ["mailid", "mailId", "id"])
+        case "docs", "sysDoc", "news", "drive":
+            return row.firstValue(for: ["docid", "id"])
+        default:
+            return row.firstValue(for: ["id", "requestid", "docid"])
+        }
+    }
+
+    private func defaultDeepLink(itemId: String, row: OATableRow) -> URL? {
+        let base = OANet.oaBase.absoluteString
+        let reqId = row.firstValue(for: ["requestid", "requestId"])
+        if ["doing", "done", "mine", "complete", "copy", "proxy", "supervise", "wfCenter"].contains(itemId), !reqId.isEmpty {
+            return URL(string: "\(base)/spa/workflow/static4mobile/index.html#/req?requestid=\(reqId)")
+        }
+        let docId = row.firstValue(for: ["docid", "id"])
+        if ["docs", "sysDoc", "news", "drive"].contains(itemId), !docId.isEmpty {
+            if itemId == "drive" && row.fields["_cloudFallback"] != "1" {
+                return URL(string: "https://share.akszy.com/sso")
+            }
+            return URL(string: "\(base)/spa/document/index.jsp?id=\(docId)")
+        }
+        if itemId == "email", !docId.isEmpty {
+            return URL(string: "\(base)/spa/email/static4mobile/index.html#/view?id=\(docId)")
+        }
+        return nil
+    }
+
+    private func buildRowSubtitle(_ row: OATableRow) -> String {
+        [
+            row.firstValue(for: ["creater", "creatername", "creator", "sendname", "owner"]),
+            row.firstValue(for: ["workflowname", "typename", "currentnodename", "category"]),
+            row.firstValue(for: ["createdate", "senddate", "begindate", "doclastmoddate", "lastdiscussant"]),
+        ].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private static let detailFieldLabels: [String: String] = [
+        "requestid": "流程 ID", "requestname": "流程标题", "requestnamenew": "流程标题",
+        "workflowname": "流程类型", "creater": "创建人", "creatername": "创建人",
+        "creator": "创建人", "createdate": "创建日期", "createtime": "创建时间",
+        "currentnodename": "当前节点", "unoperators": "未操作者", "receivetime": "接收时间",
+        "receivedate": "接收日期", "subject": "主题", "docsubject": "文档标题",
+        "sendname": "发件人", "senddate": "发送日期", "from": "发件人", "to": "收件人",
+        "begindate": "开始日期", "begintime": "开始时间", "enddate": "结束日期",
+        "endtime": "结束时间", "doclastmoddate": "最后修改", "owner": "负责人",
+        "status": "状态", "typename": "分类", "seccategoryname": "目录",
+        "category": "分类", "coworkname": "协作名称", "address": "地点",
+        "roomname": "会议室", "location": "地点", "participants": "参与人",
+        "lastdiscussant": "最后回复", "filesize": "文件大小", "requestmark": "流程编号",
+        "currentstatus": "当前状态", "urgent": "紧急程度", "isurgent": "是否加急",
+    ]
+
+    private func buildFallbackKVs(from row: OATableRow) -> [OADetailKV] {
+        row.fields
+            .filter { k, v in
+                let lk = k.lowercased()
+                return !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !lk.hasSuffix("span")
+                    && !lk.hasPrefix("_")
+                    && !["doccontent", "newscontent", "mailcontent", "content", "outline"].contains(lk)
+                    && v.count <= 260
+            }
+            .sorted { $0.key < $1.key }
+            .prefix(24)
+            .map { k, v in
+                OADetailKV(id: k, label: Self.detailFieldLabels[k.lowercased()] ?? k, value: v)
+            }
+    }
+
+    private func extractFirstDictArray(_ root: [String: Any], keys: [String]) -> [[String: Any]] {
+        for key in keys {
+            if let arr = root[key] as? [[String: Any]], !arr.isEmpty { return arr }
+            if let dict = root[key] as? [String: Any] {
+                for inner in ["datas", "list", "files", "items", "records"] {
+                    if let arr = dict[inner] as? [[String: Any]], !arr.isEmpty { return arr }
+                }
+            }
+        }
+        return []
+    }
+
+    private func unwrapDetailDicts(_ root: [String: Any]) -> [[String: Any]] {
+        var out: [[String: Any]] = [root]
+        for key in ["data", "datas", "result", "info", "detail", "doc", "mail"] {
+            if let d = root[key] as? [String: Any] {
+                out.append(d)
+            }
+        }
+        return out
+    }
+
+    private func extractAttachments(from fields: [String: String]) -> [OAAttachmentItem] {
+        var items: [OAAttachmentItem] = []
+        for (k, v) in fields {
+            let lk = k.lowercased()
+            if (lk.contains("url") || lk.contains("file") || lk.contains("attach")) &&
+                (v.hasPrefix("http://") || v.hasPrefix("https://") || v.hasPrefix("/weaver/") || v.hasPrefix("/spa/")) {
+                if let url = v.hasPrefix("http") ? URL(string: v) : URL(string: v, relativeTo: OANet.oaBase)?.absoluteURL {
+                    let name = fields["filename"] ?? fields["docaccname"] ?? url.lastPathComponent
+                    items.append(OAAttachmentItem(
+                        id: "\(k)-\(url.absoluteString)",
+                        name: name.isEmpty ? "查看附件" : name,
+                        url: url,
+                        sizeText: fields["filesize"] ?? "",
+                        typeLabel: url.pathExtension.uppercased()
+                    ))
+                }
+            }
+        }
+        return items
+    }
+
+    private func extractAttachmentsFromJSON(_ dict: [String: Any]) -> [OAAttachmentItem] {
+        var result: [OAAttachmentItem] = []
+        for key in ["attachments", "attachmentList", "files", "docacc", "docAccList", "accList"] {
+            guard let arr = dict[key] as? [[String: Any]] else { continue }
+            for (idx, item) in arr.enumerated() {
+                let name = stripHTML(stringVal(item["filename"] ?? item["name"] ?? item["imagefilename"] ?? item["title"]))
+                let rawURL = stringVal(item["downloadUrl"] ?? item["downloadurl"] ?? item["loadurl"] ?? item["url"] ?? item["fileurl"])
+                let fileId = stringVal(item["imagefileid"] ?? item["fileid"] ?? item["id"])
+                let resolvedURL: URL?
+                if !rawURL.isEmpty {
+                    resolvedURL = rawURL.hasPrefix("http") ? URL(string: rawURL) : URL(string: rawURL, relativeTo: OANet.oaBase)?.absoluteURL
+                } else if !fileId.isEmpty {
+                    resolvedURL = URL(string: "/weaver/weaver.file.FileDownload?fileid=\(fileId)&download=1", relativeTo: OANet.oaBase)?.absoluteURL
+                } else {
+                    resolvedURL = nil
+                }
+                guard let url = resolvedURL else { continue }
+                let size = stringVal(item["filesize"] ?? item["size"] ?? item["showSize"])
+                let ext = (name as NSString).pathExtension.uppercased()
+                result.append(OAAttachmentItem(
+                    id: fileId.isEmpty ? "\(key)-\(idx)" : fileId,
+                    name: name.isEmpty ? "附件 \(idx + 1)" : name,
+                    url: url,
+                    sizeText: size,
+                    typeLabel: ext.isEmpty ? "FILE" : ext
+                ))
+            }
+        }
+        return result
+    }
+
+    private func isSPAShellHTML(_ html: String) -> Bool {
+        let lower = html.lowercased()
+        let hasRootContainer = lower.contains("id=\"container\"") || lower.contains("id=\"root\"") || lower.contains("id=\"app\"")
+        let stripped = stripHTML(html)
+        return hasRootContainer && stripped.count < 180
+    }
+
+    private func stripHTMLWithNewlines(_ s: String) -> String {
+        s.replacingOccurrences(of: "(?i)<script[\\s\\S]*?</script>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)<style[\\s\\S]*?</style>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)</(p|div|li|tr|h[1-6])>", with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - 泛微 e-cology 9 HRM 人事卡片动态编辑（头像 / 办公地点 / 电话 / 传真 / 邮箱 / 办公室）

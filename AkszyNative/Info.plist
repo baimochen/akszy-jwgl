@@ -5,8 +5,8 @@
     <key>CFBundleName</key><string>阿克苏教务</string>
     <key>CFBundleDisplayName</key><string>阿克苏教务</string>
     <key>CFBundleIdentifier</key><string>com.akszy.jwgl</string>
-    <key>CFBundleVersion</key><string>31</string>
-    <key>CFBundleShortVersionString</key><string>1.5.22</string>
+    <key>CFBundleVersion</key><string>32</string>
+    <key>CFBundleShortVersionString</key><string>1.5.23</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleExecutable</key><string>AkszyJW</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>

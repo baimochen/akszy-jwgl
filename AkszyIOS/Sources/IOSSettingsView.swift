@@ -225,7 +225,7 @@ private struct IOSAppSettingsSubView: View {
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
-                    Slider(value: $fontScale, in: 0.85...1.30, step: 0.05)
+                    Slider(value: $fontScale, in: 0.85...1.35, step: 0.05)
                         .onChange(of: fontScale) { _, newValue in
                             AppFont.scale = newValue
                         }

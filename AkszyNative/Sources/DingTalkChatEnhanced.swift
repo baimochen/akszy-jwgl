@@ -32,6 +32,28 @@ extension DWSBridge.Chat {
         let rawText: String
     }
 
+    struct GroupMember: Identifiable, Hashable {
+        var id: String {
+            if !openDingTalkId.isEmpty { return openDingTalkId }
+            if !userId.isEmpty { return userId }
+            return "\(isBot ? "bot" : "user"):\(name)"
+        }
+        let name: String
+        let userId: String
+        let openDingTalkId: String
+        let role: String
+        let isBot: Bool
+        let title: String
+
+        var roleBadge: String {
+            if isBot { return "机器人" }
+            let low = role.lowercased()
+            if low.contains("owner") || role.contains("群主") { return "群主" }
+            if low.contains("admin") || role.contains("管理员") { return "管理员" }
+            return ""
+        }
+    }
+
     static var cacheFileURL: URL {
         let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
@@ -43,6 +65,19 @@ extension DWSBridge.Chat {
         let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
         return dl.appendingPathComponent("AkszyDingTalk", isDirectory: true)
+    }
+
+    /// 检查附件是否已下载至 `~/Downloads/AkszyDingTalk/`（防路径穿越）
+    static func cachedResourceURL(named rawName: String) -> URL? {
+        let clean = URL(fileURLWithPath: rawName).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean != ".", clean != ".." else { return nil }
+        let dir = downloadsDirectory.standardizedFileURL
+        let candidate = dir.appendingPathComponent(clean).standardizedFileURL
+        guard candidate.path.hasPrefix(dir.path + "/"),
+              FileManager.default.fileExists(atPath: candidate.path) else {
+            return nil
+        }
+        return candidate
     }
 
     /// 精确调用 `dws chat message list`（支持 older/newer 增量与游标分页）
@@ -70,51 +105,209 @@ extension DWSBridge.Chat {
         let nextCursor = Self.parseCursor(obj["nextCursor"] ?? root["nextCursor"])
 
         var parsed: [DWSBridge.Chat.Message] = list.compactMap { row in
-            let mid = (row["messageId"] as? String) ?? (row["openMessageId"] as? String) ?? UUID().uuidString
-            let text = (row["text"] as? String) ?? (row["content"] as? String) ?? ""
-            let sender = (row["sender"] as? String) ?? (row["sendType"] as? String) ?? "未知"
-            let senderOid = (row["senderOpenDingTalkId"] as? String) ?? (row["senderId"] as? String) ?? ""
-            let createTime = (row["createTime"] as? String) ?? ""
-            let mType = (row["messageType"] as? String) ?? "text"
-
-            var qSender = ""
-            var qContent = ""
-            if let q = row["quotedMessage"] as? [String: Any] {
-                qSender = (q["sender"] as? String) ?? ""
-                qContent = (q["content"] as? String) ?? (q["text"] as? String) ?? ""
-            }
-
-            var atts: [String] = []
-            var rRefs: [ResourceRef] = []
-            if let refs = row["resourceRefs"] as? [[String: Any]] {
-                for r in refs {
-                    let name = (r["name"] as? String) ?? (r["contentType"] as? String) ?? "附件"
-                    let cType = (r["contentType"] as? String) ?? "file"
-                    let rid = (r["resourceId"] as? String) ?? ""
-                    let ridType = (r["resourceIdType"] as? String) ?? (r["type"] as? String) ?? "fileId"
-                    if !name.isEmpty { atts.append(name) }
-                    if !rid.isEmpty {
-                        rRefs.append(ResourceRef(name: name, contentType: cType, resourceId: rid, resourceIdType: ridType))
-                    }
-                }
-            }
-
-            return DWSBridge.Chat.Message(
-                id: mid,
-                conversationId: conversationId,
-                text: text,
-                sender: sender,
-                senderOpenDingTalkId: senderOid,
-                createTime: createTime,
-                messageType: mType,
-                quotedSender: qSender,
-                quotedContent: qContent,
-                attachments: atts,
-                resources: rRefs
-            )
+            parseMessageRow(row, conversationId: conversationId)
         }
         parsed.sort { $0.createTime < $1.createTime }
         return MessagePage(messages: parsed, hasMore: hasMore, nextCursor: nextCursor)
+    }
+
+    /// 会话内搜索消息：先瞬时过滤已加载消息，再按需尝试 `dws chat +search-msg`，失败时平滑回退本地结果
+    static func searchMessages(
+        conversationId: String,
+        keyword: String,
+        limit: Int = 50,
+        loadedMessages: [DWSBridge.Chat.Message] = [],
+        tryRemote: Bool = true
+    ) async -> [DWSBridge.Chat.Message] {
+        let q = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let lowered = q.lowercased()
+        let cappedLimit = max(1, min(limit, 100))
+
+        var byId: [String: DWSBridge.Chat.Message] = [:]
+        for msg in loadedMessages {
+            let hitText = msg.text.lowercased().contains(lowered)
+            let hitSender = msg.sender.lowercased().contains(lowered)
+            let hitQuote = msg.quotedContent.lowercased().contains(lowered)
+            let hitAtt = msg.attachments.contains { $0.lowercased().contains(lowered) }
+            if hitText || hitSender || hitQuote || hitAtt {
+                byId[msg.id] = msg
+            }
+        }
+
+        if tryRemote && !conversationId.isEmpty {
+            let args = [
+                "chat", "+search-msg",
+                "--group", conversationId,
+                "--query", q,
+                "--limit", "\(cappedLimit)",
+                "--no-enrich",
+                "-f", "json",
+            ]
+            if let obj = try? await runJSONCompat(args, timeoutSec: 15) {
+                let root = (obj["data"] as? [String: Any]) ?? obj
+                let list = (obj["messages"] as? [[String: Any]])
+                    ?? (root["messages"] as? [[String: Any]])
+                    ?? (root["items"] as? [[String: Any]])
+                    ?? (root["records"] as? [[String: Any]])
+                    ?? []
+                for row in list {
+                    if let parsed = parseMessageRow(row, conversationId: conversationId) {
+                        byId[parsed.id] = parsed
+                    }
+                }
+            }
+        }
+
+        var merged = Array(byId.values)
+        merged.sort { lhs, rhs in
+            if lhs.createTime != rhs.createTime { return lhs.createTime < rhs.createTime }
+            return lhs.id < rhs.id
+        }
+        if merged.count > cappedLimit {
+            merged = Array(merged.suffix(cappedLimit))
+        }
+        return merged
+    }
+
+    /// 获取群成员列表（复用 `dws chat +chat-members-list` 与 `DWSBridge.runProcess`）
+    static func fetchGroupMembers(conversationId: String) async throws -> [GroupMember] {
+        guard !conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+        let args = [
+            "chat", "+chat-members-list",
+            "--conversation-id", conversationId,
+            "--member-types", "user,bot",
+            "--page-all",
+            "--page-limit", "3",
+            "-f", "json",
+        ]
+        let obj = try await runJSONCompat(args, timeoutSec: 20)
+        let data = (obj["data"] as? [String: Any]) ?? obj
+        let buckets = (data["buckets"] as? [String: Any]) ?? (obj["buckets"] as? [String: Any]) ?? [:]
+
+        let userRows = (buckets["users"] as? [[String: Any]])
+            ?? (data["users"] as? [[String: Any]])
+            ?? (data["members"] as? [[String: Any]])
+            ?? (data["items"] as? [[String: Any]])
+            ?? []
+        let botRows = (buckets["bots"] as? [[String: Any]])
+            ?? (data["bots"] as? [[String: Any]])
+            ?? []
+
+        func parseMember(_ row: [String: Any], isBotDefault: Bool) -> GroupMember? {
+            let name = (row["name"] as? String)
+                ?? (row["nick"] as? String)
+                ?? (row["userName"] as? String)
+                ?? (row["displayName"] as? String)
+                ?? (row["robotName"] as? String)
+                ?? ""
+            let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty else { return nil }
+            let userId = (row["userId"] as? String) ?? (row["staffId"] as? String) ?? ""
+            let openId = (row["openDingTalkId"] as? String)
+                ?? (row["senderOpenDingTalkId"] as? String)
+                ?? (row["openId"] as? String)
+                ?? (row["id"] as? String)
+                ?? ""
+            let isBot = (row["isBot"] as? Bool) ?? (row["memberType"] as? String == "bot") || isBotDefault
+            let role: String
+            if let r = row["role"] as? String, !r.isEmpty {
+                role = r
+            } else if let r = row["groupRole"] as? String, !r.isEmpty {
+                role = r
+            } else if (row["isOwner"] as? Bool) == true {
+                role = "owner"
+            } else if (row["isAdmin"] as? Bool) == true || (row["admin"] as? Bool) == true {
+                role = "admin"
+            } else {
+                role = ""
+            }
+            let title = (row["title"] as? String)
+                ?? (row["position"] as? String)
+                ?? (row["dept"] as? String)
+                ?? ""
+            return GroupMember(
+                name: cleanName,
+                userId: userId,
+                openDingTalkId: openId,
+                role: role,
+                isBot: isBot,
+                title: title
+            )
+        }
+
+        var byId: [String: GroupMember] = [:]
+        for row in userRows {
+            if let m = parseMember(row, isBotDefault: false) { byId[m.id] = m }
+        }
+        for row in botRows {
+            if let m = parseMember(row, isBotDefault: true) { byId[m.id] = m }
+        }
+
+        func sortRank(_ m: GroupMember) -> Int {
+            if m.isBot { return 3 }
+            let b = m.roleBadge
+            if b == "群主" { return 0 }
+            if b == "管理员" { return 1 }
+            return 2
+        }
+
+        return byId.values.sorted { lhs, rhs in
+            let rl = sortRank(lhs)
+            let rr = sortRank(rhs)
+            if rl != rr { return rl < rr }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    private static func parseMessageRow(_ row: [String: Any], conversationId: String) -> DWSBridge.Chat.Message? {
+        guard let mid = (row["messageId"] as? String) ?? (row["openMessageId"] as? String),
+              !mid.isEmpty else {
+            return nil
+        }
+        let text = (row["text"] as? String) ?? (row["content"] as? String) ?? ""
+        let sender = (row["sender"] as? String) ?? (row["sendType"] as? String) ?? "未知"
+        let senderOid = (row["senderOpenDingTalkId"] as? String) ?? (row["senderId"] as? String) ?? ""
+        let createTime = (row["createTime"] as? String) ?? ""
+        let mType = (row["messageType"] as? String) ?? "text"
+
+        var qSender = ""
+        var qContent = ""
+        if let q = row["quotedMessage"] as? [String: Any] {
+            qSender = (q["sender"] as? String) ?? ""
+            qContent = (q["content"] as? String) ?? (q["text"] as? String) ?? ""
+        }
+
+        var atts: [String] = []
+        var rRefs: [ResourceRef] = []
+        if let refs = row["resourceRefs"] as? [[String: Any]] {
+            for r in refs {
+                let name = (r["name"] as? String) ?? (r["contentType"] as? String) ?? "附件"
+                let cType = (r["contentType"] as? String) ?? "file"
+                let rid = (r["resourceId"] as? String) ?? ""
+                let ridType = (r["resourceIdType"] as? String) ?? (r["type"] as? String) ?? "fileId"
+                if !name.isEmpty { atts.append(name) }
+                if !rid.isEmpty {
+                    rRefs.append(ResourceRef(name: name, contentType: cType, resourceId: rid, resourceIdType: ridType))
+                }
+            }
+        }
+
+        return DWSBridge.Chat.Message(
+            id: mid,
+            conversationId: (row["conversationId"] as? String) ?? (row["openConversationId"] as? String) ?? conversationId,
+            text: text,
+            sender: sender,
+            senderOpenDingTalkId: senderOid,
+            createTime: createTime,
+            messageType: mType,
+            quotedSender: qSender,
+            quotedContent: qContent,
+            attachments: atts,
+            resources: rRefs
+        )
     }
 
     /// 发送后用 `query-send-status` 反查真实 `openMessageId`（对齐官方 dws send → query-send-status → recall 链路）
@@ -197,8 +390,8 @@ extension DWSBridge.Chat {
             if fm.fileExists(atPath: candidate.path) { return candidate }
         }
         let fallback = dir.appendingPathComponent(resource.name)
-        if fm.fileExists(atPath: fallback.path) { return fallback }
-        return dir
+        if !resource.name.isEmpty && fm.fileExists(atPath: fallback.path) { return fallback }
+        throw NSError(domain: "DWSChat", code: -4, userInfo: [NSLocalizedDescriptionKey: "下载完成但未找到本地文件（请检查 dws 资源权限）"])
     }
 
     private static func parseCursor(_ value: Any?) -> String {
@@ -215,53 +408,14 @@ extension DWSBridge.Chat {
         guard let exe = DWSBridge.findExecutable() else {
             throw NSError(domain: "DWSChat", code: -1, userInfo: [NSLocalizedDescriptionKey: "未在本机检测到内置钉钉 dws CLI"])
         }
-        let res = await withCheckedContinuation { (cont: CheckedContinuation<DWSBridge.CommandResult, Never>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: exe)
-                proc.arguments = args
-                if let wd = workingDirectory {
-                    proc.currentDirectoryURL = wd
-                }
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                proc.standardOutput = outPipe
-                proc.standardError = errPipe
-                proc.standardInput = FileHandle.nullDevice
-
-                var timedOut = false
-                let lock = NSLock()
-                var finished = false
-                let killer = DispatchWorkItem {
-                    lock.lock()
-                    let done = finished
-                    lock.unlock()
-                    if !done && proc.isRunning {
-                        timedOut = true
-                        proc.terminate()
-                    }
-                }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSec, execute: killer)
-                do {
-                    try proc.run()
-                } catch {
-                    killer.cancel()
-                    cont.resume(returning: DWSBridge.CommandResult(exitCode: -1, stdout: "", stderr: error.localizedDescription, timedOut: false))
-                    return
-                }
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                lock.lock(); finished = true; lock.unlock()
-                killer.cancel()
-                cont.resume(returning: DWSBridge.CommandResult(
-                    exitCode: proc.terminationStatus,
-                    stdout: String(decoding: outData, as: UTF8.self),
-                    stderr: String(decoding: errData, as: UTF8.self),
-                    timedOut: timedOut
-                ))
-            }
-        }
+        // 复用 DWSBridge.runProcess（并发排空管道、限流、支持任务取消）
+        let res = await DWSBridge.runProcess(
+            executable: exe,
+            arguments: args,
+            timeoutSec: timeoutSec,
+            workingDirectory: workingDirectory,
+            maxBytes: 512 * 1024
+        )
         if res.timedOut {
             throw NSError(domain: "DWSChat", code: -2, userInfo: [NSLocalizedDescriptionKey: "钉钉 dws 请求超时"])
         }

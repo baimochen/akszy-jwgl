@@ -26,12 +26,14 @@ struct IOSHomeView: View {
     @State private var currentWeek: Int?
     @State private var weekRangeText = ""
     @State private var courses: [KBCourse] = []
+    @State private var tablePeriods: [(String, String)] = []
     @State private var notices: [NoticeRow] = []
     @State private var noticeTitle = "校园公告与通知"
     @State private var rescheduleCount = 0
     @State private var pendingReschedules = 0
     @State private var loading = false
     @State private var error: String?
+    @State private var sessionExpired = false
 
     private struct NoticeRow: Identifiable {
         let id = UUID()
@@ -197,9 +199,21 @@ struct IOSHomeView: View {
             }
 
             if let err = error {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    if sessionExpired {
+                        Button {
+                            auth.logout(keepCachedAccountCookies: true)
+                        } label: {
+                            Label("重新登录", systemImage: "arrow.right.circle.fill")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
             }
         }
         .padding(16)
@@ -242,7 +256,15 @@ struct IOSHomeView: View {
             default: pushedOA = .workbench
             }
         case .oaItem:
-            pushedOA = .workbench
+            if let dest = OADestination(rawValue: sc.target) {
+                switch dest {
+                case .chat, .contacts, .myDepartment, .orgTree: onSelectTab(.oaChat)
+                case .messages: pushedOA = .messages
+                default: pushedOA = .workbench
+                }
+            } else {
+                pushedOA = .workbench
+            }
         case .xgDest:
             switch XGDestination(rawValue: sc.target) ?? .home {
             case .affairs: pushedXG = .affairs
@@ -250,7 +272,15 @@ struct IOSHomeView: View {
             default: pushedXG = .home
             }
         case .xgApp:
-            pushedXG = .affairs
+            if let dest = XGDestination(rawValue: sc.target) {
+                switch dest {
+                case .contacts: pushedXG = .contacts
+                case .affairs: pushedXG = .affairs
+                default: pushedXG = .home
+                }
+            } else {
+                pushedXG = .affairs
+            }
         }
     }
 
@@ -379,9 +409,15 @@ struct IOSHomeView: View {
             } else {
                 VStack(spacing: 10) {
                     ForEach(items) { c in
-                        let slot = TimetableParse.defaultPeriods.indices.contains(c.period)
-                            ? TimetableParse.defaultPeriods[c.period]
-                            : ("第\(c.period + 1)段", "")
+                        let slot: (String, String) = {
+                            if tablePeriods.indices.contains(c.period) {
+                                return tablePeriods[c.period]
+                            }
+                            if TimetableParse.defaultPeriods.indices.contains(c.period) {
+                                return TimetableParse.defaultPeriods[c.period]
+                            }
+                            return ("第\(c.period + 1)段", "")
+                        }()
                         HStack(alignment: .top, spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(slot.0)
@@ -593,6 +629,18 @@ struct IOSHomeView: View {
                     .buttonStyle(.plain)
                 }
 
+                if !notices.isEmpty {
+                    Divider()
+                    HStack {
+                        Text(noticeTitle)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.top, 8)
+                    .padding(.bottom, 2)
+                }
+
                 ForEach(notices) { item in
                     Divider()
                     Button {
@@ -645,6 +693,7 @@ struct IOSHomeView: View {
     private func load() async {
         loading = true
         error = nil
+        sessionExpired = false
         do {
             async let oaTask: Void = oaStore.loadOverview()
             async let xgTask: Void = xgStore.loadOverview()
@@ -656,7 +705,9 @@ struct IOSHomeView: View {
 
             let kbHTML = try await kbReq
             _ = await (oaTask, xgTask)
-            courses = TimetableParse.parse(kbHTML).courses
+            let kbTable = TimetableParse.parse(kbHTML)
+            courses = kbTable.courses
+            tablePeriods = kbTable.periods
 
             if let zlHTML = try? await zlReq {
                 if let w1 = TimetableParse.week1(zlHTML) {
@@ -693,6 +744,7 @@ struct IOSHomeView: View {
                 noticeTitle = "已收公告"
                 notices = mapNotices(gt, fallbackPath: "/jsxsd/ggly/ysgg_query")
             } else {
+                noticeTitle = "校园公告与通知"
                 notices = []
             }
 
@@ -712,6 +764,9 @@ struct IOSHomeView: View {
                     }
                 }
             }
+        } catch NetError.sessionExpired {
+            sessionExpired = true
+            self.error = NetError.sessionExpired.localizedDescription
         } catch {
             self.error = error.localizedDescription
         }

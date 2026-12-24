@@ -18,10 +18,14 @@ struct AttendanceRecord: Identifiable {
 /// 考勤管理（走 /jsxsd/kqgl/cxKqjl.do JSON 接口）
 struct AttendanceView: View {
     @EnvironmentObject var auth: Auth
+    var onOpenWeb: (String) -> Void = { _ in }
+
     @State private var semesters: [(String, String)] = []
     @State private var selectedSemester = ""
     @State private var week = 1
     @State private var weekday = ""            // "" = 全部, "1"..."7"
+    @State private var courseKeyword = ""
+    @State private var studentKeyword = ""
     @State private var records: [AttendanceRecord] = []
     @State private var loading = true
     @State private var error: String?
@@ -32,6 +36,25 @@ struct AttendanceView: View {
         ("4", "周四"), ("5", "周五"), ("6", "周六"), ("7", "周日")
     ]
 
+    private var stats: (total: Int, normal: Int, late: Int, early: Int, absent: Int, leave: Int) {
+        var normal = 0, late = 0, early = 0, absent = 0, leave = 0
+        for r in records {
+            let v = r.result
+            if v.contains("旷") || v.contains("缺") {
+                absent += 1
+            } else if v.contains("迟到") {
+                late += 1
+            } else if v.contains("早退") {
+                early += 1
+            } else if v.contains("请假") || v.contains("假") {
+                leave += 1
+            } else if v.contains("正常") || v.contains("出勤") || v == "√" || v == "到" {
+                normal += 1
+            }
+        }
+        return (records.count, normal, late, early, absent, leave)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ViewThatFits(in: .horizontal) {
@@ -39,13 +62,13 @@ struct AttendanceView: View {
                     Text("考勤管理").font(AppFont.f(20, .bold))
                     filterPickers
                     Spacer()
-                    refreshBtn
+                    actionBtns
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("考勤管理").font(AppFont.f(20, .bold))
                         Spacer()
-                        refreshBtn
+                        actionBtns
                     }
                     HStack {
                         filterPickers
@@ -56,18 +79,54 @@ struct AttendanceView: View {
             .padding(.horizontal, 20)
             .padding(.top, 16)
 
+            // 课程与学号/姓名查询条
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    keywordInputs
+                    Spacer()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    keywordInputs
+                }
+            }
+            .padding(.horizontal, 20)
+
+            // 汇总统计芯片
+            if !loading && error == nil && !records.isEmpty {
+                let s = stats
+                let rate = s.total > 0 ? Double(s.normal + s.late + s.early) / Double(s.total) * 100.0 : 0
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        statChip("总记录", "\(s.total)", tint: .secondary)
+                        statChip("正常", "\(s.normal)", tint: .green)
+                        statChip("迟到", "\(s.late)", tint: .orange)
+                        statChip("早退", "\(s.early)", tint: .orange)
+                        statChip("请假", "\(s.leave)", tint: .blue)
+                        statChip("旷课/缺勤", "\(s.absent)", tint: .red)
+                        statChip("到课率", String(format: "%.1f%%", rate), tint: rate >= 90 ? .green : (rate >= 75 ? .orange : .red))
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+
             if loading {
                 Spacer(); ProgressView("正在查询考勤…").frame(maxWidth: .infinity); Spacer()
             } else if let e = error {
                 Spacer()
                 VStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle").font(AppFont.f(28)).foregroundStyle(.secondary)
+                    Image(systemName: "exclamationmark.triangle").font(AppFont.f(28)).foregroundStyle(.orange)
                     Text(e).font(AppFont.f(12)).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
                     HStack(spacing: 10) {
                         Button("重试") { Task { await fetch() } }
+                            .buttonStyle(.bordered)
                         if sessionExpired {
                             Button("重新登录") { auth.logout() }
                                 .buttonStyle(.borderedProminent)
+                        } else {
+                            Button("网页模式") { onOpenWeb("/kqgl/kqglfind.do") }
+                                .buttonStyle(.bordered)
                         }
                     }
                 }.frame(maxWidth: .infinity)
@@ -88,12 +147,48 @@ struct AttendanceView: View {
                          $0.studentID, $0.studentName, $0.result, $0.hours, $0.fullAttendance, $0.time]
                     }
                 )
-                NativeTableView(title: "考勤管理", table: table, showHeader: false)
+                NativeTableView(title: "考勤管理", table: table, showHeader: false, onRefresh: { Task { await fetch() } })
                     .padding(.horizontal, 20)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { await bootstrap() }
+    }
+
+    private var keywordInputs: some View {
+        HStack(spacing: 8) {
+            TextField("课程名称关键字", text: $courseKeyword)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 130, maxWidth: 200)
+                .onSubmit { Task { await fetch() } }
+            TextField("学号或姓名", text: $studentKeyword)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 110, maxWidth: 170)
+                .onSubmit { Task { await fetch() } }
+            Button("查询") { Task { await fetch() } }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(loading)
+            if !courseKeyword.isEmpty || !studentKeyword.isEmpty {
+                Button("清空") {
+                    courseKeyword = ""
+                    studentKeyword = ""
+                    Task { await fetch() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func statChip(_ title: String, _ value: String, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Text(title).font(AppFont.f(10.5)).foregroundStyle(.secondary)
+            Text(value).font(AppFont.f(11.5, .bold)).foregroundStyle(tint)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(tint.opacity(0.10), in: Capsule())
     }
 
     private var filterPickers: some View {
@@ -128,11 +223,18 @@ struct AttendanceView: View {
         }
     }
 
-    private var refreshBtn: some View {
-        Button { Task { await fetch() } } label: {
-            Label("刷新", systemImage: "arrow.clockwise")
+    private var actionBtns: some View {
+        HStack(spacing: 8) {
+            Button { onOpenWeb("/kqgl/kqglfind.do") } label: {
+                Label("网页模式", systemImage: "globe")
+            }
+            .buttonStyle(.bordered)
+            Button { Task { await fetch() } } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
+            .disabled(loading)
         }
-        .buttonStyle(.bordered)
     }
 
     private func bootstrap() async {
@@ -159,12 +261,28 @@ struct AttendanceView: View {
                 "xnxq": selectedSemester,
                 "zc": "\(week)",
                 "xq": weekday,
-                "kcmc": "",
-                "xmxh": "",
+                "kcmc": courseKeyword.trimmingCharacters(in: .whitespacesAndNewlines),
+                "xmxh": studentKeyword.trimmingCharacters(in: .whitespacesAndNewlines),
             ])
-            guard let data = raw.data(using: .utf8),
-                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
                 records = []
+                return
+            }
+            guard let data = trimmed.data(using: .utf8) else {
+                records = []
+                error = "考勤接口返回了无法解码的数据"
+                return
+            }
+            let obj = try JSONSerialization.jsonObject(with: data)
+            guard let arr = obj as? [[String: Any]] else {
+                records = []
+                if trimmed.lowercased().contains("login") || trimmed.contains("统一身份认证") {
+                    sessionExpired = true
+                    error = NetError.sessionExpired.localizedDescription
+                } else {
+                    error = "考勤接口返回格式异常：\(String(trimmed.prefix(120)))"
+                }
                 return
             }
             records = arr.map { d in

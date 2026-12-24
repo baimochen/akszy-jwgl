@@ -19,7 +19,6 @@ struct IOSModulesHubView: View {
 
     @State private var navPath: [Destination] = []
     @State private var searchText = ""
-    @AppStorage(MenuSectionFold.storageKey) private var expandedRaw = ""
     @State private var nativePageSheet: NativeSheetPayload?
     @State private var selectedGroupSheet: MenuGroup?
     @State private var showShortcutEditor = false
@@ -36,26 +35,6 @@ struct IOSModulesHubView: View {
     }
 
     private var isSearching: Bool { !trimmedSearch.isEmpty }
-
-    private var expandedSections: Set<String> {
-        MenuSectionFold.decode(expandedRaw)
-    }
-
-    private func isExpanded(_ sectionName: String) -> Bool {
-        isSearching || expandedSections.contains(sectionName)
-    }
-
-    private func toggleSection(_ sectionName: String) {
-        var next = expandedSections
-        if next.contains(sectionName) {
-            next.remove(sectionName)
-        } else {
-            next.insert(sectionName)
-        }
-        withAnimation(.easeInOut(duration: 0.2)) {
-            expandedRaw = MenuSectionFold.encode(next)
-        }
-    }
 
     private var filteredOADestinations: [OADestination] {
         guard isSearching else { return OADestination.allCases }
@@ -509,35 +488,6 @@ struct IOSModulesHubView: View {
             let route = parts.count > 1 ? parts[1] : "#/index"
             navPath.append(.xgApp(title: name, module: XGIconMapper.resolveModule(name: name, route: route)))
         }
-    }
-
-    private func collapsibleHeader(title: String, icon: String, tint: Color, count: Int) -> some View {
-        let open = isExpanded(title)
-        return Button {
-            toggleSection(title)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(tint)
-                Text(title)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(tint)
-                Spacer()
-                Text("\(count)")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Color.secondary.opacity(0.14), in: Capsule())
-                Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .textCase(nil)
     }
 
     private func moduleRow(item: MenuItem, groupName: String) -> some View {

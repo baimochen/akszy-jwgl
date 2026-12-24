@@ -473,11 +473,20 @@ struct HomeView: View {
         case .oaDest:
             onOpenOA(OADestination(rawValue: sc.target) ?? .workbench)
         case .oaItem:
-            onOpenOA(.workbench)
+            // 优先匹配目标 OA 入口（保留 sc.target）
+            if let dest = OADestination(rawValue: sc.target) {
+                onOpenOA(dest)
+            } else {
+                onOpenOA(.workbench)
+            }
         case .xgDest:
             onOpenXG(XGDestination(rawValue: sc.target) ?? .home)
         case .xgApp:
-            onOpenXG(.affairs)
+            if let dest = XGDestination(rawValue: sc.target) {
+                onOpenXG(dest)
+            } else {
+                onOpenXG(.affairs)
+            }
         }
     }
 

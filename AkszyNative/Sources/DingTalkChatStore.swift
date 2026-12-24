@@ -225,8 +225,12 @@ final class DingTalkChatStore: ObservableObject {
 
         let tempId = "pending_\(UUID().uuidString)"
         let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let replySnapshot = replyTarget
+        let replySnapshot = replyTarget.flatMap { target in
+            (!target.id.hasPrefix("pending_") && !target.senderOpenDingTalkId.isEmpty) ? target : nil
+        }
         let optimistic = DWSBridge.Chat.Message(
             id: tempId,
             conversationId: cid,
@@ -278,7 +282,8 @@ final class DingTalkChatStore: ObservableObject {
                         isSending: false
                     )
                 } else {
-                    list.remove(at: idx)
+                    // 暂未拿到真实 ID 时保留气泡（标记已完成），等重拉成功后自然对齐，避免闪烁或消息消失
+                    list[idx].isSending = false
                 }
                 messagesByConv[cid] = list
                 updatePreview(for: cid, messages: list)
@@ -436,7 +441,8 @@ final class DingTalkChatStore: ObservableObject {
         list.map { item in
             var copy = item
             if let last = messagesByConv[item.id]?.last {
-                let txt = last.text.isEmpty ? "[\(last.messageType)]" : last.text
+                let rawTxt = last.text.isEmpty ? "[\(last.messageType)]" : last.text
+                let txt = DingTalkMessageFormatter.previewSummary(rawTxt)
                 copy.lastPreview = copy.isGroup ? "\(last.sender)：\(txt)" : txt
                 if copy.latestTime.isEmpty { copy.latestTime = last.createTime }
             }
@@ -447,7 +453,8 @@ final class DingTalkChatStore: ObservableObject {
     private func updatePreview(for conversationId: String, messages: [DWSBridge.Chat.Message]) {
         guard let last = messages.last,
               let idx = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
-        let txt = last.text.isEmpty ? "[\(last.messageType)]" : last.text
+        let rawTxt = last.text.isEmpty ? "[\(last.messageType)]" : last.text
+        let txt = DingTalkMessageFormatter.previewSummary(rawTxt)
         conversations[idx].lastPreview = conversations[idx].isGroup ? "\(last.sender)：\(txt)" : txt
         if last.createTime > conversations[idx].latestTime {
             conversations[idx].latestTime = last.createTime

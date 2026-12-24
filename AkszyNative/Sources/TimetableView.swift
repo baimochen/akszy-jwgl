@@ -3,9 +3,13 @@ import Foundation
 
 struct TimetableView: View {
     @EnvironmentObject var auth: Auth
+    var onOpenWeb: ((String) -> Void)? = nil
+
     @State private var table = KBTable()
     @State private var week1: Date?
     @State private var week = 0                 // 0 = 本学期
+    @State private var semesters: [(String, String)] = []
+    @State private var selectedSemester = ""
     @State private var loading = true
     @State private var error: String?
     @State private var sessionExpired = false
@@ -82,6 +86,19 @@ struct TimetableView: View {
 
     private var controlsCluster: some View {
         HStack(spacing: 8) {
+            if semesters.count > 1 {
+                Picker("学期", selection: $selectedSemester) {
+                    ForEach(semesters, id: \.0) { s in
+                        Text(s.1).tag(s.0)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 132)
+                .onChange(of: selectedSemester) { _, _ in
+                    Task { await load(semester: selectedSemester) }
+                }
+            }
+
             HStack(spacing: 4) {
                 Button {
                     week = week <= 1 ? 0 : week - 1
@@ -117,8 +134,15 @@ struct TimetableView: View {
                 }
             }
 
+            if let onOpenWeb {
+                Button { onOpenWeb("/jskb/jskb_list.do") } label: {
+                    Label("网页模式", systemImage: "globe")
+                }
+                .buttonStyle(.bordered)
+            }
+
             Button {
-                Task { await load() }
+                Task { await load(semester: selectedSemester) }
             } label: { Label("刷新", systemImage: "arrow.clockwise") }
                 .buttonStyle(.bordered)
 
@@ -138,12 +162,20 @@ struct TimetableView: View {
             .padding(.bottom, 18)
     }
 
-    func load() async {
+    func load(semester: String? = nil) async {
         loading = true
         error = nil
         sessionExpired = false
         do {
-            let kbHTML = try await Net.get("/jsxsd/jskb/jskb_list.do")
+            let query = (semester?.isEmpty == false) ? ["xnxq01id": semester!] : nil
+            let kbHTML = try await Net.get("/jsxsd/jskb/jskb_list.do", query: query)
+            if semesters.isEmpty {
+                let sems = TimetableParse.semesters(kbHTML, selectName: "xnxq01id")
+                if !sems.isEmpty {
+                    semesters = sems
+                    if selectedSemester.isEmpty { selectedSemester = sems.first?.0 ?? "" }
+                }
+            }
             let parsed = TimetableParse.parse(kbHTML)
             if parsed.courses.isEmpty {
                 error = "没解析到课程，可能是本学期无排课或登录态失效了"
@@ -152,7 +184,8 @@ struct TimetableView: View {
                 table = parsed
                 diag("原生课表：\(parsed.days.count) 天 / \(parsed.periods.count) 节 / \(parsed.courses.count) 门")
             }
-            if let whtml = try? await Net.get("/jsxsd/jxzl/jxzl_query") {
+            let wQuery = (semester?.isEmpty == false) ? ["xnxqh": semester!] : nil
+            if let whtml = try? await Net.get("/jsxsd/jxzl/jxzl_query", query: wQuery) {
                 week1 = TimetableParse.week1(whtml)
             }
             week = week1 != nil ? min(maxWeek, currentWeek) : 0

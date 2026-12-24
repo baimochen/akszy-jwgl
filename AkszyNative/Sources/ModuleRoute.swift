@@ -33,11 +33,15 @@ enum ModuleRoute: Hashable {
         ("cjdfccx", .scoreBook),
         ("jsjyjl_query", .classroomBorrow(.records)),
         ("jsjy_query", .classroomBorrow(.apply)),
-        // 授课与课务拓展 (4)
+        // 授课与课务拓展 (8，补全原漏映射的 4 项)
         ("xkxszj_list", .teachingOps(.courseSelectionAdd)),
         ("xstksh_list", .teachingOps(.dropAudit)),
         ("skjhcx", .teachingOps(.teachingProgress)),
         ("jxapcx", .teachingOps(.teachingArrangement)),
+        ("grjxrw", .teachingOps(.personalTasks)),
+        ("llsykb", .teachingOps(.labTheorySchedule)),
+        ("isYxMeeting", .teachingOps(.deptMeetingCheck)),
+        ("creatMeeting", .teachingOps(.createMeeting)),
         // 考试事务 (5)
         ("stkssqxx", .exam(.classroomExamApply)),
         ("jskwap_query", .exam(.invigilationPlan)),
@@ -204,7 +208,7 @@ struct ModuleDomainDestination: View {
         switch route {
         case .timetable:
             #if os(macOS)
-            TimetableView()
+            TimetableView(onOpenWeb: onOpenWeb)
             #else
             IOSTimetableView(embedded: true)
             #endif
@@ -215,9 +219,9 @@ struct ModuleDomainDestination: View {
             IOSLookupView(initialKind: kind, embedded: true)
             #endif
         case .weeks:
-            WeeksView()
+            WeeksView(onOpenWeb: onOpenWeb)
         case .attendance:
-            AttendanceView()
+            AttendanceView(onOpenWeb: onOpenWeb)
         case .profile(let mode):
             ProfileView(mode: mode) { onOpenWeb(sourcePath) }
         case .reschedule:

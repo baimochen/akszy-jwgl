@@ -536,12 +536,34 @@ struct OAChatWorkspaceView: View {
 struct OAMessagesView: View {
     @ObservedObject var store: OAStore
     var onOpenTodo: () -> Void
+    var onOpenItem: ((OAWorkbenchItem) -> Void)? = nil
+
+    private enum MessageFilter: String, CaseIterable, Identifiable {
+        case all = "全部"
+        case unread = "仅未读"
+        case workflow = "流程"
+        case other = "邮件与办公"
+        var id: String { rawValue }
+    }
 
     @State private var searchText = ""
+    @State private var activeFilter: MessageFilter = .all
+    @State private var selectedTodoRow: OATableRow?
+    @State private var sheetItem: OAWorkbenchItem?
+    @State private var webSheet: OAWebSheetItem?
 
     private var filteredGroups: [OAMessageGroupItem] {
-        let active = store.msgGroups.filter { $0.count > 0 }
-        let base = active.isEmpty ? store.msgGroups : active
+        var base = store.msgGroups
+        switch activeFilter {
+        case .all:
+            break
+        case .unread:
+            base = base.filter { $0.count > 0 }
+        case .workflow:
+            base = base.filter { matchesWorkflow($0.title) }
+        case .other:
+            base = base.filter { !matchesWorkflow($0.title) }
+        }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return base }
         return base.filter { $0.title.localizedCaseInsensitiveContains(q) }
@@ -552,10 +574,62 @@ struct OAMessagesView: View {
             .task {
                 await store.loadOverview()
             }
+            .sheet(item: $selectedTodoRow) { row in
+                OARowDetailSheet(
+                    store: store,
+                    itemId: "doing",
+                    title: row.firstValue(for: ["requestname", "requestnamenew", "workflowname"]),
+                    moduleTitle: "待办事宜",
+                    row: row,
+                    onOpenWeb: { customURL in
+                        let target = customURL ?? oaWorkflowDeepLink(row)
+                        selectedTodoRow = nil
+                        webSheet = OAWebSheetItem(title: row.firstValue(for: ["requestname", "requestnamenew", "workflowname"]), url: target)
+                    },
+                    onActionCompleted: {
+                        Task { await store.refreshCountsAndMessages() }
+                    }
+                )
+            }
+            .sheet(item: $sheetItem) { item in
+                NavigationStack {
+                    OAModuleDetailView(title: item.title, route: item.route, store: store)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { sheetItem = nil }
+                            }
+                        }
+                }
+                .desktopMinFrame(width: 720, height: 560)
+            }
+            .sheet(item: $webSheet) { item in
+                NavigationStack {
+                    OAWebContainerView(title: item.title, targetURL: item.url)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { webSheet = nil }
+                            }
+                        }
+                }
+                .desktopMinFrame(width: 780, height: 600)
+            }
     }
 
     private var noticesList: some View {
         List {
+            Section {
+                OAFilterChipsBar(
+                    options: MessageFilter.allCases.map(\.rawValue),
+                    selected: Binding(
+                        get: { activeFilter.rawValue },
+                        set: { val in activeFilter = MessageFilter(rawValue: val) ?? .all }
+                    ),
+                    tint: .pink
+                )
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
             Section("办公提醒") {
                 Button(action: onOpenTodo) {
                     HStack(spacing: 12) {
@@ -582,38 +656,57 @@ struct OAMessagesView: View {
                 .buttonStyle(.plain)
             }
 
-            if !store.recentTodoItems.isEmpty {
-                Section("最新待办动态") {
-                    ForEach(store.recentTodoItems) { row in
-                        Button(action: onOpenTodo) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(row.firstValue(for: ["requestname", "requestnamenew", "workflowname"]))
-                                    .font(AppFont.f(13.5, .medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                                let meta = [
-                                    row.firstValue(for: ["creater", "creatername", "creator"]),
-                                    row.firstValue(for: ["createdate"])
-                                ].filter { !$0.isEmpty }.joined(separator: " · ")
-                                if !meta.isEmpty {
-                                    Text(meta)
-                                        .font(AppFont.f(11.5))
-                                        .foregroundStyle(.secondary)
+            if !store.recentTodoItems.isEmpty && (activeFilter == .all || activeFilter == .unread || activeFilter == .workflow) {
+                let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let todos = q.isEmpty ? store.recentTodoItems : store.recentTodoItems.filter {
+                    FuzzySearch.matches(q, in: [
+                        $0.firstValue(for: ["requestname", "requestnamenew", "workflowname"]),
+                        $0.firstValue(for: ["creater", "creatername", "creator"]),
+                    ])
+                }
+                if !todos.isEmpty {
+                    Section("最新待办动态") {
+                        ForEach(todos) { row in
+                            Button {
+                                selectedTodoRow = row
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(row.firstValue(for: ["requestname", "requestnamenew", "workflowname"]))
+                                            .font(AppFont.f(13.5, .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(2)
+                                        let meta = [
+                                            row.firstValue(for: ["creater", "creatername", "creator"]),
+                                            row.firstValue(for: ["currentnodename", "workflowname"]),
+                                            row.firstValue(for: ["createdate", "receivedate"]),
+                                        ].filter { !$0.isEmpty }.joined(separator: " · ")
+                                        if !meta.isEmpty {
+                                            Text(meta)
+                                                .font(AppFont.f(11.5))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
 
-            Section("未读与通知分类") {
+            Section("未读与通知分类（点击进入对应模块）") {
                 if filteredGroups.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "tray")
                             .font(.system(size: 28))
                             .foregroundStyle(.secondary.opacity(0.45))
-                        Text("暂无新的消息通知")
+                        Text(activeFilter == .unread ? "当前没有未读分类" : "暂无匹配的消息通知")
                             .font(AppFont.f(13))
                             .foregroundStyle(.secondary)
                     }
@@ -621,34 +714,103 @@ struct OAMessagesView: View {
                     .padding(.vertical, 24)
                 } else {
                     ForEach(filteredGroups) { item in
-                        HStack {
-                            Label(item.title, systemImage: "envelope.badge.fill")
-                                .font(AppFont.f(13.5))
-                            Spacer()
-                            if item.count > 0 {
-                                Text("\(item.count)")
-                                    .font(AppFont.f(11.5, .semibold))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 2)
-                                    .background(Color.red, in: Capsule())
-                                    .foregroundStyle(.white)
+                        let target = workbenchItem(for: item.title)
+                        Button {
+                            if let onOpenItem {
+                                onOpenItem(target)
                             } else {
-                                Text("0")
-                                    .font(AppFont.f(12))
-                                    .foregroundStyle(.secondary)
+                                sheetItem = target
                             }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: target.icon)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(target.tint)
+                                    .frame(width: 28, height: 28)
+                                    .background(target.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 7))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(AppFont.f(13.5, .medium))
+                                        .foregroundStyle(.primary)
+                                    Text("点击打开「\(target.title)」")
+                                        .font(AppFont.f(11))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if item.count > 0 {
+                                    Text("\(item.count)")
+                                        .font(AppFont.f(11.5, .semibold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(Color.red, in: Capsule())
+                                        .foregroundStyle(.white)
+                                } else {
+                                    Text("0")
+                                        .font(AppFont.f(12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
         #if os(iOS)
         .listStyle(.insetGrouped)
-        .searchable(text: $searchText, prompt: "搜索消息…")
         #endif
+        .searchable(text: $searchText, prompt: "搜索消息与通知分类…")
         .refreshable {
             await store.refreshCountsAndMessages()
         }
+    }
+
+    private func matchesWorkflow(_ title: String) -> Bool {
+        ["流程", "待办", "审批", "督办", "抄送", "代理"].contains { title.contains($0) }
+    }
+
+    private func workbenchItem(for groupTitle: String) -> OAWorkbenchItem {
+        let lower = groupTitle.lowercased()
+        let id: String
+        if lower.contains("邮件") || lower.contains("email") || lower.contains("mail") {
+            id = "email"
+        } else if lower.contains("新闻") || lower.contains("公告") || lower.contains("news") {
+            id = "news"
+        } else if lower.contains("文档") || lower.contains("doc") {
+            id = "docs"
+        } else if lower.contains("协作") || lower.contains("cowork") {
+            id = "cowork"
+        } else if lower.contains("日程") || lower.contains("plan") {
+            id = "schedule"
+        } else if lower.contains("会议") || lower.contains("meeting") {
+            id = "meeting"
+        } else if lower.contains("督办") {
+            id = "supervise"
+        } else if lower.contains("抄送") {
+            id = "copy"
+        } else if lower.contains("代理") {
+            id = "proxy"
+        } else if lower.contains("已办") {
+            id = "done"
+        } else if lower.contains("我的请求") {
+            id = "mine"
+        } else {
+            id = "doing"
+        }
+        return OAWorkbenchItem.allItems.first(where: { $0.id == id }) ?? OAWorkbenchItem.allItems[0]
+    }
+
+    private func oaWorkflowDeepLink(_ row: OATableRow) -> URL {
+        let reqId = row.firstValue(for: ["requestid", "requestId"])
+        if !reqId.isEmpty,
+           let u = URL(string: "\(OANet.oaBase.absoluteString)/spa/workflow/static4mobile/index.html#/req?requestid=\(reqId)") {
+            return u
+        }
+        return URL(string: "\(OANet.oaBase.absoluteString)/spa/workflow/static4mobile/index.html#/center/doing") ?? OANet.oaBase
     }
 }
 
@@ -3474,6 +3636,1073 @@ struct OAWebSheetItem: Identifiable, Hashable {
     let url: URL
 }
 
+// MARK: - 工作台模块通用组件（轻量拆分子视图，保证快速类型检查）
+
+private struct OAWBKPIItem: Identifiable {
+    let id: String
+    let label: String
+    let value: String
+    let tint: Color
+}
+
+private struct OAWorkbenchKPIStrip: View {
+    let items: [OAWBKPIItem]
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(items) { item in
+                VStack(spacing: 3) {
+                    Text(item.value)
+                        .font(AppFont.f(18, .bold))
+                        .foregroundStyle(item.tint)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(item.label)
+                        .font(AppFont.f(11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 11))
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.06)))
+            }
+        }
+    }
+}
+
+private struct OAFilterChipsBar: View {
+    let options: [String]
+    @Binding var selected: String
+    var tint: Color = .accentColor
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(options, id: \.self) { opt in
+                    let active = selected == opt
+                    Button {
+                        selected = opt
+                    } label: {
+                        Text(opt)
+                            .font(AppFont.f(12, active ? .semibold : .regular))
+                            .foregroundStyle(active ? .white : .primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                active ? AnyShapeStyle(tint) : AnyShapeStyle(PlatformColor.cardBg),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().stroke(active ? Color.clear : Color.primary.opacity(0.1))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+}
+
+private struct OAMetaTag: View {
+    let text: String
+    var icon: String? = nil
+    var tint: Color = .secondary
+    var filled: Bool = false
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+            }
+            Text(text)
+                .font(AppFont.f(10.5, filled ? .semibold : .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(filled ? tint : tint.opacity(0.92))
+        .padding(.horizontal, filled ? 6 : 0)
+        .padding(.vertical, filled ? 2 : 0)
+        .background(filled ? tint.opacity(0.14) : Color.clear, in: Capsule())
+    }
+}
+
+// MARK: - 各业务域行卡片
+
+private struct OAWorkflowRowCard: View {
+    let row: OATableRow
+    let scope: OAWorkflowScope
+    let tint: Color
+
+    private var title: String {
+        let t = row.firstValue(for: ["requestname", "requestnamenew", "title", "workflowname"])
+        return t.isEmpty ? "流程 #\(row.id)" : t
+    }
+    private var sender: String { row.firstValue(for: ["creater", "creatername", "creator"]) }
+    private var wfType: String { row.firstValue(for: ["workflowname", "typename"]) }
+    private var nodeName: String { row.firstValue(for: ["currentnodename", "nodename"]) }
+    private var dateStr: String {
+        row.firstValue(for: ["receivedate", "receivetime", "createdate", "operatedate"])
+    }
+    private var isUrgent: Bool {
+        let u = row.firstValue(for: ["urgent", "isurgent", "requestlevel", "level"]).lowercased()
+        return u == "1" || u == "2" || u.contains("急") || title.contains("急") || title.contains("紧急")
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill((isUrgent ? Color.red : tint).opacity(0.14))
+                .frame(width: 36, height: 36)
+                .overlay {
+                    Image(systemName: isUrgent ? "flame.fill" : scopeIcon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isUrgent ? .red : tint)
+                }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(title)
+                        .font(AppFont.f(13.5, .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if isUrgent {
+                        OAMetaTag(text: "加急", tint: .red, filled: true)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if !wfType.isEmpty {
+                        OAMetaTag(text: wfType, tint: tint, filled: true)
+                    }
+                    if !nodeName.isEmpty {
+                        OAMetaTag(text: nodeName, icon: "arrow.triangle.turn.up.right.circle", tint: .secondary)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    if !sender.isEmpty {
+                        OAMetaTag(text: sender, icon: "person.fill", tint: .secondary)
+                    }
+                    if !dateStr.isEmpty {
+                        OAMetaTag(text: dateStr, icon: "clock", tint: .secondary)
+                    }
+                    Spacer()
+                }
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 4)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+
+    private var scopeIcon: String {
+        switch scope {
+        case .doing: return "doc.badge.clock.fill"
+        case .done: return "checkmark.seal.fill"
+        case .mine: return "person.text.rectangle.fill"
+        case .complete: return "checkmark.circle.fill"
+        case .copy: return "arrowshape.turn.up.right.fill"
+        case .supervise: return "exclamationmark.bubble.fill"
+        case .proxy: return "arrow.triangle.branch"
+        case .center: return "flowchart.fill"
+        }
+    }
+}
+
+private struct OAEmailRowCard: View {
+    let row: OATableRow
+
+    private var isUnread: Bool {
+        let v = row.firstValue(for: ["isRead", "isread", "status", "readstatus"]).lowercased()
+        return v == "0" || v == "false" || v == "unread" || v.contains("未读")
+    }
+    private var subject: String {
+        let s = row.firstValue(for: ["subject", "title", "name"])
+        return s.isEmpty ? "(无主题邮件)" : s
+    }
+    private var sender: String { row.firstValue(for: ["sendname", "from", "sender", "creater"]) }
+    private var sendDate: String { row.firstValue(for: ["senddate", "createdate", "receivedate"]) }
+    private var snippet: String { row.firstValue(for: ["summary", "content", "snippet"]) }
+    private var hasAttachment: Bool {
+        let a = row.firstValue(for: ["hasAttachment", "attachment", "attachCount", "isattach"]).lowercased()
+        return a == "1" || a == "true" || (Int(a) ?? 0) > 0
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Circle()
+                .fill(isUnread ? Color.blue : Color.clear)
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(subject)
+                        .font(AppFont.f(13.5, isUnread ? .bold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if !sendDate.isEmpty {
+                        Text(sendDate)
+                            .font(AppFont.f(10.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if !sender.isEmpty {
+                        OAMetaTag(text: sender, icon: "envelope.fill", tint: isUnread ? .orange : .secondary)
+                    }
+                    if isUnread {
+                        OAMetaTag(text: "未读", tint: .blue, filled: true)
+                    }
+                    if hasAttachment {
+                        OAMetaTag(text: "附件", icon: "paperclip", tint: .secondary, filled: true)
+                    }
+                    Spacer()
+                }
+
+                if !snippet.isEmpty {
+                    Text(snippet)
+                        .font(AppFont.f(11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 5)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct OANewsRowCard: View {
+    let row: OATableRow
+
+    private var title: String {
+        let t = row.firstValue(for: ["docsubject", "title", "subject", "name"])
+        return t.isEmpty ? "新闻动态 #\(row.id)" : t
+    }
+    private var category: String {
+        let c = row.firstValue(for: ["typename", "seccategoryname", "category", "newstype"])
+        return c.isEmpty ? "校园新闻" : c
+    }
+    private var author: String { row.firstValue(for: ["creater", "creatername", "owner", "author"]) }
+    private var dateStr: String { row.firstValue(for: ["doclastmoddate", "createdate", "pubdate", "publishdate"]) }
+    private var summary: String { row.firstValue(for: ["summary", "content", "docsummary"]) }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: [.purple.opacity(0.85), .indigo.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 52, height: 52)
+                .overlay {
+                    VStack(spacing: 2) {
+                        Image(systemName: "newspaper.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text(String(category.prefix(2)))
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.92))
+                    }
+                }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(AppFont.f(13.5, .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+
+                if !summary.isEmpty {
+                    Text(summary)
+                        .font(AppFont.f(11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+
+                HStack(spacing: 8) {
+                    OAMetaTag(text: category, tint: .purple, filled: true)
+                    if !author.isEmpty {
+                        OAMetaTag(text: author, icon: "person", tint: .secondary)
+                    }
+                    if !dateStr.isEmpty {
+                        OAMetaTag(text: dateStr, icon: "calendar", tint: .secondary)
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct OADocRowCard: View {
+    let row: OATableRow
+    let isAllDocs: Bool
+
+    private var title: String {
+        let t = row.firstValue(for: ["docsubject", "title", "subject", "name"])
+        return t.isEmpty ? "文档 #\(row.id)" : t
+    }
+    private var category: String { row.firstValue(for: ["seccategoryname", "typename", "category", "maincategoryname"]) }
+    private var author: String { row.firstValue(for: ["creater", "creatername", "owner"]) }
+    private var dateStr: String { row.firstValue(for: ["doclastmoddate", "createdate", "doccreatedate"]) }
+    private var fileVisual: (icon: String, tint: Color, label: String) {
+        let lower = title.lowercased()
+        if lower.hasSuffix(".pdf") || lower.contains("pdf") { return ("doc.richtext.fill", .red, "PDF") }
+        if lower.hasSuffix(".xls") || lower.hasSuffix(".xlsx") || lower.contains("表") { return ("tablecells.fill", .green, "表格") }
+        if lower.hasSuffix(".ppt") || lower.hasSuffix(".pptx") { return ("play.rectangle.fill", .orange, "幻灯") }
+        if lower.hasSuffix(".zip") || lower.hasSuffix(".rar") { return ("archivebox.fill", .brown, "压缩") }
+        return (isAllDocs ? "folder.fill" : "doc.text.fill", isAllDocs ? .mint : .indigo, isAllDocs ? "系统" : "文档")
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            let visual = fileVisual
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(visual.tint.opacity(0.14))
+                .frame(width: 40, height: 40)
+                .overlay {
+                    Image(systemName: visual.icon)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(visual.tint)
+                }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(AppFont.f(13.5, .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+
+                HStack(spacing: 8) {
+                    OAMetaTag(text: category.isEmpty ? visual.label : category, tint: visual.tint, filled: true)
+                    if !author.isEmpty {
+                        OAMetaTag(text: author, icon: "person", tint: .secondary)
+                    }
+                    if !dateStr.isEmpty {
+                        OAMetaTag(text: dateStr, icon: "clock", tint: .secondary)
+                    }
+                    Spacer()
+                }
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 6)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct OAEventRowCard: View {
+    let row: OATableRow
+    let isMeeting: Bool
+
+    private var title: String {
+        let t = row.firstValue(for: ["title", "name", "subject", "requestname"])
+        return t.isEmpty ? (isMeeting ? "会议 #\(row.id)" : "日程 #\(row.id)") : t
+    }
+    private var startRaw: String { row.firstValue(for: ["start", "begindate", "beginDate", "createdate"]) }
+    private var timeRange: String {
+        let b = row.firstValue(for: ["begintime", "beginTime"])
+        let e = row.firstValue(for: ["endtime", "endTime"])
+        if !b.isEmpty && !e.isEmpty { return "\(b) - \(e)" }
+        if !b.isEmpty { return b }
+        if let spaceIdx = startRaw.firstIndex(of: " ") {
+            return String(startRaw[startRaw.index(after: spaceIdx)...]).prefix(5).description
+        }
+        return "全天"
+    }
+    private var dateBadge: (month: String, day: String) {
+        let clean = startRaw.replacingOccurrences(of: "/", with: "-")
+        let parts = clean.prefix(10).split(separator: "-")
+        if parts.count >= 3 {
+            return ("\(parts[1])月", String(parts[2]))
+        }
+        return (isMeeting ? "会议" : "日程", "—")
+    }
+    private var location: String { row.firstValue(for: ["address", "location", "roomname", "room", "meetingroom"]) }
+    private var organizer: String { row.firstValue(for: ["creater", "creatername", "caller", "organizer", "owner"]) }
+    private var statusText: String { row.firstValue(for: ["status", "statusName", "meetingstatus"]) }
+
+    var body: some View {
+        let tint: Color = isMeeting ? .green : .red
+        let badge = dateBadge
+        HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 1) {
+                Text(badge.month)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 2)
+                    .background(tint)
+                Text(badge.day)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .padding(.vertical, 4)
+            }
+            .frame(width: 44)
+            .background(PlatformColor.fieldBg)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(tint.opacity(0.35)))
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(AppFont.f(13.5, .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if !statusText.isEmpty {
+                        OAMetaTag(text: statusText, tint: tint, filled: true)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    OAMetaTag(text: timeRange, icon: "clock.fill", tint: tint)
+                    if !location.isEmpty {
+                        OAMetaTag(text: location, icon: "mappin.and.ellipse", tint: .secondary)
+                    }
+                }
+
+                if !organizer.isEmpty {
+                    OAMetaTag(text: "\(isMeeting ? "召集" : "创建")：\(organizer)", icon: "person.2.fill", tint: .secondary)
+                }
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 8)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct OACoworkRowCard: View {
+    let row: OATableRow
+
+    private var title: String {
+        let t = row.firstValue(for: ["coworkname", "name", "title", "subject"])
+        return t.isEmpty ? "协作主题 #\(row.id)" : t
+    }
+    private var owner: String { row.firstValue(for: ["creater", "creatername", "principal", "owner"]) }
+    private var participants: String { row.firstValue(for: ["coworker", "participants", "members", "joiner"]) }
+    private var lastDiscussant: String { row.firstValue(for: ["lastdiscussant", "lastDiscussant"]) }
+    private var lastDate: String { row.firstValue(for: ["lastdiscussdate", "lastDiscussDate", "createdate", "doclastmoddate"]) }
+    private var isImportant: Bool {
+        let imp = row.firstValue(for: ["important", "isImportant", "level"]).lowercased()
+        return imp == "1" || imp == "true" || title.contains("重要")
+    }
+    private var category: String { row.firstValue(for: ["typename", "labelname", "category"]) }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 11) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.blue.opacity(0.14))
+                .frame(width: 40, height: 40)
+                .overlay {
+                    Image(systemName: "bubble.left.and.text.bubble.right.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.blue)
+                }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(AppFont.f(13.5, .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    if isImportant {
+                        OAMetaTag(text: "重要", icon: "star.fill", tint: .orange, filled: true)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    if !category.isEmpty {
+                        OAMetaTag(text: category, tint: .blue, filled: true)
+                    }
+                    if !owner.isEmpty {
+                        OAMetaTag(text: owner, icon: "person.fill", tint: .secondary)
+                    }
+                    if !participants.isEmpty {
+                        OAMetaTag(text: participants, icon: "person.2", tint: .secondary)
+                    }
+                }
+
+                if !lastDiscussant.isEmpty || !lastDate.isEmpty {
+                    let text = [
+                        lastDiscussant.isEmpty ? "" : "最后回复：\(lastDiscussant)",
+                        lastDate,
+                    ].filter { !$0.isEmpty }.joined(separator: " · ")
+                    Text(text)
+                        .font(AppFont.f(11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 6)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct OACloudDriveRowCard: View {
+    let row: OATableRow
+
+    var isFolder: Bool {
+        row.fields["isFolder"] == "1"
+    }
+    private var name: String {
+        let n = row.firstValue(for: ["name", "filename", "docsubject", "title", "categoryname"])
+        return n.isEmpty ? "项目 #\(row.id)" : n
+    }
+    private var sizeText: String { row.firstValue(for: ["filesize", "showSize", "size"]) }
+    private var modified: String { row.firstValue(for: ["doclastmoddate", "modifyDate", "updatedate", "createdate"]) }
+    private var owner: String { row.firstValue(for: ["creater", "creatername", "owner"]) }
+
+    var body: some View {
+        HStack(spacing: 11) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill((isFolder ? Color.cyan : Color.indigo).opacity(0.14))
+                .frame(width: 38, height: 38)
+                .overlay {
+                    Image(systemName: isFolder ? "folder.fill" : fileIcon)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(isFolder ? .cyan : .indigo)
+                }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name)
+                    .font(AppFont.f(13.5, isFolder ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                let meta = [
+                    isFolder ? "文件夹" : sizeText,
+                    owner,
+                    modified,
+                ].filter { !$0.isEmpty }.joined(separator: " · ")
+                if !meta.isEmpty {
+                    Text(meta)
+                        .font(AppFont.f(11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+
+    private var fileIcon: String {
+        let l = name.lowercased()
+        if l.hasSuffix(".pdf") { return "doc.richtext.fill" }
+        if l.hasSuffix(".xls") || l.hasSuffix(".xlsx") { return "tablecells.fill" }
+        if l.hasSuffix(".png") || l.hasSuffix(".jpg") || l.hasSuffix(".jpeg") { return "photo.fill" }
+        return "doc.fill"
+    }
+}
+
+private struct OACreateDocTemplateCard: View {
+    let row: OATableRow
+
+    private var title: String { row.firstValue(for: ["title", "name", "templatename", "docsubject"]) }
+    private var category: String { row.firstValue(for: ["category", "typename"]) }
+    private var summary: String { row.firstValue(for: ["summary", "description"]) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.badge.plus")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.teal)
+                    .frame(width: 32, height: 32)
+                    .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title.isEmpty ? "标准模板" : title)
+                        .font(AppFont.f(13.5, .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    OAMetaTag(text: category.isEmpty ? "通用文档" : category, tint: .teal, filled: true)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            if !summary.isEmpty {
+                Text(summary)
+                    .font(AppFont.f(11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct OADocTemplatePreviewSheet: View {
+    let row: OATableRow
+    let onOpenWeb: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    private var title: String { row.firstValue(for: ["title", "name", "templatename", "docsubject"]) }
+    private var category: String { row.firstValue(for: ["category", "typename"]) }
+    private var summary: String { row.firstValue(for: ["summary", "description"]) }
+    private var outline: String { row.firstValue(for: ["outline"]) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    OAMetaTag(text: category.isEmpty ? "文档模板" : category, icon: "doc.badge.plus", tint: .teal, filled: true)
+                    Text(title.isEmpty ? "文档模板预览" : title)
+                        .font(AppFont.f(16, .bold))
+                }
+                Spacer()
+                Button("关闭") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !summary.isEmpty {
+                        Text(summary)
+                            .font(AppFont.f(12.5))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("模板提纲预览")
+                            .font(AppFont.f(12, .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(outline.isEmpty ? "该模板来源于校内 OA 文档目录，请点击下方按钮打开内置网页编辑器填写完整正文并选择存储目录。" : outline)
+                            .font(AppFont.f(13))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.06)))
+                    }
+                }
+                .padding(18)
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                if !outline.isEmpty {
+                    Button {
+                        PlatformPasteboard.copy(outline)
+                        copied = true
+                    } label: {
+                        Label(copied ? "已复制提纲" : "复制模板提纲", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Spacer()
+                Button {
+                    onOpenWeb()
+                } label: {
+                    Label("在网页编辑器新建", systemImage: "safari")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        }
+        #if os(macOS)
+        .frame(width: 520, height: 460)
+        #endif
+    }
+}
+
+// MARK: - 升级版详情弹窗（异步拉取正文/附件 + AppSafetyUnlock 写操作门禁）
+
+private struct OARowDetailSheet: View {
+    @ObservedObject var store: OAStore
+    let itemId: String
+    let title: String
+    let moduleTitle: String
+    let row: OATableRow
+    let onOpenWeb: (URL?) -> Void
+    var onActionCompleted: (() -> Void)? = nil
+
+    @ObservedObject private var safetyUnlock = AppSafetyUnlock.shared
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var detail: OARowDetailPayload?
+    @State private var isLoading = true
+    @State private var commentText = ""
+    @State private var pendingAction: OAWorkbenchActionKind?
+    @State private var isExecutingAction = false
+    @State private var actionFeedback: String?
+    @State private var actionError: String?
+    @State private var copiedFlag = false
+
+    private var availableActions: [OAWorkbenchActionKind] {
+        switch itemId {
+        case "doing":
+            return [.approve, .reject, .forward, .delete]
+        case "done", "mine", "complete", "copy", "proxy", "supervise", "wfCenter":
+            return [.forward, .delete]
+        case "email":
+            return [.markRead, .delete]
+        default:
+            return []
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            headerBar
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    safetyStatusCard
+
+                    if let actionFeedback {
+                        Label(actionFeedback, systemImage: "checkmark.circle.fill")
+                            .font(AppFont.f(12.5, .medium))
+                            .foregroundStyle(.green)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    if let actionError {
+                        Label(actionError, systemImage: "exclamationmark.triangle.fill")
+                            .font(AppFont.f(12.5))
+                            .foregroundStyle(.red)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    if isLoading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在从 OA 拉取实时正文与附件…")
+                                .font(AppFont.f(12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 6)
+                    }
+
+                    if let payload = detail {
+                        detailBodySection(payload)
+                        detailAttachmentsSection(payload)
+                        detailFieldsSection(payload)
+                    }
+
+                    if !availableActions.isEmpty && safetyUnlock.isUnlocked {
+                        actionPanel
+                    }
+                }
+                .padding(18)
+            }
+
+            Divider()
+            footerBar
+        }
+        #if os(macOS)
+        .frame(width: 580, height: 560)
+        #endif
+        .task(id: row.id) {
+            isLoading = true
+            let loaded = await store.fetchRowDetail(itemId: itemId, row: row)
+            detail = loaded
+            isLoading = false
+        }
+        .alert(
+            pendingAction?.confirmTitle ?? "确认操作",
+            isPresented: Binding(
+                get: { pendingAction != nil },
+                set: { if !$0 { pendingAction = nil } }
+            ),
+            presenting: pendingAction
+        ) { action in
+            Button(action.title, role: action.isDestructive ? .destructive : nil) {
+                executeAction(action)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { action in
+            if action.needsComment && !commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("将提交处理意见：「\(commentText)」")
+            } else {
+                Text("目标：\(title)\n该操作将直接发送到 OA 服务器。")
+            }
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    OAMetaTag(text: moduleTitle, tint: .accentColor, filled: true)
+                    if let payload = detail {
+                        OAMetaTag(
+                            text: payload.isFallback ? "列表摘要回退" : "在线详情",
+                            icon: payload.isFallback ? "info.circle" : "checkmark.seal.fill",
+                            tint: payload.isFallback ? .orange : .green,
+                            filled: true
+                        )
+                    }
+                }
+                Text(detail?.title ?? title)
+                    .font(AppFont.f(15.5, .bold))
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                if let sub = detail?.subtitle, !sub.isEmpty {
+                    Text(sub)
+                        .font(AppFont.f(11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button("关闭") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private var safetyStatusCard: some View {
+        ReadOnlySafetyBanner(
+            message: "当前处于只读保护模式：可查看正文、字段与附件。如需审批/退回/标已读/删除，请使用「网页模式处理」。",
+            unlockedMessage: "已临时解锁 OA 写操作：执行退回或删除前会二次确认，请核对处理意见。",
+            onOpenWeb: { onOpenWeb(detail?.deepLinkURL) }
+        )
+    }
+
+    @ViewBuilder
+    private func detailBodySection(_ payload: OARowDetailPayload) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("正文与摘要")
+                    .font(AppFont.f(12, .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(payload.sourceLabel)
+                    .font(AppFont.f(10.5))
+                    .foregroundStyle(.tertiary)
+            }
+            if payload.bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("接口未返回额外正文段落，请查看下方结构化字段或点击「在内置网页打开详情 / 办理」。")
+                    .font(AppFont.f(12.5))
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                Text(payload.bodyText)
+                    .font(AppFont.f(13))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.06)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailAttachmentsSection(_ payload: OARowDetailPayload) -> some View {
+        if !payload.attachments.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("附件列表（\(payload.attachments.count)）")
+                    .font(AppFont.f(12, .semibold))
+                    .foregroundStyle(.secondary)
+                VStack(spacing: 6) {
+                    ForEach(payload.attachments) { att in
+                        Button {
+                            onOpenWeb(att.url)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "paperclip")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(att.name)
+                                        .font(AppFont.f(12.5, .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    let meta = [att.typeLabel, att.sizeText].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    if !meta.isEmpty {
+                                        Text(meta)
+                                            .font(AppFont.f(10.5))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(10)
+                            .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.06)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailFieldsSection(_ payload: OARowDetailPayload) -> some View {
+        if !payload.fields.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("结构化字段明细")
+                    .font(AppFont.f(12, .semibold))
+                    .foregroundStyle(.secondary)
+                VStack(spacing: 0) {
+                    ForEach(Array(payload.fields.enumerated()), id: \.element.id) { idx, kv in
+                        HStack(alignment: .top, spacing: 10) {
+                            Text(kv.label)
+                                .font(AppFont.f(11.5, .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 90, alignment: .leading)
+                            Text(kv.value)
+                                .font(AppFont.f(12.5))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        if idx < payload.fields.count - 1 {
+                            Divider().padding(.leading, 12)
+                        }
+                    }
+                }
+                .background(PlatformColor.cardBg, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.06)))
+            }
+        }
+    }
+
+    private var actionPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("快捷办理（已解锁写操作）")
+                .font(AppFont.f(12, .semibold))
+                .foregroundStyle(.orange)
+
+            if availableActions.contains(where: { $0.needsComment }) {
+                TextField("填写审批/退回意见（可选）…", text: $commentText, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(availableActions) { act in
+                    Button(role: act.isDestructive ? .destructive : nil) {
+                        pendingAction = act
+                    } label: {
+                        Label(act.title, systemImage: act.icon)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(act.tint)
+                    .disabled(isExecutingAction)
+                }
+                if isExecutingAction {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer()
+            }
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.25)))
+    }
+
+    private var footerBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                let copyText = (detail?.bodyText.isEmpty == false)
+                    ? "\(title)\n\n\(detail!.bodyText)"
+                    : title
+                PlatformPasteboard.copy(copyText)
+                copiedFlag = true
+            } label: {
+                Label(copiedFlag ? "已复制" : "复制内容", systemImage: copiedFlag ? "checkmark" : "doc.on.doc")
+            }
+            .buttonStyle(.bordered)
+
+            Spacer()
+
+            Button {
+                onOpenWeb(detail?.deepLinkURL)
+            } label: {
+                Label(safetyUnlock.isUnlocked ? "内置网页详情 / 办理" : "网页模式处理", systemImage: "safari")
+            }
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+    }
+
+    private func executeAction(_ action: OAWorkbenchActionKind) {
+        isExecutingAction = true
+        actionError = nil
+        actionFeedback = nil
+        Task {
+            defer { isExecutingAction = false }
+            do {
+                let msg = try await store.performWorkbenchAction(
+                    itemId: itemId,
+                    row: row,
+                    action: action.rawValue,
+                    comment: commentText
+                )
+                actionFeedback = msg
+                onActionCompleted?()
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - 18 项工作台专属模块详情视图
+
 struct OAModuleDetailView: View {
     let title: String
     let route: OAModuleRoute
@@ -3485,6 +4714,14 @@ struct OAModuleDetailView: View {
     @State private var loading = true
     @State private var errorMsg: String?
     @State private var webSheet: OAWebSheetItem?
+    @State private var selectedRow: OATableRow?
+    @State private var previewTemplateRow: OATableRow?
+    @State private var searchText = ""
+    @State private var activeFilter = "全部"
+    @State private var cloudBreadcrumbs: [(id: String, name: String)] = [("0", "根目录")]
+    @State private var cloudIsFallback = false
+
+    private var itemId: String { route.workbenchItemId }
 
     var body: some View {
         Group {
@@ -3499,6 +4736,7 @@ struct OAModuleDetailView: View {
                     Text(errorMsg)
                         .font(AppFont.f(13))
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                     HStack(spacing: 10) {
                         Button("重试") { Task { await load() } }
                             .buttonStyle(.borderedProminent)
@@ -3523,7 +4761,35 @@ struct OAModuleDetailView: View {
                 }
             }
         }
-        .task(id: route) { await load() }
+        .task(id: route) {
+            activeFilter = "全部"
+            cloudBreadcrumbs = [("0", "根目录")]
+            await load()
+        }
+        .searchable(text: $searchText, prompt: "筛选\(title)…")
+        .sheet(item: $selectedRow) { row in
+            OARowDetailSheet(
+                store: store,
+                itemId: itemId,
+                title: rowTitle(row),
+                moduleTitle: title,
+                row: row,
+                onOpenWeb: { customURL in
+                    let target = customURL ?? rowDeepLinkURL(row)
+                    selectedRow = nil
+                    webSheet = OAWebSheetItem(title: rowTitle(row), url: target)
+                },
+                onActionCompleted: {
+                    Task { await load() }
+                }
+            )
+        }
+        .sheet(item: $previewTemplateRow) { tpl in
+            OADocTemplatePreviewSheet(row: tpl) {
+                previewTemplateRow = nil
+                openMobileWeb()
+            }
+        }
         .sheet(item: $webSheet) { item in
             NavigationStack {
                 OAWebContainerView(title: item.title, targetURL: item.url)
@@ -3541,91 +4807,535 @@ struct OAModuleDetailView: View {
     private var contentList: some View {
         switch route {
         case .createWorkflow:
-            List {
-                if createGroups.isEmpty {
-                    emptyBanner("暂无可新建的流程类型")
-                } else {
-                    ForEach(createGroups) { grp in
-                        Section(grp.name) {
-                            ForEach(grp.items) { entry in
-                                Button {
-                                    let path = entry.mobileURL.isEmpty ? route.mobileURLPath : entry.mobileURL
-                                    openMobileWeb(path: path, customTitle: entry.name)
-                                } label: {
-                                    HStack {
-                                        Text(entry.name).font(AppFont.f(14))
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption)
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-            }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
-
-        case .cloudDrive, .createDoc:
-            VStack(spacing: 14) {
-                Image(systemName: "safari")
-                    .font(.system(size: 40))
-                    .foregroundStyle(Color.accentColor)
-                Text("\(title)需调用网页完整交互组件")
-                    .font(AppFont.f(14, .medium))
-                Button("在内置移动网页打开") { openMobileWeb() }
-                    .buttonStyle(.borderedProminent)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
+            createWorkflowContent
+        case .cloudDrive:
+            cloudDriveContent
+        case .createDoc:
+            createDocContent
         default:
-            List {
-                if case .email = route {
-                    Section {
-                        LabeledContent("收件箱未读", value: "\(emailUnread) 封")
-                    }
-                }
+            domainListContent
+        }
+    }
 
-                if rows.isEmpty {
-                    emptyBanner("当前暂无「\(title)」记录")
-                } else {
-                    Section("共 \(rows.count) 条") {
-                        ForEach(rows) { row in
+    private var createWorkflowContent: some View {
+        let cats = ["全部"] + createGroups.map(\.name)
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visibleGroups = createGroups.filter { activeFilter == "全部" || $0.name == activeFilter }
+            .map { grp in
+                OACreateWorkflowGroup(
+                    id: grp.id,
+                    name: grp.name,
+                    items: q.isEmpty ? grp.items : grp.items.filter { FuzzySearch.matches(q, in: [$0.name, grp.name]) }
+                )
+            }
+            .filter { !$0.items.isEmpty }
+        let totalFlows = createGroups.reduce(0) { $0 + $1.items.count }
+
+        return List {
+            Section {
+                OAWorkbenchKPIStrip(items: [
+                    .init(id: "cats", label: "流程分类", value: "\(createGroups.count)", tint: .indigo),
+                    .init(id: "flows", label: "可发起数", value: "\(totalFlows)", tint: .blue),
+                    .init(id: "shown", label: "当前筛选", value: "\(visibleGroups.reduce(0) { $0 + $1.items.count })", tint: .teal),
+                ])
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
+
+                OAFilterChipsBar(options: cats, selected: $activeFilter, tint: .indigo)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
+                    .listRowBackground(Color.clear)
+            }
+
+            if visibleGroups.isEmpty {
+                emptyBanner("暂无匹配的可新建流程类型")
+            } else {
+                ForEach(visibleGroups) { grp in
+                    Section(grp.name) {
+                        ForEach(grp.items) { entry in
                             Button {
-                                openMobileWeb(customTitle: rowTitle(row))
+                                let path = entry.mobileURL.isEmpty ? route.mobileURLPath : entry.mobileURL
+                                openMobileWeb(path: path, customTitle: entry.name)
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(rowTitle(row))
-                                        .font(AppFont.f(14, .medium))
+                                HStack(spacing: 10) {
+                                    Image(systemName: "plus.circle.fill")
+                                        .foregroundStyle(.indigo)
+                                        .font(.system(size: 16))
+                                    Text(entry.name)
+                                        .font(AppFont.f(13.5, .medium))
                                         .foregroundStyle(.primary)
-                                        .lineLimit(2)
-                                    let sub = rowSubtitle(row)
-                                    if !sub.isEmpty {
-                                        Text(sub)
-                                            .font(AppFont.f(12))
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
+                                    Spacer()
+                                    OAMetaTag(text: "发起", tint: .indigo, filled: true)
                                 }
                                 .padding(.vertical, 2)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
             }
-            #if os(iOS)
-            .listStyle(.insetGrouped)
-            #endif
         }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+    }
+
+    private var cloudDriveContent: some View {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folders = rows.filter { $0.fields["isFolder"] == "1" }
+        let files = rows.filter { $0.fields["isFolder"] != "1" }
+        let filtered = rows.filter { row in
+            let isDir = row.fields["isFolder"] == "1"
+            let matchFilter: Bool
+            switch activeFilter {
+            case "文件夹": matchFilter = isDir
+            case "文档": matchFilter = !isDir
+            case "表格与图片":
+                let t = rowTitle(row).lowercased()
+                matchFilter = !isDir && (t.contains(".xls") || t.contains(".png") || t.contains(".jpg") || t.contains("表"))
+            default: matchFilter = true
+            }
+            let matchSearch = q.isEmpty || FuzzySearch.matches(q, in: [rowTitle(row), rowSubtitle(row)])
+            return matchFilter && matchSearch
+        }
+
+        return List {
+            Section {
+                OAWorkbenchKPIStrip(items: [
+                    .init(id: "dir", label: "文件夹", value: "\(folders.count)", tint: .cyan),
+                    .init(id: "file", label: "文件数", value: "\(files.count)", tint: .indigo),
+                    .init(id: "lvl", label: "当前层级", value: "\(cloudBreadcrumbs.count)", tint: .teal),
+                ])
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(cloudBreadcrumbs.enumerated()), id: \.offset) { idx, crumb in
+                            if idx > 0 {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Button(crumb.name) {
+                                cloudBreadcrumbs = Array(cloudBreadcrumbs.prefix(idx + 1))
+                                Task { await loadCloudFolder(crumb.id) }
+                            }
+                            .font(AppFont.f(12, idx == cloudBreadcrumbs.count - 1 ? .semibold : .regular))
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .listRowInsets(EdgeInsets(top: 2, leading: 4, bottom: 2, trailing: 4))
+                .listRowBackground(Color.clear)
+
+                OAFilterChipsBar(options: ["全部", "文件夹", "文档", "表格与图片"], selected: $activeFilter, tint: .cyan)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+
+                if cloudIsFallback {
+                    HStack(spacing: 8) {
+                        Image(systemName: "icloud.and.arrow.down")
+                            .foregroundStyle(.cyan)
+                        Text("校内独立云盘（share.akszy.com）需 SSO 打开；当前已展示 OA 文档库供浏览。")
+                            .font(AppFont.f(11))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("打开云盘") { openMobileWeb() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            if filtered.isEmpty {
+                emptyBanner(q.isEmpty ? "当前目录暂无文件" : "无匹配「\(q)」的项目")
+            } else {
+                Section("共 \(filtered.count) 项") {
+                    ForEach(filtered) { row in
+                        Button {
+                            if row.fields["isFolder"] == "1" {
+                                let fid = row.firstValue(for: ["folderId", "id"])
+                                if !fid.isEmpty {
+                                    cloudBreadcrumbs.append((fid, rowTitle(row)))
+                                    Task { await loadCloudFolder(fid) }
+                                }
+                            } else {
+                                selectedRow = row
+                            }
+                        } label: {
+                            OACloudDriveRowCard(row: row)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+    }
+
+    private var createDocContent: some View {
+        let cats = ["全部"] + Array(Set(rows.compactMap { r in
+            let c = r.firstValue(for: ["category", "typename"])
+            return c.isEmpty ? nil : c
+        })).sorted()
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = rows.filter { row in
+            let cat = row.firstValue(for: ["category", "typename"])
+            let okCat = activeFilter == "全部" || cat == activeFilter
+            let okQ = q.isEmpty || FuzzySearch.matches(q, in: [rowTitle(row), cat, row.firstValue(for: ["summary"])])
+            return okCat && okQ
+        }
+
+        return List {
+            Section {
+                OAWorkbenchKPIStrip(items: [
+                    .init(id: "tpl", label: "模板总数", value: "\(rows.count)", tint: .teal),
+                    .init(id: "cat", label: "文档分类", value: "\(max(cats.count - 1, 0))", tint: .indigo),
+                    .init(id: "shown", label: "当前可见", value: "\(filtered.count)", tint: .blue),
+                ])
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
+
+                OAFilterChipsBar(options: cats, selected: $activeFilter, tint: .teal)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.badge.plus")
+                        .foregroundStyle(.teal)
+                    Text("选择模板可预览标准提纲与一键复制，完整富文本新建需在网页编辑器完成。")
+                        .font(AppFont.f(11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("直接新建") { openMobileWeb() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                        .controlSize(.small)
+                }
+            }
+
+            if filtered.isEmpty {
+                emptyBanner("暂无匹配的文档模板")
+            } else {
+                Section("模板库（\(filtered.count)）") {
+                    ForEach(filtered) { row in
+                        Button {
+                            previewTemplateRow = row
+                        } label: {
+                            OACreateDocTemplateCard(row: row)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+    }
+
+    private var domainListContent: some View {
+        let filtered = filteredDomainRows
+        return List {
+            Section {
+                OAWorkbenchKPIStrip(items: domainKPIs)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 4, trailing: 0))
+                    .listRowBackground(Color.clear)
+
+                OAFilterChipsBar(
+                    options: domainFilterOptions,
+                    selected: $activeFilter,
+                    tint: domainTint
+                )
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
+            if filtered.isEmpty {
+                emptyBanner(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "当前暂无「\(title)」记录"
+                    : "无匹配「\(searchText)」的记录")
+            } else {
+                Section("共 \(filtered.count) 条") {
+                    ForEach(filtered) { row in
+                        Button {
+                            selectedRow = row
+                        } label: {
+                            domainRowCard(row)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+    }
+
+    @ViewBuilder
+    private func domainRowCard(_ row: OATableRow) -> some View {
+        switch route {
+        case .workflow(let scope):
+            OAWorkflowRowCard(row: row, scope: scope, tint: domainTint)
+        case .email:
+            OAEmailRowCard(row: row)
+        case .news:
+            OANewsRowCard(row: row)
+        case .docs(let isAll):
+            OADocRowCard(row: row, isAllDocs: isAll)
+        case .schedule:
+            OAEventRowCard(row: row, isMeeting: false)
+        case .meeting:
+            OAEventRowCard(row: row, isMeeting: true)
+        case .cowork:
+            OACoworkRowCard(row: row)
+        default:
+            OADocRowCard(row: row, isAllDocs: false)
+        }
+    }
+
+    private var domainTint: Color {
+        switch route {
+        case .workflow(let s):
+            switch s {
+            case .doing: return .orange
+            case .done: return .teal
+            case .mine: return .blue
+            case .complete: return .green
+            case .copy: return .pink
+            case .supervise: return .red
+            case .proxy: return .cyan
+            case .center: return .blue
+            }
+        case .email: return .orange
+        case .news: return .purple
+        case .docs(let isAll): return isAll ? .mint : .indigo
+        case .schedule: return .red
+        case .meeting: return .green
+        case .cowork: return .blue
+        default: return .accentColor
+        }
+    }
+
+    private var domainFilterOptions: [String] {
+        switch route {
+        case .workflow:
+            let types = Array(Set(rows.compactMap { r in
+                let t = r.firstValue(for: ["workflowname", "typename"])
+                return t.isEmpty ? nil : t
+            })).sorted().prefix(4)
+            return ["全部", "加急", "今日"] + Array(types)
+        case .email:
+            return ["全部", "未读", "已读", "含附件"]
+        case .news:
+            let cats = Array(Set(rows.compactMap { r in
+                let c = r.firstValue(for: ["typename", "seccategoryname", "category"])
+                return c.isEmpty ? nil : c
+            })).sorted().prefix(5)
+            return ["全部"] + Array(cats)
+        case .docs:
+            let cats = Array(Set(rows.compactMap { r in
+                let c = r.firstValue(for: ["seccategoryname", "typename", "category"])
+                return c.isEmpty ? nil : c
+            })).sorted().prefix(5)
+            return ["全部", "文档", "表格与PDF"] + Array(cats)
+        case .schedule:
+            return ["全部", "今日", "待进行", "含地点"]
+        case .meeting:
+            return ["全部", "今日", "含会议室", "有召集人"]
+        case .cowork:
+            return ["全部", "重要", "有回复"]
+        default:
+            return ["全部"]
+        }
+    }
+
+    private var domainKPIs: [OAWBKPIItem] {
+        let today = Self.todayDateString
+        switch route {
+        case .workflow(let scope):
+            let urgent = rows.filter { isUrgentRow($0) }.count
+            let todayCount = rows.filter { rowContainsDate($0, today) }.count
+            return [
+                .init(id: "all", label: scope.title, value: "\(rows.count)", tint: domainTint),
+                .init(id: "urgent", label: "加急", value: "\(urgent)", tint: urgent > 0 ? .red : .secondary),
+                .init(id: "today", label: "今日", value: "\(todayCount)", tint: .blue),
+            ]
+        case .email:
+            let attachCount = rows.filter { isAttachmentRow($0) }.count
+            return [
+                .init(id: "all", label: "收件总数", value: "\(rows.count)", tint: .orange),
+                .init(id: "unread", label: "未读", value: "\(emailUnread)", tint: emailUnread > 0 ? .red : .green),
+                .init(id: "att", label: "含附件", value: "\(attachCount)", tint: .blue),
+            ]
+        case .news:
+            let withSummary = rows.filter { !$0.firstValue(for: ["summary", "content", "docsummary"]).isEmpty }.count
+            return [
+                .init(id: "all", label: "新闻总数", value: "\(rows.count)", tint: .purple),
+                .init(id: "today", label: "今日发布", value: "\(rows.filter { rowContainsDate($0, today) }.count)", tint: .indigo),
+                .init(id: "sum", label: "含摘要", value: "\(withSummary)", tint: .teal),
+            ]
+        case .docs(let isAll):
+            let cats = Set(rows.compactMap { r in
+                let c = r.firstValue(for: ["seccategoryname", "typename", "category"])
+                return c.isEmpty ? nil : c
+            }).count
+            return [
+                .init(id: "all", label: isAll ? "系统文档" : "文档总数", value: "\(rows.count)", tint: domainTint),
+                .init(id: "cats", label: "目录分类", value: "\(cats)", tint: .indigo),
+                .init(id: "today", label: "今日更新", value: "\(rows.filter { rowContainsDate($0, today) }.count)", tint: .teal),
+            ]
+        case .schedule:
+            let locCount = rows.filter { !$0.firstValue(for: ["address", "location"]).isEmpty }.count
+            return [
+                .init(id: "all", label: "日程总数", value: "\(rows.count)", tint: .red),
+                .init(id: "today", label: "今日安排", value: "\(rows.filter { rowContainsDate($0, today) }.count)", tint: .orange),
+                .init(id: "loc", label: "含地点", value: "\(locCount)", tint: .blue),
+            ]
+        case .meeting:
+            let roomCount = rows.filter { !$0.firstValue(for: ["roomname", "address", "location"]).isEmpty }.count
+            return [
+                .init(id: "all", label: "会议总数", value: "\(rows.count)", tint: .green),
+                .init(id: "today", label: "今日会议", value: "\(rows.filter { rowContainsDate($0, today) }.count)", tint: .orange),
+                .init(id: "room", label: "已定会议室", value: "\(roomCount)", tint: .teal),
+            ]
+        case .cowork:
+            let impCount = rows.filter { isImportantRow($0) }.count
+            let activeCount = rows.filter { !$0.firstValue(for: ["lastdiscussant", "lastDiscussant"]).isEmpty }.count
+            return [
+                .init(id: "all", label: "协作总数", value: "\(rows.count)", tint: .blue),
+                .init(id: "imp", label: "重要协作", value: "\(impCount)", tint: .orange),
+                .init(id: "rep", label: "有回复", value: "\(activeCount)", tint: .green),
+            ]
+        default:
+            return [.init(id: "all", label: "记录数", value: "\(rows.count)", tint: .accentColor)]
+        }
+    }
+
+    private var filteredDomainRows: [OATableRow] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let today = Self.todayDateString
+        return rows.filter { row in
+            let matchQ = q.isEmpty || FuzzySearch.matches(q, in: [rowTitle(row), rowSubtitle(row)])
+            guard matchQ else { return false }
+            guard activeFilter != "全部" else { return true }
+            switch route {
+            case .workflow:
+                if activeFilter == "加急" { return isUrgentRow(row) }
+                if activeFilter == "今日" { return rowContainsDate(row, today) }
+                return row.firstValue(for: ["workflowname", "typename"]) == activeFilter
+            case .email:
+                let isUnread = isUnreadEmail(row)
+                if activeFilter == "未读" { return isUnread }
+                if activeFilter == "已读" { return !isUnread }
+                if activeFilter == "含附件" { return isAttachmentRow(row) }
+                return true
+            case .news:
+                return row.firstValue(for: ["typename", "seccategoryname", "category"]) == activeFilter
+            case .docs:
+                if activeFilter == "文档" {
+                    let t = rowTitle(row).lowercased()
+                    return !t.hasSuffix(".pdf") && !t.hasSuffix(".xls") && !t.hasSuffix(".xlsx")
+                }
+                if activeFilter == "表格与PDF" {
+                    let t = rowTitle(row).lowercased()
+                    return t.hasSuffix(".pdf") || t.hasSuffix(".xls") || t.hasSuffix(".xlsx") || t.contains("表")
+                }
+                return row.firstValue(for: ["seccategoryname", "typename", "category"]) == activeFilter
+            case .schedule:
+                if activeFilter == "今日" { return rowContainsDate(row, today) }
+                if activeFilter == "待进行" { return row.firstValue(for: ["start", "begindate"]) >= today }
+                if activeFilter == "含地点" { return !row.firstValue(for: ["address", "location"]).isEmpty }
+                return true
+            case .meeting:
+                if activeFilter == "今日" { return rowContainsDate(row, today) }
+                if activeFilter == "含会议室" { return !row.firstValue(for: ["roomname", "address", "location"]).isEmpty }
+                if activeFilter == "有召集人" { return !row.firstValue(for: ["caller", "organizer", "creater"]).isEmpty }
+                return true
+            case .cowork:
+                if activeFilter == "重要" { return isImportantRow(row) }
+                if activeFilter == "有回复" { return !row.firstValue(for: ["lastdiscussant", "lastDiscussant"]).isEmpty }
+                return true
+            default:
+                return true
+            }
+        }
+    }
+
+    private func isUrgentRow(_ row: OATableRow) -> Bool {
+        let u = row.firstValue(for: ["urgent", "isurgent", "requestlevel", "level"]).lowercased()
+        let t = rowTitle(row)
+        return u == "1" || u == "2" || u.contains("急") || t.contains("急") || t.contains("紧急")
+    }
+
+    private func isUnreadEmail(_ row: OATableRow) -> Bool {
+        let v = row.firstValue(for: ["isRead", "isread", "status", "readstatus"]).lowercased()
+        return v == "0" || v == "false" || v == "unread" || v.contains("未读")
+    }
+
+    private func isAttachmentRow(_ row: OATableRow) -> Bool {
+        let a = row.firstValue(for: ["hasAttachment", "attachment", "attachCount", "isattach"]).lowercased()
+        return a == "1" || a == "true" || (Int(a) ?? 0) > 0
+    }
+
+    private func isImportantRow(_ row: OATableRow) -> Bool {
+        let imp = row.firstValue(for: ["important", "isImportant", "level"]).lowercased()
+        return imp == "1" || imp == "true" || rowTitle(row).contains("重要")
+    }
+
+    private func rowContainsDate(_ row: OATableRow, _ date: String) -> Bool {
+        let vals = [
+            row.firstValue(for: ["receivedate", "createdate", "senddate", "start", "begindate", "doclastmoddate", "pubdate"])
+        ]
+        return vals.contains { $0.contains(date) }
+    }
+
+    private static var todayDateString: String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+
+    private func rowDeepLinkURL(_ row: OATableRow) -> URL {
+        let base = OANet.oaBase.absoluteString
+        let reqId = row.firstValue(for: ["requestid", "requestId"])
+        if case .workflow = route, !reqId.isEmpty,
+           let u = URL(string: "\(base)/spa/workflow/static4mobile/index.html#/req?requestid=\(reqId)") {
+            return u
+        }
+        let docId = row.firstValue(for: ["docid", "id"])
+        if case .docs = route, !docId.isEmpty,
+           let u = URL(string: "\(base)/spa/document/index.jsp?id=\(docId)") {
+            return u
+        }
+        if case .news = route, !docId.isEmpty,
+           let u = URL(string: "\(base)/spa/document/index.jsp?id=\(docId)") {
+            return u
+        }
+        if case .cloudDrive = route, row.fields["_cloudFallback"] == "1", !docId.isEmpty,
+           let u = URL(string: "\(base)/spa/document/index.jsp?id=\(docId)") {
+            return u
+        }
+        if case .email = route, !docId.isEmpty,
+           let u = URL(string: "\(base)/spa/email/static4mobile/index.html#/view?id=\(docId)") {
+            return u
+        }
+        if route.mobileURLPath.hasPrefix("http"), let u = URL(string: route.mobileURLPath) {
+            return u
+        }
+        return URL(string: base + route.mobileURLPath) ?? OANet.oaBase
     }
 
     private func emptyBanner(_ text: String) -> some View {
         VStack(spacing: 10) {
+            Image(systemName: "tray")
+                .font(.system(size: 26))
+                .foregroundStyle(.secondary.opacity(0.45))
             Text(text).font(AppFont.f(13)).foregroundStyle(.secondary)
             Button("去移动网页版查看") { openMobileWeb() }.font(AppFont.f(12))
         }
@@ -3645,10 +5355,23 @@ struct OAModuleDetailView: View {
     private func rowSubtitle(_ row: OATableRow) -> String {
         let parts = [
             row.firstValue(for: ["creater", "creatername", "creator", "sendname", "owner"]),
-            row.firstValue(for: ["workflowname", "typename", "currentnodename"]),
+            row.firstValue(for: ["workflowname", "typename", "currentnodename", "category"]),
             row.firstValue(for: ["createdate", "senddate", "begindate", "doclastmoddate", "lastdiscussant"]),
         ].filter { !$0.isEmpty }
         return parts.joined(separator: " · ")
+    }
+
+    private func loadCloudFolder(_ folderId: String) async {
+        loading = true
+        errorMsg = nil
+        defer { loading = false }
+        do {
+            let items = try await store.fetchCloudDriveItems(folderId: folderId)
+            rows = items
+            cloudIsFallback = items.contains { $0.fields["_cloudFallback"] == "1" }
+        } catch {
+            errorMsg = error.localizedDescription
+        }
     }
 
     private func load() async {
@@ -3675,8 +5398,13 @@ struct OAModuleDetailView: View {
                 rows = try await store.fetchScheduleEvents()
             case .meeting:
                 rows = try await store.fetchMeetingEvents()
-            case .cloudDrive, .createDoc:
-                rows = []
+            case .cloudDrive:
+                let currentFolder = cloudBreadcrumbs.last?.id
+                let items = try await store.fetchCloudDriveItems(folderId: currentFolder)
+                rows = items
+                cloudIsFallback = items.contains { $0.fields["_cloudFallback"] == "1" }
+            case .createDoc:
+                rows = try await store.fetchDocTemplates()
             }
         } catch {
             errorMsg = error.localizedDescription
@@ -3858,11 +5586,17 @@ struct OAMacDetailContainer: View {
         case .chat:
             OAChatWorkspaceView(store: store)
         case .messages:
-            OAMessagesView(store: store) {
-                if let todo = OAWorkbenchItem.allItems.first(where: { $0.id == "doing" }) {
-                    navPath.append(todo)
+            OAMessagesView(
+                store: store,
+                onOpenTodo: {
+                    if let todo = OAWorkbenchItem.allItems.first(where: { $0.id == "doing" }) {
+                        navPath.append(todo)
+                    }
+                },
+                onOpenItem: { item in
+                    navPath.append(item)
                 }
-            }
+            )
         case .workbench:
             OAWorkbenchView(store: store) { item in
                 navPath.append(item)

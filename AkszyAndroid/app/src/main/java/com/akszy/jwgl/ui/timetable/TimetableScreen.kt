@@ -1,5 +1,7 @@
 package com.akszy.jwgl.ui.timetable
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.CalendarContract
@@ -29,6 +31,8 @@ import com.akszy.jwgl.data.KBTable
 import com.akszy.jwgl.data.TimetableParser
 import com.akszy.jwgl.network.AcademicNet
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
@@ -51,6 +55,7 @@ fun TimetableScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     var showSemMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
+    var selectedCourse by remember { mutableStateOf<KBCourse?>(null) }
 
     fun load(sem: String? = null) {
         scope.launch {
@@ -118,11 +123,34 @@ fun TimetableScreen() {
                                 leadingIcon = { Icon(Icons.Rounded.CalendarToday, null) },
                                 onClick = {
                                     showExportMenu = false
-                                    val firstCourse = table.courses.firstOrNull { it.weekSet.contains(selectedWeek) }
-                                        ?: table.courses.firstOrNull()
-                                    if (firstCourse != null) {
-                                        insertCourseToSystemCalendar(context, firstCourse, table, week1 ?: LocalDate.now(), selectedWeek)
+                                    val weekCourses = table.courses.filter { it.weekSet.contains(selectedWeek) }
+                                        .ifEmpty { table.courses }
+                                    val baseDate = week1 ?: LocalDate.now()
+                                    if (weekCourses.isNotEmpty()) {
+                                        // 逐门写入当前周全部课程（优先批量通过 .ics 分享）
+                                        if (weekCourses.size == 1) {
+                                            insertCourseToSystemCalendar(context, weekCourses.first(), table, baseDate, selectedWeek)
+                                        } else {
+                                            shareICS(context, table.copy(courses = weekCourses), baseDate)
+                                        }
                                     }
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("导出 CSV 表格文件") },
+                                leadingIcon = { Icon(Icons.Rounded.TableChart, null) },
+                                onClick = {
+                                    showExportMenu = false
+                                    shareCSV(context, table, selectedSem)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出 JSON 数据文件") },
+                                leadingIcon = { Icon(Icons.Rounded.DataObject, null) },
+                                onClick = {
+                                    showExportMenu = false
+                                    shareJSON(context, table, selectedSem, week1)
                                 }
                             )
                         }
@@ -147,7 +175,7 @@ fun TimetableScreen() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (semesters.isNotEmpty()) {
+                if (semesters.size > 1) {
                     Box {
                         val curLabel = semesters.firstOrNull { it.first == selectedSem }?.second ?: selectedSem
                         OutlinedButton(onClick = { showSemMenu = true }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
@@ -166,6 +194,20 @@ fun TimetableScreen() {
                                 )
                             }
                         }
+                    }
+                } else if (semesters.size == 1) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            semesters.first().second,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -226,9 +268,14 @@ fun TimetableScreen() {
                         }
                     } else {
                         dayCourses.forEach { c ->
-                            DayCourseCard(c, table) {
-                                insertCourseToSystemCalendar(context, c, table, week1 ?: LocalDate.now(), selectedWeek)
-                            }
+                            DayCourseCard(
+                                course = c,
+                                table = table,
+                                onClick = { selectedCourse = c },
+                                onAddCalendar = {
+                                    insertCourseToSystemCalendar(context, c, table, week1 ?: LocalDate.now(), selectedWeek)
+                                }
+                            )
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -258,7 +305,13 @@ fun TimetableScreen() {
                                     tonalElevation = if (hits.isEmpty()) 0.dp else 2.dp,
                                     color = if (hits.isEmpty()) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
                                     else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier.width(120.dp).heightIn(min = 72.dp)
+                                    modifier = Modifier
+                                        .width(120.dp)
+                                        .heightIn(min = 72.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = hits.isNotEmpty()) {
+                                            selectedCourse = hits.first()
+                                        }
                                 ) {
                                     Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text("周${daysShort[day - 1]}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -278,12 +331,143 @@ fun TimetableScreen() {
             }
         }
     }
+
+    selectedCourse?.let { course ->
+        CourseDetailBottomSheet(
+            course = course,
+            table = table,
+            selectedWeek = selectedWeek,
+            onDismiss = { selectedCourse = null },
+            onCopy = { text ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("course", text))
+                Toast.makeText(context, "已复制课程信息", Toast.LENGTH_SHORT).show()
+            },
+            onAddCalendar = {
+                selectedCourse = null
+                insertCourseToSystemCalendar(context, course, table, week1 ?: LocalDate.now(), selectedWeek)
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CourseDetailBottomSheet(
+    course: KBCourse,
+    table: KBTable,
+    selectedWeek: Int,
+    onDismiss: () -> Unit,
+    onCopy: (String) -> Unit,
+    onAddCalendar: () -> Unit
+) {
+    val weekdays = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+    val p = table.periods.getOrNull(course.period) ?: TimetableParser.defaultPeriods.getOrNull(course.period)
+    val periodText = listOfNotNull(p?.first, p?.second?.takeIf { it.isNotEmpty() }).joinToString(" · ")
+        .ifEmpty { "第${course.period + 1}节" }
+    val dayText = weekdays.getOrNull(course.day - 1) ?: "第${course.day}天"
+    val inCurrentWeek = course.weekSet.isEmpty() || course.weekSet.contains(selectedWeek)
+    val copySummary = buildString {
+        appendLine("课程：${course.name}")
+        appendLine("时间：$dayText $periodText")
+        if (course.room.isNotEmpty()) appendLine("地点：${course.room}")
+        if (course.weeks.isNotEmpty()) appendLine("周次：${course.weeks}")
+        if (course.classes.isNotEmpty()) appendLine("班级：${course.classes}")
+        if (course.extra.isNotEmpty()) appendLine("备注：${course.extra}")
+    }.trim()
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    course.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    color = if (inCurrentWeek) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        if (inCurrentWeek) "第 $selectedWeek 周上课" else "非本周",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 0.5.dp)
+            CourseDetailRow(Icons.Rounded.Schedule, "节次时间", "$dayText · $periodText")
+            if (course.room.isNotEmpty()) {
+                CourseDetailRow(Icons.Rounded.Room, "上课教室", course.room)
+            }
+            if (course.weeks.isNotEmpty()) {
+                CourseDetailRow(Icons.Rounded.DateRange, "授课周次", course.weeks)
+            }
+            if (course.classes.isNotEmpty()) {
+                CourseDetailRow(Icons.Rounded.Groups, "授课班级", course.classes)
+            }
+            if (course.extra.isNotEmpty()) {
+                CourseDetailRow(Icons.Rounded.Info, "备注信息", course.extra)
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = { onCopy(copySummary) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("复制信息")
+                }
+                Button(
+                    onClick = onAddCalendar,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.EventAvailable, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("写入日历")
+                }
+            }
+        }
+    }
 }
 
 @Composable
-private fun DayCourseCard(course: KBCourse, table: KBTable, onAddCalendar: () -> Unit) {
+private fun CourseDetailRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp).padding(top = 2.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun DayCourseCard(
+    course: KBCourse,
+    table: KBTable,
+    onClick: () -> Unit,
+    onAddCalendar: () -> Unit
+) {
     val p = table.periods.getOrNull(course.period)
-    OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+    OutlinedCard(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
@@ -328,6 +512,86 @@ private fun shareICS(context: Context, table: KBTable, week1: LocalDate) {
         context.startActivity(Intent.createChooser(intent, "导出课表 (.ics)"))
     }.onFailure {
         Toast.makeText(context, "导出失败：${it.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun csvEscape(value: String): String {
+    val escaped = value.replace("\"", "\"\"")
+    return if (escaped.contains(',') || escaped.contains('"') || escaped.contains('\n')) "\"$escaped\"" else escaped
+}
+
+private fun shareCSV(context: Context, table: KBTable, semester: String) {
+    runCatching {
+        val weekdays = listOf("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+        val sb = StringBuilder("\uFEFF")
+        sb.appendLine("学期,星期,节次,时间,课程名称,周次,教室,班级,备注")
+        table.courses.sortedWith(compareBy({ it.day }, { it.period })).forEach { c ->
+            val p = table.periods.getOrNull(c.period) ?: TimetableParser.defaultPeriods.getOrNull(c.period)
+            val dayLabel = weekdays.getOrNull(c.day - 1) ?: "第${c.day}天"
+            val row = listOf(
+                semester,
+                dayLabel,
+                p?.first ?: "第${c.period + 1}节",
+                p?.second.orEmpty(),
+                c.name,
+                c.weeks,
+                c.room,
+                c.classes,
+                c.extra
+            ).joinToString(",") { csvEscape(it) }
+            sb.appendLine(row)
+        }
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(dir, "akszy_timetable.csv")
+        file.writeText(sb.toString(), Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "导出课表 (.csv)"))
+    }.onFailure {
+        Toast.makeText(context, "导出 CSV 失败：${it.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun shareJSON(context: Context, table: KBTable, semester: String, week1: LocalDate?) {
+    runCatching {
+        val root = JSONObject().apply {
+            put("semester", semester)
+            if (week1 != null) put("week1", week1.toString())
+            val arr = JSONArray()
+            table.courses.sortedWith(compareBy({ it.day }, { it.period })).forEach { c ->
+                val p = table.periods.getOrNull(c.period) ?: TimetableParser.defaultPeriods.getOrNull(c.period)
+                arr.put(
+                    JSONObject().apply {
+                        put("day", c.day)
+                        put("period", c.period)
+                        put("periodLabel", p?.first ?: "第${c.period + 1}节")
+                        put("time", p?.second.orEmpty())
+                        put("name", c.name)
+                        put("weeks", c.weeks)
+                        put("room", c.room)
+                        put("classes", c.classes)
+                        put("extra", c.extra)
+                    }
+                )
+            }
+            put("courses", arr)
+        }
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(dir, "akszy_timetable.json")
+        file.writeText(root.toString(2), Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "导出课表 (.json)"))
+    }.onFailure {
+        Toast.makeText(context, "导出 JSON 失败：${it.message}", Toast.LENGTH_SHORT).show()
     }
 }
 

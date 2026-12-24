@@ -13,10 +13,12 @@ struct ExportMenu: View {
             Button {
                 Task { await addToCalendar() }
             } label: { Label("导入到日历", systemImage: "calendar.badge.plus") }
+            .disabled(week1 == nil)
 
             Divider()
 
             Button { exportICS() } label: { Label("导出 .ics 文件", systemImage: "doc.badge.arrow.up") }
+                .disabled(week1 == nil)
             Button { exportJSON() } label: { Label("导出 JSON", systemImage: "curlybraces") }
             Button { exportCSV() } label: { Label("导出表格 (CSV)", systemImage: "tablecells") }
         } label: {
@@ -27,7 +29,7 @@ struct ExportMenu: View {
             }
         }
         .adaptiveButtonMenu()
-        .disabled(table.courses.isEmpty || week1 == nil || busy)
+        .disabled(table.courses.isEmpty || busy)
     }
 
     private func addToCalendar() async {

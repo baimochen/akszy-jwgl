@@ -631,7 +631,8 @@ enum MCPServer {
 
             case "xg_list_notices":
                 _ = try await XGNet.bootstrapFromCAS()
-                let tzObj = try? await XGNet.getAPI("/api/zhxg-fwgl/zhxgTzggGgb/getTzggListByPageNum?pageNum=1&pageSize=15&userId=\(XGNet.userId)")
+                let encodedUid = XGNet.userId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                let tzObj = try? await XGNet.getAPI("/api/zhxg-fwgl/zhxgTzggGgb/getTzggListByPageNum?pageNum=1&pageSize=15&userId=\(encodedUid)")
                 let msgObj = try? await XGNet.postAPI("/api/zhxg-fwgl/xxzxpt/queryInnerMsgList")
                 let notices = (((tzObj?["data"] as? [String: Any])?["list"] as? [[String: Any]]) ?? []).map { mcpCompactDict($0) }
                 let reminds = ((msgObj?["data"] as? [[String: Any]]) ?? []).map { mcpCompactDict($0) }
@@ -664,7 +665,7 @@ enum MCPServer {
                 return err(id, code: -32602, message: "Unknown tool: \(name)")
             }
 
-            let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .withoutEscapingSlashes])
+            let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.withoutEscapingSlashes])
             let text = String(data: jsonData, encoding: .utf8) ?? "{}"
             return ok(id, [
                 "content": [["type": "text", "text": text]],

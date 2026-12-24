@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 个人信息与教师基础档案页（整合 grsz_xggrxx.do 与 queryjsxxjb.do，仅只读展示）
+/// 个人信息与教师基础档案页（整合 grsz_xggrxx.do 与 queryjsxxjb.do，只读展示 + 一键复制/导出）
 struct ProfileView: View {
     enum Mode {
         case account
@@ -10,9 +10,13 @@ struct ProfileView: View {
     @EnvironmentObject var auth: Auth
     var mode: Mode = .account
     @State private var items: [(String, String)] = []
+    @State private var fellBackToAccount = false
     @State private var loading = true
     @State private var error: String?
     @State private var sessionExpired = false
+    @State private var copiedKey: String? = nil
+    @State private var exportMsg = ""
+    @State private var showExportMsg = false
     var onOpenWeb: () -> Void = {}
 
     var body: some View {
@@ -21,6 +25,12 @@ struct ProfileView: View {
                 Text(mode == .teacherDossier ? "教师信息档案" : "个人信息")
                     .font(AppFont.f(20, .bold))
                 Spacer()
+                if !items.isEmpty {
+                    Button { exportCSV() } label: {
+                        Label("导出 CSV", systemImage: "tablecells")
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Button { onOpenWeb() } label: {
                     Label("网页模式", systemImage: "globe")
                 }
@@ -32,6 +42,20 @@ struct ProfileView: View {
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
+
+            if fellBackToAccount {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill").foregroundStyle(.orange)
+                    Text("未在教务端检测到完整教师基础档案表，当前暂以账号摘要信息代替显示。")
+                        .font(AppFont.f(11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 20)
+            }
 
             if loading {
                 Spacer(); ProgressView("正在读取…").frame(maxWidth: .infinity); Spacer()
@@ -66,6 +90,16 @@ struct ProfileView: View {
                                     .font(AppFont.f(13))
                                     .textSelection(.enabled)
                                 Spacer()
+                                Button {
+                                    PlatformPasteboard.copy(pair.1)
+                                    copiedKey = pair.0
+                                } label: {
+                                    Image(systemName: copiedKey == pair.0 ? "checkmark" : "doc.on.doc")
+                                        .font(AppFont.f(11))
+                                        .foregroundStyle(copiedKey == pair.0 ? .green : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .desktopHelp("复制此项")
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 10)
@@ -83,12 +117,24 @@ struct ProfileView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { await load() }
         .onChange(of: mode) { _, _ in Task { await load() } }
+        .alert(exportMsg, isPresented: $showExportMsg) { Button("好") {} }
+    }
+
+    private func exportCSV() {
+        let esc: (String) -> String = { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"" }
+        let csv = "\u{FEFF}\"字段\",\"值\"\r\n" + items.map { "\(esc($0.0)),\(esc($0.1))" }.joined(separator: "\r\n")
+        if let url = Export.save(csv, suggested: mode == .teacherDossier ? "教师信息档案.csv" : "个人信息.csv") {
+            exportMsg = "已导出 \(url.lastPathComponent)"
+            showExportMsg = true
+            PlatformActions.revealOrShareFile(url)
+        }
     }
 
     private func load() async {
         loading = true
         error = nil
         sessionExpired = false
+        fellBackToAccount = false
         defer { loading = false }
         do {
             var pairs: [(String, String)] = []
@@ -97,6 +143,7 @@ struct ProfileView: View {
                 pairs = parseDossierTable(html)
             }
             if pairs.isEmpty {
+                if mode == .teacherDossier { fellBackToAccount = true }
                 let html = try await Net.get("/jsxsd/grsz/grsz_xggrxx.do")
                 pairs = parseAccountProfile(html)
             }
@@ -141,7 +188,7 @@ struct ProfileView: View {
     }
 
     private func parseDossierTable(_ html: String) -> [(String, String)] {
-        guard let block = HTMLTable.wholeMatches("<table[^>]*class=\"no_border_table\"[^>]*>[\\s\\S]*?</table>", html).first else {
+        guard let block = HTMLTable.wholeMatches("<table[^>]*class=[\"']?no_border_table[\"']?[^>]*>[\\s\\S]*?</table>", html).first else {
             return []
         }
         var out: [(String, String)] = []

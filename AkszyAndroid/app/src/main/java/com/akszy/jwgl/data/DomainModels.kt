@@ -41,9 +41,9 @@ enum class OAWorkflowScope(val title: String, val apiScope: String, val mobileHa
     DONE("已办事宜", "done", "#/center/done"),
     MINE("我的请求", "mine", "#/center/mine"),
     COMPLETE("办结", "complete", "#/center/complete"),
-    COPY("抄送", "doing", "#/center"),
-    SUPERVISE("流程督办", "doing", "#/center"),
-    PROXY("流程代理", "doing", "#/center"),
+    COPY("抄送", "copy", "#/center/copy"),
+    SUPERVISE("流程督办", "supervise", "#/center/supervise"),
+    PROXY("流程代理", "proxy", "#/center/proxy"),
     CENTER("流程中心", "doing", "#/center")
 }
 

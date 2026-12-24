@@ -66,6 +66,7 @@ struct ContentView: View {
     @StateObject private var shortcutStore = CustomShortcutStore()
     #if os(macOS)
     @StateObject private var dingTalkStore = DingTalkChatStore()
+    @StateObject private var aiStore = AIAssistantStore()
     #endif
 
     @State private var selection: SidebarSelection? = .shortcut(.home)
@@ -378,7 +379,7 @@ struct ContentView: View {
                     #endif
                 case .aiAssistant:
                     #if os(macOS)
-                    AIAssistantView()
+                    AIAssistantView(store: aiStore)
                     #else
                     EmptyView()
                     #endif
