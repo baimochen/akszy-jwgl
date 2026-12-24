@@ -2062,6 +2062,29 @@ object OAIMClient {
             }
         }
         val avatarObj = u.optJSONObject("avatar") ?: JSONObject()
+        val rawWCText = u.optString("work_cond_txt").trim()
+        val rawWCIcon = u.optString("work_cond_icon").trim()
+        var cleanWCIcon = if (rawWCIcon.contains("/") || rawWCIcon.contains(".")) "" else rawWCIcon
+        var cleanWCText = rawWCText
+        // 某些 E-Mobile 版本 baseuser/get 不返回实时 work_cond_*，兜底从 simplelist 读取（与聊天列表同源）
+        if (cleanWCText.isEmpty()) {
+            val simpleBody = JSONObject()
+                .put("userlist", JSONArray(listOf(session.userId)))
+                .put("grouplist", JSONArray())
+                .put("agentlist", JSONArray())
+                .put("tenantlist", JSONArray())
+            val simpleRes = runCatching {
+                httpJson("POST", "${session.empBaseUrl}/emp/api/msg/userinfo/simplelist", simpleBody, session.accessToken)
+            }.getOrNull()
+            val su = simpleRes?.optJSONArray("userlist")?.optJSONObject(0)
+            if (su != null) {
+                val st = su.optString("work_cond_txt").trim()
+                val si = su.optString("work_cond_icon").trim()
+                val siClean = if (si.contains("/") || si.contains(".")) "" else si
+                if (st.isNotEmpty()) cleanWCText = st
+                if (cleanWCIcon.isEmpty() && siClean.isNotEmpty()) cleanWCIcon = siClean
+            }
+        }
         val detail = OAEmpUserDetail(
             userId = session.userId,
             name = u.optString("name").ifEmpty { infoJSON.optString("base_user_name") },
@@ -2084,8 +2107,8 @@ object OAIMClient {
             avatarMediaId = avatarObj.optString("media_id"),
             avatarShowName = avatarObj.optString("show_name"),
             avatarShowColor = avatarObj.optString("show_color").ifEmpty { "#55B1F9" },
-            workCondText = u.optString("work_cond_txt"),
-            workCondIcon = u.optString("work_cond_icon"),
+            workCondText = cleanWCText,
+            workCondIcon = cleanWCIcon,
             tenantName = u.optString("tenant_name")
         )
         var presets = _state.value.workCondPresets
@@ -2158,8 +2181,9 @@ object OAIMClient {
 
     suspend fun updateMyWorkStatus(text: String, icon: String = "") = withContext(Dispatchers.IO) {
         val trimmed = text.trim()
-        // 对齐官方 JobStatePanel.js：清空时 text 与 icon 必须同时为空；有文字无图标时默认补 😀
-        val effectiveIcon = if (trimmed.isEmpty()) "" else icon.trim().ifEmpty { "😀" }
+        // 支持自定义任意 emoji 图标或留空（不再强行塞入 😀）；清空状态时 text 与 icon 同时为空
+        val rawIcon = icon.trim()
+        val effectiveIcon = if (trimmed.isEmpty() || rawIcon.contains("/") || rawIcon.contains(".")) "" else rawIcon
         // 写操作禁止自动重放，会话失效时仅清理缓存并提示用户重试
         val session = ensureEmpSession()
         try {

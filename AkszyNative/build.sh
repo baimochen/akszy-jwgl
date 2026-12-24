@@ -10,7 +10,8 @@ trap 'rm -rf "$WORK"' EXIT
 export TMPDIR="$WORK/tmp"
 mkdir -p "$TMPDIR" "$WORK/mc"
 cp -R Sources "$WORK/"
-cp -R Vendor "$WORK/"
+mkdir -p "$WORK/Vendor"
+cp -R Vendor/amrnb "$WORK/Vendor/"
 
 SDK_ARGS=()
 CLANG_SDK_ARGS=()
@@ -50,6 +51,14 @@ cp "$WORK/AkszyJW" "$APP/Contents/MacOS/"
 cp Info.plist "$APP/Contents/"
 if [ -f AppIcon.icns ]; then
     cp AppIcon.icns "$APP/Contents/Resources/"
+fi
+if [ -x "Vendor/dws/dws" ]; then
+    echo "→ 内置钉钉 dws CLI 到 Resources/dws"
+    cp "Vendor/dws/dws" "$APP/Contents/Resources/dws"
+    chmod +x "$APP/Contents/Resources/dws"
+    codesign --force --sign - "$APP/Contents/Resources/dws" >/dev/null 2>&1 || true
+else
+    echo "⚠ 未找到 Vendor/dws/dws，跳过内置（可下载 dws-darwin-arm64.tar.gz 解压至此）"
 fi
 chmod +x "$APP/Contents/MacOS/AkszyJW"
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true

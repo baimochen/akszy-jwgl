@@ -8,6 +8,7 @@ __pycache__/
 cookies.json
 .build/
 AkszyNative/阿克苏教务.app/
+AkszyNative/Vendor/dws/
 AkszyNative/*.zip
 AkszyIOS/*.xcodeproj/
 AkszyIOS/build/

@@ -52,17 +52,17 @@
 
 | 方法 | 说明 |
 |---|---|
-| `initialize` | 返回服务端名称 `akszy-jwgl-mcp`、版本 `1.0.0` 及 `tools` / `resources` 能力声明 |
+| `initialize` | 返回服务端名称 `akszy-jwgl-mcp`、版本 `1.1.0` 及 `tools` / `resources` 能力声明 |
 | `notifications/initialized` | 客户端初始化完成通知（无返回值） |
 | `ping` | 心跳检查，返回 `{}` |
-| `tools/list` | 列出全部 9 个只读工具及 JSON Schema |
+| `tools/list` | 列出全部 22 个只读工具（教务 9 + OA 6 + 学工 4 + 钉钉 `dws` 3）及 JSON Schema |
 | `tools/call` | 调用指定只读工具，返回 `content: [{type: "text", text: "<JSON>"}]` 与 `isError` |
 | `resources/list` | 列出 2 个只读资源 URI |
 | `resources/read` | 读取指定资源 URI 的最新 JSON 内容 |
 
 ---
 
-## 4. 只读 Tools 详解（共 9 个）
+## 4. 只读 Tools 详解（共 22 个）
 
 ### 4.1 `get_session_status`
 检查当前本地登录态是否有效。
@@ -124,6 +124,51 @@
 ### 4.9 `get_profile`
 获取当前账号基本信息（`/jsxsd/grsz/grsz_xggrxx.do`）。
 - **参数**：无
+
+### 4.10 办公 OA 只读工具（6 个）
+| 工具名 | 参数 | 说明 |
+|---|---|---|
+| `oa_get_overview` | 无 | 当前 OA 用户信息、流程待办计数、消息中心与邮件未读数 |
+| `oa_list_workflows` | `scope`（`doing`/`done`/`mine`/`complete`/`cc`）、`limit` | 只读查询 OA 流程列表 |
+| `oa_get_news` | `limit` | OA 最新新闻公告列表 |
+| `oa_get_messages` | 无 | OA 消息中心总未读数与各分类计数 |
+| `oa_search_contacts` | `keyword`（必填） | 搜索 OA 单位通讯录同事 |
+| `oa_get_emails` | `limit` | OA 收件箱未读数与最近邮件列表 |
+
+### 4.11 智慧学工只读工具（4 个）
+| 工具名 | 参数 | 说明 |
+|---|---|---|
+| `xg_get_overview` | 无 | 当前学工用户信息、审批待办计数与学生总数统计 |
+| `xg_list_todos` | `waiting`（默认 `true`） | 学工事务中心待办 / 我发起的流程列表 |
+| `xg_list_notices` | 无 | 学工通知公告与站内提醒列表 |
+| `xg_list_leaves` | `waiting_only`（默认 `true`） | 学工请假待审批 / 请假记录列表 |
+
+### 4.12 钉钉 `dws` CLI 只读工具（3 个）
+由 [DWSBridge.swift](./Sources/DWSBridge.swift) 实现，直接以参数数组调起本机已安装的 `dws`（不经过 shell），并硬性拦截所有写/修改/删除/发送/审批类动词。
+| 工具名 | 参数 | 说明 |
+|---|---|---|
+| `dws_status` | 无 | 检测本机是否安装 `dws`、路径、版本号与登录态 |
+| `dws_help` | `topic`（可选） | 查看 `dws [topic] --help` |
+| `dws_run_readonly` | `args`（字符串数组，必填） | 安全只读执行 `dws` 查询命令（如 `["todo", "list"]`、`["calendar", "events"]`） |
+
+> 提示：访问学校/企业钉钉组织数据需管理员在后台开启 `DWS CLI` 权限开关。
+
+---
+
+## 4.13 DeepSeek / OpenAI 兼容接口（`--ai`）
+由 [AIAssistantClient.swift](./Sources/AIAssistantClient.swift) 实现，API Key 存于 macOS Keychain（`com.akszy.jwgl.ai`），默认地址 `https://api.deepseek.com`、默认模型 `deepseek-chat`，可在「设置 → 账号与接口」配置或通过环境变量 `DEEPSEEK_API_KEY` 传入。
+
+```bash
+# 命令行一键提问（自动通过 Function Calling 调用上述 22 个只读工具）
+"/Applications/阿克苏教务.app/Contents/MacOS/AkszyJW" --ai "明天有什么课？OA 和学工有什么待办？"
+```
+
+---
+
+## 4.14 接入本地反重力（Antigravity `agy`）
+```bash
+agy mcp add akszy-jwgl -- "/Applications/阿克苏教务.app/Contents/MacOS/AkszyJW" --mcp
+```
 
 ---
 

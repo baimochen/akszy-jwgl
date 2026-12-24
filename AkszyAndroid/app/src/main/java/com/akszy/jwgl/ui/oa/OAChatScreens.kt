@@ -394,6 +394,7 @@ fun OAChatThreadScreen(
     conversation: OAChatConversation,
     chat: OAChatUiState,
     vm: MainViewModel,
+    onOpenTeacherTimetable: ((String) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -667,6 +668,24 @@ fun OAChatThreadScreen(
                                     onClick = {
                                         showTopMenu = false
                                         openPeerProfile()
+                                    }
+                                )
+                                if (onOpenTeacherTimetable != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("查看该老师课表") },
+                                        leadingIcon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) },
+                                        onClick = {
+                                            showTopMenu = false
+                                            onOpenTeacherTimetable(liveConv.title)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("复制姓名") },
+                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        showTopMenu = false
+                                        clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(liveConv.title))
                                     }
                                 )
                                 if (chat.secretRecallUnlocked) {

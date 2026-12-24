@@ -261,9 +261,13 @@ final class Auth: ObservableObject {
         if extracted.contains("密码") || extracted.contains("用户名") || extracted.contains("凭证")
             || combined.contains("用户名或密码错误") || combined.contains("账号或密码错误")
             || combined.contains("Bad credentials") {
-            return "账号或密码错误，请核对后重试"
+            let detail = extracted.isEmpty ? "账号或密码错误，请核对后重试" : extracted
+            return detail.contains("核对") ? detail : "\(detail)（请点「显示」核对密码，或确认未选错历史账号）"
         }
         if status == 401 {
+            if !extracted.isEmpty {
+                return "\(extracted)（请核对学号、密码与验证码，或改用网页登录）"
+            }
             return "账号或密码错误（或失败次数过多被临时锁定），请核对后重试"
         }
         if status == 403 {

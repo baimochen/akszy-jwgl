@@ -16,6 +16,15 @@ struct SettingsView: View {
     @State private var selectedTab: SectionTab = .profile
     @State private var switchingTo: String?
     @State private var mcpCopied = false
+    #if os(macOS)
+    @State private var deepseekBaseURL = AIAssistantClient.baseURL
+    @State private var deepseekModel = AIAssistantClient.model
+    @State private var deepseekAPIKey = AIAssistantClient.loadAPIKey()
+    @State private var aiStatusMsg = ""
+    @State private var aiTesting = false
+    @State private var dwsStatusText = ""
+    @State private var dwsChecking = false
+    #endif
 
     private var mcpBinaryPath: String {
         Bundle.main.executablePath
@@ -164,7 +173,7 @@ struct SettingsView: View {
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("MCP 接口（已预留 · 只读 stdio）").font(AppFont.f(12, .semibold))
+                                Text("MCP 接口（只读 stdio · 22 个工具）").font(AppFont.f(12, .semibold))
                                 Spacer()
                                 Button(mcpCopied ? "已复制配置" : "复制 MCP 配置 JSON") {
                                     PlatformPasteboard.copy(mcpConfigJSON)
@@ -173,7 +182,7 @@ struct SettingsView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
-                            Text("二进制支持 `--mcp` 参数以 JSON-RPC 2.0 stdio 模式运行，与桌面端共用登录态（只读工具：课表、周历、查课表、考勤、调课记录、登分册名单、公告、个人信息）。")
+                            Text("支持 `--mcp`（教务 9 + OA 6 + 学工 4 + 钉钉 dws 3，全部严格只读）与 `--ai \"问题\"`（DeepSeek + 自动调用只读工具）。")
                                 .font(AppFont.f(10)).foregroundStyle(.secondary)
                             Text(mcpConfigJSON)
                                 .font(.system(size: 10, design: .monospaced))
@@ -182,6 +191,107 @@ struct SettingsView: View {
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("钉钉 dws CLI 状态").font(AppFont.f(12, .semibold))
+                                Spacer()
+                                Button(dwsChecking ? "检测中…" : "检测本机 dws") {
+                                    dwsChecking = true
+                                    dwsStatusText = ""
+                                    Task {
+                                        let st = await DWSBridge.status()
+                                        let installed = (st["installed"] as? Bool) ?? false
+                                        if !installed {
+                                            dwsStatusText = "未检测到 dws（可选安装：github.com/DingTalk-Real-AI/dingtalk-workspace-cli）"
+                                        } else {
+                                            let ver = (st["version"] as? String) ?? ""
+                                            let logged = (st["loggedIn"] as? Bool) ?? false
+                                            let path = (st["path"] as? String) ?? ""
+                                            dwsStatusText = "已安装：\(path) \(ver) · \(logged ? "已登录" : "未登录/待管理员授权")"
+                                        }
+                                        dwsChecking = false
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(dwsChecking)
+                            }
+                            Text("通过只读白名单调用本机钉钉 `dws` CLI（拦截所有写/发送/审批/删除命令）。企业数据需学校钉钉管理员开启 DWS CLI 权限。")
+                                .font(AppFont.f(10)).foregroundStyle(.secondary)
+                            if !dwsStatusText.isEmpty {
+                                Text(dwsStatusText)
+                                    .font(AppFont.f(10.5))
+                                    .foregroundStyle(dwsStatusText.contains("已登录") ? Color.green : Color.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("DeepSeek / OpenAI 兼容 API").font(AppFont.f(12, .semibold))
+                                Spacer()
+                                Button("保存配置") {
+                                    AIAssistantClient.baseURL = deepseekBaseURL
+                                    AIAssistantClient.model = deepseekModel
+                                    AIAssistantClient.saveAPIKey(deepseekAPIKey)
+                                    aiStatusMsg = "已保存（API Key 存于系统 Keychain）"
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Button(aiTesting ? "测试中…" : "测试连通") {
+                                    aiTesting = true
+                                    aiStatusMsg = ""
+                                    let cfg = AIAssistantClient.Config(
+                                        baseURL: deepseekBaseURL,
+                                        model: deepseekModel,
+                                        apiKey: deepseekAPIKey
+                                    )
+                                    Task {
+                                        do {
+                                            let reply = try await AIAssistantClient.testConnection(config: cfg)
+                                            aiStatusMsg = "连接成功：\(reply)"
+                                        } catch {
+                                            aiStatusMsg = "连接失败：\(error.localizedDescription)"
+                                        }
+                                        aiTesting = false
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(aiTesting)
+                            }
+                            HStack(spacing: 8) {
+                                Text("Base URL").font(AppFont.f(11)).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+                                TextField("https://api.deepseek.com", text: $deepseekBaseURL)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(AppFont.f(11))
+                            }
+                            HStack(spacing: 8) {
+                                Text("Model").font(AppFont.f(11)).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+                                TextField("deepseek-chat", text: $deepseekModel)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(AppFont.f(11))
+                            }
+                            HStack(spacing: 8) {
+                                Text("API Key").font(AppFont.f(11)).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
+                                SecureField("sk-...（留空则清除 Keychain）", text: $deepseekAPIKey)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(AppFont.f(11))
+                            }
+                            Text("保存后即可在终端运行 `AkszyJW --ai \"明天有什么课，OA 有什么待办？\"`，自动通过只读 Function Calling 调用上述 22 个工具。")
+                                .font(AppFont.f(10)).foregroundStyle(.secondary)
+                            if !aiStatusMsg.isEmpty {
+                                Text(aiStatusMsg)
+                                    .font(AppFont.f(10.5))
+                                    .foregroundStyle(aiStatusMsg.contains("成功") || aiStatusMsg.contains("已保存") ? Color.green : Color.red)
+                                    .textSelection(.enabled)
+                            }
                         }
                         #endif
                     }

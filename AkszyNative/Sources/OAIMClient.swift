@@ -2479,6 +2479,8 @@ final class OAChatStore: ObservableObject {
         let avatarPath: String
         let position: String
         let workStatus: String
+        let workStatusText: String
+        let workStatusIcon: String
     }
 
     private func fetchSimpleUserProfiles(ids: [String], session: OAEmpIMSession) async -> [String: SimpleUserProfile]? {
@@ -2498,12 +2500,20 @@ final class OAChatStore: ObservableObject {
             let avatarObj = u["avatar"] as? [String: Any]
             let avatar = Self.str(avatarObj?["media_id"])
             let pos = Self.str(u["position"])
-            let wsIconRaw = Self.str(u["work_cond_icon"])
+            let wsIconRaw = Self.str(u["work_cond_icon"]).trimmingCharacters(in: .whitespacesAndNewlines)
             let wsIconClean = (wsIconRaw.contains("/") || wsIconRaw.contains(".")) ? "" : wsIconRaw
-            let ws = [wsIconClean, Self.str(u["work_cond_txt"])]
+            let wsText = Self.str(u["work_cond_txt"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let ws = [wsIconClean, wsText]
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
-            out[id] = SimpleUserProfile(name: name, avatarPath: avatar, position: pos, workStatus: ws)
+            out[id] = SimpleUserProfile(
+                name: name,
+                avatarPath: avatar,
+                position: pos,
+                workStatus: ws,
+                workStatusText: wsText,
+                workStatusIcon: wsIconClean
+            )
         }
         return out
     }
@@ -2844,6 +2854,19 @@ final class OAChatStore: ObservableObject {
         let depts = (u["deptlist"] as? [[String: Any]] ?? []).first?["path"] as? [String] ?? []
         let avatarObj = u["avatar"] as? [String: Any] ?? [:]
 
+        let rawWCText = Self.str(u["work_cond_txt"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawWCIcon = Self.str(u["work_cond_icon"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var cleanWCIcon = (rawWCIcon.contains("/") || rawWCIcon.contains(".")) ? "" : rawWCIcon
+        var cleanWCText = rawWCText
+        // 某些 E-Mobile 版本 baseuser/get 不返回实时 work_cond_*，兜底从 simplelist 读取（与聊天列表同源）
+        if cleanWCText.isEmpty {
+            if let simple = await fetchSimpleUserProfiles(ids: [session.userId], session: session),
+               let meSimple = simple[session.userId] {
+                if !meSimple.workStatusText.isEmpty { cleanWCText = meSimple.workStatusText }
+                if cleanWCIcon.isEmpty && !meSimple.workStatusIcon.isEmpty { cleanWCIcon = meSimple.workStatusIcon }
+            }
+        }
+
         let detail = OAEmpUserDetail(
             userId: session.userId,
             name: {
@@ -2865,8 +2888,8 @@ final class OAChatStore: ObservableObject {
             avatarMediaId: Self.str(avatarObj["media_id"]),
             avatarShowName: Self.str(avatarObj["show_name"]),
             avatarShowColor: Self.str(avatarObj["show_color"]).isEmpty ? "#55B1F9" : Self.str(avatarObj["show_color"]),
-            workCondText: Self.str(u["work_cond_txt"]),
-            workCondIcon: Self.str(u["work_cond_icon"]),
+            workCondText: cleanWCText,
+            workCondIcon: cleanWCIcon,
             tenantName: Self.str(u["tenant_name"])
         )
         myEmpProfile = detail
@@ -3022,14 +3045,9 @@ final class OAChatStore: ObservableObject {
 
     func updateMyWorkStatus(text: String, icon: String = "") async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 对齐官方 JobStatePanel.js：清空时 text 与 icon 必须同时为空；有文字无图标时默认补 😀
-        let effectiveIcon: String
-        if trimmed.isEmpty {
-            effectiveIcon = ""
-        } else {
-            let cleanIcon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
-            effectiveIcon = cleanIcon.isEmpty ? "😀" : cleanIcon
-        }
+        // 支持自定义任意 emoji 图标或留空（不再强行塞入 😀）；清空状态时 text 与 icon 同时为空
+        let rawIcon = icon.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveIcon = trimmed.isEmpty ? "" : ((rawIcon.contains("/") || rawIcon.contains(".")) ? "" : rawIcon)
         // 写操作禁止自动重放，会话失效时仅清理缓存并提示用户重试
         let session = try await ensureEmpSession()
         do {

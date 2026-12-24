@@ -6,7 +6,7 @@ import Foundation
 enum MCPServer {
     static let protocolVersion = "2024-11-05"
     static let serverName = "akszy-jwgl-mcp"
-    static let serverVersion = "1.0.0"
+    static let serverVersion = "1.1.0"
 
     static func runBlocking() -> Never {
         Task.detached(priority: .userInitiated) {
@@ -116,6 +116,35 @@ enum MCPServer {
         }
     }
 
+    // MARK: - OpenAI / DeepSeek Function Calling 适配（复用同一套只读工具）
+
+    static func openAIToolDefinitions() -> [[String: Any]] {
+        toolSchemas().map { schema in
+            [
+                "type": "function",
+                "function": [
+                    "name": schema["name"] as? String ?? "",
+                    "description": schema["description"] as? String ?? "",
+                    "parameters": schema["inputSchema"] as? [String: Any] ?? ["type": "object", "properties": [:]],
+                ],
+            ]
+        }
+    }
+
+    static func executeToolJSON(name: String, args: [String: Any]) async -> String {
+        let res = await callTool(id: 0, name: name, args: args)
+        if let result = res["result"] as? [String: Any],
+           let content = result["content"] as? [[String: Any]],
+           let text = content.first?["text"] as? String {
+            return text
+        }
+        if let error = res["error"] as? [String: Any],
+           let msg = error["message"] as? String {
+            return "Error: \(msg)"
+        }
+        return "{}"
+    }
+
     // MARK: - Tool Schemas（严格只读）
 
     private static func toolSchemas() -> [[String: Any]] {
@@ -201,6 +230,125 @@ enum MCPServer {
                 "name": "get_profile",
                 "description": "获取当前账号的基本个人信息",
                 "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            // MARK: 办公 OA（泛微 e-cology 9，只读）
+            [
+                "name": "oa_get_overview",
+                "description": "获取办公 OA 概览：当前用户信息、流程待办计数、消息中心未读数",
+                "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            [
+                "name": "oa_list_workflows",
+                "description": "只读获取办公 OA 流程列表（待办/已办/我的请求/办结/抄送）",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "scope": [
+                            "type": "string",
+                            "enum": ["doing", "done", "mine", "complete", "cc"],
+                            "description": "流程范围，默认 doing（待办）",
+                        ],
+                        "limit": ["type": "integer", "description": "可选：返回条数上限（默认 20，最大 50）"],
+                    ],
+                ],
+            ],
+            [
+                "name": "oa_get_news",
+                "description": "获取办公 OA 最新新闻公告列表",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "limit": ["type": "integer", "description": "可选：返回条数上限（默认 15）"],
+                    ],
+                ],
+            ],
+            [
+                "name": "oa_get_messages",
+                "description": "获取办公 OA 消息中心总未读数与各分类计数",
+                "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            [
+                "name": "oa_search_contacts",
+                "description": "按姓名或关键词只读搜索办公 OA 单位通讯录同事",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "keyword": ["type": "string", "description": "同事姓名或关键词"],
+                    ],
+                    "required": ["keyword"],
+                ],
+            ],
+            [
+                "name": "oa_get_emails",
+                "description": "只读获取办公 OA 收件箱未读数与最近邮件标题列表",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "limit": ["type": "integer", "description": "可选：返回条数上限（默认 15）"],
+                    ],
+                ],
+            ],
+            // MARK: 智慧学工（联奕，只读）
+            [
+                "name": "xg_get_overview",
+                "description": "获取移动学工概览：当前用户信息、审批待办计数、学生总数与男女统计",
+                "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            [
+                "name": "xg_list_todos",
+                "description": "只读获取智慧学工事务中心待办或已申请流程列表",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "waiting": ["type": "boolean", "description": "true=待办（默认），false=我发起的申请"],
+                    ],
+                ],
+            ],
+            [
+                "name": "xg_list_notices",
+                "description": "只读获取智慧学工通知公告与站内提醒列表",
+                "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            [
+                "name": "xg_list_leaves",
+                "description": "只读获取智慧学工请假管理待办或请假记录列表",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "waiting_only": ["type": "boolean", "description": "true=仅待审批请假（默认），false=全部记录"],
+                    ],
+                ],
+            ],
+            // MARK: 钉钉官方工作台 CLI (dws，严格只读白名单)
+            [
+                "name": "dws_status",
+                "description": "检测本机是否安装钉钉 dws CLI、版本号以及登录授权状态",
+                "inputSchema": ["type": "object", "properties": [:]],
+            ],
+            [
+                "name": "dws_help",
+                "description": "查看钉钉 dws CLI 帮助信息，用于在调用 dws_run_readonly 前确认子命令参数",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "topic": ["type": "string", "description": "可选：业务域或子命令，如 calendar、todo、contact"],
+                    ],
+                ],
+            ],
+            [
+                "name": "dws_run_readonly",
+                "description": "安全只读执行本机钉钉 dws CLI 查询命令（硬性拦截所有 send/create/update/delete/submit 等写操作）",
+                "inputSchema": [
+                    "type": "object",
+                    "properties": [
+                        "args": [
+                            "type": "array",
+                            "items": ["type": "string"],
+                            "description": "传给 dws 的参数数组，例如 [\"todo\", \"list\"] 或 [\"calendar\", \"events\"]",
+                        ],
+                    ],
+                    "required": ["args"],
+                ],
             ],
         ]
     }
@@ -373,6 +521,145 @@ enum MCPServer {
                 }
                 payload = info
 
+            // MARK: OA 只读工具实现
+            case "oa_get_overview":
+                let sync = try await OANet.getOAJSON("/api/ecode/sync")
+                let u = ((sync["_data"] as? [String: Any])?["_user"] as? [String: Any]) ?? [:]
+                let flowObj = try? await OANet.getPortalJSON("/api/portal/fanwei/getFolwConut")
+                let msgCntObj = try? await OANet.getOAJSON("/api/msgcenter/homepage/getMsgCount")
+                let mailUnreadObj = try? await OANet.getOAJSON("/api/portal/emailmenu/unreadCount")
+                payload = [
+                    "user": [
+                        "userId": mcpStr(u["id"] ?? u["resourceId"]),
+                        "loginId": mcpStr(u["loginId"]),
+                        "name": mcpStr(u["lastName"]),
+                        "department": mcpStr(u["departmentName"]),
+                        "subCompany": mcpStr(u["subCompanyName"]),
+                    ],
+                    "flowCounts": flowObj?["data"] ?? [],
+                    "msgUnreadCount": mcpInt(msgCntObj?["count"]),
+                    "mailUnreadCount": mcpInt(mailUnreadObj?["inboxUnreadCount"]),
+                ] as [String: Any]
+
+            case "oa_list_workflows":
+                let scopeRaw = (args["scope"] as? String ?? "doing").lowercased()
+                let validScopes = ["doing", "done", "mine", "complete", "cc"]
+                let scope = validScopes.contains(scopeRaw) ? scopeRaw : "doing"
+                let limit = min(50, max(1, (args["limit"] as? Int) ?? 20))
+                let res = try await OANet.getOAJSON("/api/workflow/mobile/getListResult?moduleid=10&menuid=10&viewType=1&mobileTabId=-1&ismobile=1&viewScope=\(scope)")
+                let key = mcpStr(res["datas"] ?? res["sessionkey"])
+                guard !key.isEmpty else {
+                    payload = ["scope": scope, "count": 0, "items": []] as [String: Any]
+                    break
+                }
+                let table = try await OANet.postOAJSON("/api/ec/dev/table/datas", form: [
+                    "dataKey": key, "current": "1", "pageSize": "\(limit)",
+                ])
+                let rows = (table["datas"] as? [[String: Any]] ?? []).map { mcpCompactDict($0) }
+                payload = ["scope": scope, "count": rows.count, "items": rows] as [String: Any]
+
+            case "oa_get_news":
+                let limit = min(50, max(1, (args["limit"] as? Int) ?? 15))
+                let res = try await OANet.getOAJSON("/api/doc/news/list?id=1")
+                let list = Array((res["list"] as? [[String: Any]] ?? []).prefix(limit)).map { mcpCompactDict($0) }
+                payload = ["count": list.count, "items": list] as [String: Any]
+
+            case "oa_get_messages":
+                let cntObj = try await OANet.getOAJSON("/api/msgcenter/homepage/getMsgCount")
+                let listObj = try? await OANet.getOAJSON("/api/msgcenter/homepage/getMsgTypeNumberList?groupid=&keyword=")
+                let groups = (listObj?["item"] as? [[String: Any]] ?? []).map { it in
+                    [
+                        "id": mcpStr(it["id"]),
+                        "title": mcpStr(it["typename"] ?? it["title"] ?? it["name"]),
+                        "count": mcpInt(it["count"] ?? it["num"]),
+                    ] as [String: Any]
+                }
+                payload = ["totalCount": mcpInt(cntObj["count"]), "groups": groups] as [String: Any]
+
+            case "oa_search_contacts":
+                let kw = (args["keyword"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !kw.isEmpty else {
+                    payload = ["count": 0, "contacts": []] as [String: Any]
+                    break
+                }
+                let searchRes = try await OANet.postOAJSON("/api/hrm/search/getHrmSearchResult", form: [
+                    "tabkey": "default_3",
+                    "showAllLevel": "1",
+                    "resourcename": kw,
+                ])
+                let key = mcpStr(searchRes["sessionkey"])
+                guard !key.isEmpty else {
+                    payload = ["keyword": kw, "count": 0, "contacts": []] as [String: Any]
+                    break
+                }
+                let table = try await OANet.postOAJSON("/api/ec/dev/table/datas", form: [
+                    "dataKey": key, "current": "1", "pageSize": "30",
+                ])
+                let contacts = (table["datas"] as? [[String: Any]] ?? []).map { mcpCompactDict($0) }
+                payload = ["keyword": kw, "count": contacts.count, "contacts": contacts] as [String: Any]
+
+            case "oa_get_emails":
+                let limit = min(50, max(1, (args["limit"] as? Int) ?? 15))
+                let uObj = try? await OANet.getOAJSON("/api/portal/emailmenu/unreadCount")
+                let res = try await OANet.getOAJSON("/api/email/list/allList?folderid=0&menu_folderid=0&current=1&pageSize=\(limit)")
+                let bean = res["tableBean"] as? [String: Any]
+                let list = ((bean?["datas"] as? [[String: Any]]) ?? (res["datas"] as? [[String: Any]]) ?? [])
+                    .prefix(limit)
+                    .map { mcpCompactDict($0) }
+                payload = ["unreadCount": mcpInt(uObj?["inboxUnreadCount"]), "count": list.count, "items": Array(list)] as [String: Any]
+
+            // MARK: 学工只读工具实现
+            case "xg_get_overview":
+                let uData = try await XGNet.bootstrapFromCAS()
+                let auditObj = try? await XGNet.getAPI("/api/sm-bpm-expansion/process/Audit/auditTabinfo/get")
+                let statsObj = try? await XGNet.getAPI("/api/sm-student/openapi/queryStudentCount")
+                payload = [
+                    "user": mcpCompactDict(uData),
+                    "auditCounts": (auditObj?["data"] as? [String: Any]) ?? [:],
+                    "studentStats": (statsObj?["data"] as? [String: Any]) ?? [:],
+                ] as [String: Any]
+
+            case "xg_list_todos":
+                _ = try await XGNet.bootstrapFromCAS()
+                let waiting = (args["waiting"] as? Bool) ?? true
+                let path = waiting
+                    ? "/api/sm-mobile/processCenter/queryBpmwaitingProcess?pageNum=1&pageSize=20&keyword=&lcids="
+                    : "/api/sm-mobile/processCenter/queryBpmApplyedProcess?pageNum=1&pageSize=20&keyword="
+                let obj = try await XGNet.getAPI(path)
+                let list = (((obj["data"] as? [String: Any])?["list"] as? [[String: Any]]) ?? []).map { mcpCompactDict($0) }
+                payload = ["waiting": waiting, "count": list.count, "items": list] as [String: Any]
+
+            case "xg_list_notices":
+                _ = try await XGNet.bootstrapFromCAS()
+                let tzObj = try? await XGNet.getAPI("/api/zhxg-fwgl/zhxgTzggGgb/getTzggListByPageNum?pageNum=1&pageSize=15&userId=\(XGNet.userId)")
+                let msgObj = try? await XGNet.postAPI("/api/zhxg-fwgl/xxzxpt/queryInnerMsgList")
+                let notices = (((tzObj?["data"] as? [String: Any])?["list"] as? [[String: Any]]) ?? []).map { mcpCompactDict($0) }
+                let reminds = ((msgObj?["data"] as? [[String: Any]]) ?? []).map { mcpCompactDict($0) }
+                payload = ["notices": notices, "reminds": reminds] as [String: Any]
+
+            case "xg_list_leaves":
+                _ = try await XGNet.bootstrapFromCAS()
+                let waitingOnly = (args["waiting_only"] as? Bool) ?? true
+                let path = waitingOnly
+                    ? "/api/sm-holiday/openapi/queryBpmWaitingProcess?pageNum=1&pageSize=20&xmxh=&lclx=0&qjqx=-1&qjsclx=0"
+                    : "/api/sm-holiday/openapi/getUserHolidayInfoListTea?qjztm=0&isxj=8&pageSize=20&pageNum=1&xmxh=&qjqx=-1&qjsclx=0"
+                let obj = try await XGNet.getAPI(path)
+                let list = (((obj["data"] as? [String: Any])?["list"] as? [[String: Any]])
+                    ?? (obj["data"] as? [[String: Any]])
+                    ?? []).map { mcpCompactDict($0) }
+                payload = ["waitingOnly": waitingOnly, "count": list.count, "items": list] as [String: Any]
+
+            // MARK: 钉钉 dws CLI 只读工具实现
+            case "dws_status":
+                payload = await DWSBridge.status()
+
+            case "dws_help":
+                payload = await DWSBridge.help(topic: args["topic"] as? String)
+
+            case "dws_run_readonly":
+                let rawArgs = (args["args"] as? [Any] ?? []).map { "\($0)" }
+                payload = await DWSBridge.runReadOnly(args: rawArgs)
+
             default:
                 return err(id, code: -32602, message: "Unknown tool: \(name)")
             }
@@ -418,6 +705,36 @@ enum MCPServer {
 
     private static func ok(_ id: Any, _ result: [String: Any]) -> [String: Any] {
         ["jsonrpc": "2.0", "id": id, "result": result]
+    }
+
+    private static func mcpStr(_ any: Any?) -> String {
+        guard let any else { return "" }
+        if let s = any as? String {
+            return HTMLTable.strip(s).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let n = any as? NSNumber { return n.stringValue }
+        if let d = any as? [String: Any], let label = d["label"] as? String {
+            return HTMLTable.strip(label).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
+    private static func mcpInt(_ any: Any?) -> Int {
+        if let i = any as? Int { return i }
+        if let n = any as? NSNumber { return n.intValue }
+        if let s = any as? String, let i = Int(s) { return i }
+        return 0
+    }
+
+    private static func mcpCompactDict(_ raw: [String: Any]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (k, v) in raw {
+            let s = mcpStr(v)
+            if !s.isEmpty && s.count <= 300 {
+                out[k] = s
+            }
+        }
+        return out
     }
 
     private static func err(_ id: Any, code: Int, message: String) -> [String: Any] {

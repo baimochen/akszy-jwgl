@@ -15,7 +15,13 @@ object AkszyRSA {
         val bytes = password.toByteArray(Charsets.UTF_8)
         if (bytes.isEmpty()) return "0"
         val m = BigInteger(1, bytes)
-        return m.modPow(e, n).toString(16).lowercase()
+        var hex = m.modPow(e, n).toString(16).lowercase()
+        val modTrimmed = modulusHex.trim()
+        val targetLen = ((modTrimmed.length + 3) / 4) * 4
+        if (targetLen > hex.length) {
+            hex = "0".repeat(targetLen - hex.length) + hex
+        }
+        return hex
     }
 }
 

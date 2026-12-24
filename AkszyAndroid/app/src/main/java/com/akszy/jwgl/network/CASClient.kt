@@ -222,8 +222,13 @@ class CASClient(initialCookies: Map<String, String> = emptyMap()) {
         }
     }
 
-    private fun rawRequest(url: URL, method: String = "GET", form: Map<String, String>? = null): HttpReply {
-        val reply = HttpHelper.request(url, method = method, cookieHeader = cookieHeader(), form = form)
+    private fun rawRequest(
+        url: URL,
+        method: String = "GET",
+        form: Map<String, String>? = null,
+        headers: Map<String, String> = emptyMap()
+    ): HttpReply {
+        val reply = HttpHelper.request(url, method = method, cookieHeader = cookieHeader(), headers = headers, form = form)
         absorbCookies(reply)
         return reply
     }
@@ -274,7 +279,11 @@ class CASClient(initialCookies: Map<String, String> = emptyMap()) {
                 "captcha" to captcha,
                 "rememberMe" to "on"
             )
-            val resp = rawRequest(loginUrl, method = "POST", form = form)
+            val postHeaders = mapOf(
+                "Origin" to "https://sso.akszy.com",
+                "Referer" to loginUrl.toString()
+            )
+            val resp = rawRequest(loginUrl, method = "POST", form = form, headers = postHeaders)
             lastFailureStatus = resp.status
             lastFailureHtml = resp.text()
             val loc = resp.location()
@@ -329,9 +338,9 @@ class CASClient(initialCookies: Map<String, String> = emptyMap()) {
             extracted.contains("锁定") || extracted.contains("冻结") || combined.contains("尝试次数过多") ->
                 "密码错误次数过多，账号已被临时锁定，请稍后再试"
             extracted.contains("密码") || extracted.contains("用户名") || combined.contains("Bad credentials") ->
-                "账号或密码错误，请核对后重试"
+                if (extracted.isNotEmpty()) "$extracted（请核对密码或历史账号）" else "账号或密码错误，请核对后重试"
             lastFailureStatus == 401 ->
-                "账号或密码错误（或失败次数过多被临时锁定），请核对后重试"
+                if (extracted.isNotEmpty()) "$extracted（请核对学号、密码与验证码）" else "账号或密码错误（或失败次数过多被临时锁定），请核对后重试"
             lastFailureStatus == 403 ->
                 "账号已被禁用或当前无登录权限"
             extracted.isNotEmpty() ->

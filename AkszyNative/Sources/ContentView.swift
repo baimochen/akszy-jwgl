@@ -33,6 +33,8 @@ enum SidebarShortcut: String, CaseIterable, Hashable {
 
 enum SidebarSelection: Hashable {
     case shortcut(SidebarShortcut)
+    case dingTalkChat
+    case aiAssistant
     case oa(OADestination)
     case oaWorkbench(OAWorkbenchItem)
     case xg(XGDestination)
@@ -42,6 +44,8 @@ enum SidebarSelection: Hashable {
 
 enum DetailMode {
     case home
+    case dingTalkChat
+    case aiAssistant
     case web
     case loading          // 先转圈，探测完再决定原生还是网页（避免闪一下网页）
     case module(ModuleRoute, path: String)
@@ -60,6 +64,9 @@ struct ContentView: View {
     @StateObject private var oaStore = OAStore()
     @StateObject private var xgStore = XGStore()
     @StateObject private var shortcutStore = CustomShortcutStore()
+    #if os(macOS)
+    @StateObject private var dingTalkStore = DingTalkChatStore()
+    #endif
 
     @State private var selection: SidebarSelection? = .shortcut(.home)
     @State private var query = ""
@@ -107,6 +114,8 @@ struct ContentView: View {
         if showWeb { return store.currentTitle }
         switch selection {
         case .shortcut(let s): return s.rawValue
+        case .dingTalkChat: return "钉钉消息"
+        case .aiAssistant: return "AI 助手"
         case .oa(let d): return d.rawValue
         case .oaWorkbench(let item): return item.title
         case .xg(let d): return d.rawValue
@@ -227,6 +236,39 @@ struct ContentView: View {
                                 }
                             }
                             .tag(SidebarSelection.oa(.chat))
+
+                            #if os(macOS)
+                            HStack(spacing: 6) {
+                                Label {
+                                    Text("钉钉消息")
+                                        .font(AppFont.f(13, .semibold))
+                                } icon: {
+                                    Image(systemName: "message.fill")
+                                        .font(AppFont.f(12.5, .semibold))
+                                        .foregroundStyle(.blue)
+                                }
+                                Spacer()
+                                if dingTalkStore.unreadCount > 0 {
+                                    Text("\(dingTalkStore.unreadCount)")
+                                        .font(AppFont.f(10, .bold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Color.red, in: Capsule())
+                                }
+                            }
+                            .tag(SidebarSelection.dingTalkChat)
+
+                            Label {
+                                Text("AI 助手")
+                                    .font(AppFont.f(13, .semibold))
+                            } icon: {
+                                Image(systemName: "sparkles")
+                                    .font(AppFont.f(12.5, .semibold))
+                                    .foregroundStyle(.purple)
+                            }
+                            .tag(SidebarSelection.aiAssistant)
+                            #endif
                         }
                     }
 
@@ -328,6 +370,18 @@ struct ContentView: View {
                             selection = .xg(dest)
                         }
                     )
+                case .dingTalkChat:
+                    #if os(macOS)
+                    DingTalkChatView(store: dingTalkStore)
+                    #else
+                    EmptyView()
+                    #endif
+                case .aiAssistant:
+                    #if os(macOS)
+                    AIAssistantView()
+                    #else
+                    EmptyView()
+                    #endif
                 case .loading:
                     ProgressView("正在打开…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -433,6 +487,9 @@ struct ContentView: View {
                 await store.loadMenuNatively()
             }
             await oaStore.loadOverview()
+            #if os(macOS)
+            Task { await dingTalkStore.refreshUnreadSilently() }
+            #endif
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -568,6 +625,19 @@ struct ContentView: View {
     }
 
     private func refresh(force: Bool) {
+        if case .dingTalkChat = selection {
+            mode = .dingTalkChat
+            #if os(macOS)
+            if force {
+                Task { await dingTalkStore.refreshAll() }
+            }
+            #endif
+            return
+        }
+        if case .aiAssistant = selection {
+            mode = .aiAssistant
+            return
+        }
         if case .oa(let dest) = selection {
             mode = .oa(dest)
             return

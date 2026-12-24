@@ -48,7 +48,7 @@ import com.akszy.jwgl.viewmodel.MainViewModel
 
 sealed interface AppOverlayRoute {
     data class Academic(val title: String, val path: String) : AppOverlayRoute
-    data class Lookup(val kind: LookupKind) : AppOverlayRoute
+    data class Lookup(val kind: LookupKind, val initialName: String = "", val autoQuery: Boolean = false) : AppOverlayRoute
     data class OAChat(val conv: OAChatConversation) : AppOverlayRoute
     data class OA(val dest: OADestination) : AppOverlayRoute
     data class OAEntry(val entry: OAWorkbenchEntry) : AppOverlayRoute
@@ -252,8 +252,16 @@ fun AkszyAppRoot(
             if (topOverlay != null) {
                 when (val r: AppOverlayRoute = topOverlay) {
                     is AppOverlayRoute.Academic -> GenericAcademicScreen(r.title, r.path) { popOverlay() }
-                    is AppOverlayRoute.Lookup -> LookupScreen(r.kind) { popOverlay() }
-                    is AppOverlayRoute.OAChat -> OAChatThreadScreen(r.conv, chat, vm) { popOverlay() }
+                    is AppOverlayRoute.Lookup -> LookupScreen(r.kind, r.initialName, r.autoQuery) { popOverlay() }
+                    is AppOverlayRoute.OAChat -> OAChatThreadScreen(
+                        conversation = r.conv,
+                        chat = chat,
+                        vm = vm,
+                        onOpenTeacherTimetable = { teacherName ->
+                            pushOverlay(AppOverlayRoute.Lookup(LookupKind.TEACHER, teacherName, autoQuery = true))
+                        },
+                        onBack = { popOverlay() }
+                    )
                     is AppOverlayRoute.OA -> OAHubScreen(
                         initialDest = r.dest,
                         oaState = oa,

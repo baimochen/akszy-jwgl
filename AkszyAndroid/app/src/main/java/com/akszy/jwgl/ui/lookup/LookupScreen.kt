@@ -30,7 +30,12 @@ import java.time.temporal.ChronoUnit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER, onBack: (() -> Unit)? = null) {
+fun LookupScreen(
+    initialKind: LookupKind = LookupKind.TEACHER,
+    initialName: String = "",
+    autoQuery: Boolean = false,
+    onBack: (() -> Unit)? = null
+) {
     val scope = rememberCoroutineScope()
     var kind by remember { mutableStateOf(initialKind) }
     var keyword by remember { mutableStateOf("") }
@@ -46,8 +51,12 @@ fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER, onBack: (() -> Un
     var suggestJob by remember { mutableStateOf<Job?>(null) }
     var showSemMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(initialKind) {
+    LaunchedEffect(initialKind, initialName) {
         kind = initialKind
+        val prefill = initialName.trim()
+        if (prefill.isNotEmpty() && keyword.isEmpty()) {
+            keyword = prefill
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -65,6 +74,74 @@ fun LookupScreen(initialKind: LookupKind = LookupKind.TEACHER, onBack: (() -> Un
                 week1 = w1
                 week = maxOf(1, (ChronoUnit.DAYS.between(w1, LocalDate.now()).toInt() / 7) + 1).coerceIn(1, 20)
             }
+        }
+        val prefill = initialName.trim()
+        if (autoQuery && prefill.isNotEmpty()) {
+            val (path, param) = when (kind) {
+                LookupKind.TEACHER -> "/jsxsd/kbcx/queryJs" to "skjs"
+                LookupKind.CLASS -> "/jsxsd/kbcx/querySkbj" to "skbj"
+                LookupKind.CLASSROOM -> "/jsxsd/kbcx/queryJs2" to "skjs"
+                LookupKind.COURSE -> "/jsxsd/kbcx/queryKc" to "kcmc"
+            }
+            var resolvedId = ""
+            var resolvedLabel = prefill
+            runCatching {
+                val raw = AcademicNet.post(path, mapOf(param to prefill, "maxRow" to "10"))
+                val arr = JSONObject(raw).optJSONArray("list") ?: return@runCatching
+                val matched = (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val (id, label) = when (kind) {
+                        LookupKind.TEACHER -> o.optString("jg0101id") to o.optString("jsxm")
+                        LookupKind.CLASS -> o.optString("xx04id") to o.optString("bj")
+                        LookupKind.CLASSROOM -> o.optString("jsid") to o.optString("jsmc")
+                        LookupKind.COURSE -> o.optString("jx02id") to o.optString("kcmc")
+                    }
+                    if (id.isNotEmpty() && label.isNotEmpty()) id to label else null
+                }
+                val exact = matched.firstOrNull { it.second == prefill } ?: matched.firstOrNull()
+                if (exact != null) {
+                    resolvedId = exact.first
+                    resolvedLabel = exact.second
+                }
+            }
+            keyword = resolvedLabel
+            selectedId = resolvedId
+            // Inline query call after meta loads
+            loading = true
+            error = null
+            suggestions = emptyList()
+            val (qPath, qForm) = when (kind) {
+                LookupKind.TEACHER -> "/jsxsd/kbcx/kbxx_teacher_ifr" to buildMap {
+                    put("skjs", resolvedLabel)
+                    if (resolvedId.isNotEmpty()) put("skjsid", resolvedId)
+                    if (selectedSem.isNotEmpty()) put("xnxqid", selectedSem)
+                }
+                LookupKind.CLASS -> "/jsxsd/kbcx/kbxx_xzb_ifr" to buildMap {
+                    put("skbj", resolvedLabel)
+                    if (resolvedId.isNotEmpty()) put("skbjid", resolvedId)
+                    if (selectedSem.isNotEmpty()) put("xnxqh", selectedSem)
+                }
+                LookupKind.CLASSROOM -> "/jsxsd/kbcx/kbxx_classroom_ifr" to buildMap {
+                    put("skjs", resolvedLabel)
+                    if (resolvedId.isNotEmpty()) put("skjsid", resolvedId)
+                    if (selectedSem.isNotEmpty()) put("xnxqh", selectedSem)
+                }
+                LookupKind.COURSE -> "/jsxsd/kbcx/kbxx_kc_ifr" to buildMap {
+                    put("kcmc", resolvedLabel.replace(Regex("^\\([^)]+\\)"), ""))
+                    if (resolvedId.isNotEmpty()) put("kcid", resolvedId)
+                    if (selectedSem.isNotEmpty()) put("xnxqh", selectedSem)
+                }
+            }
+            runCatching {
+                val html = AcademicNet.post(qPath, qForm)
+                TimetableParser.parseTeacherIfr(html)
+            }.onSuccess { t ->
+                table = t
+                if (t.courses.isEmpty()) error = "未查到「$resolvedLabel」的排课记录"
+            }.onFailure { e ->
+                error = "查询失败：${e.message}"
+            }
+            loading = false
         }
     }
 

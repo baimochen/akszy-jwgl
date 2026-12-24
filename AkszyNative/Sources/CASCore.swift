@@ -209,7 +209,14 @@ public enum AkszyRSA {
         let n = Limbs(hex: modulusHex)
         let e = Limbs(hex: exponentHex)
         let m = Limbs(bigEndianBytes: Array(password.utf8))
-        return powMod(base: m, exp: e, mod: n).hexString
+        var hex = powMod(base: m, exp: e, mod: n).hexString
+        // 对齐页面 security.js 的 RSAUtils.biToHex：每个 16-bit digit 固定输出 4 位十六进制（保留前导 0）
+        let modTrimmed = modulusHex.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetLen = max(0, ((modTrimmed.count + 3) / 4) * 4)
+        if hex.count < targetLen {
+            hex = String(repeating: "0", count: targetLen - hex.count) + hex
+        }
+        return hex
     }
 
     /// 模幂: 平方-乘。e 一般就是 10001, 循环 17 次。
@@ -356,15 +363,19 @@ public final class AkszyCASClient {
 
     private func request(_ url: URL, method: String = "GET",
                          form: [String: String]? = nil,
+                         headers: [String: String]? = nil,
                          followRedirects: Bool = false) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url)
         req.httpMethod = method
         if let cookie = jar.header(for: url) { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        if let headers {
+            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        }
         if let form {
             var comps = URLComponents()
             comps.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
             req.httpBody = comps.percentEncodedQuery?.data(using: .utf8)
-            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
         }
         // 用 delegate 拦掉自动跟随, 这样能拿到 302 的 Location
         let (data, resp) = try await session.data(for: req, delegate: RedirectBlocker())
@@ -448,7 +459,11 @@ public final class AkszyCASClient {
             "captcha": captcha,
             "rememberMe": "on",          // 勾上"一周内免登录"，少跳验证码
         ]
-        let (data, resp) = try await request(comps.url!, method: "POST", form: form)
+        let postHeaders = [
+            "Origin": "https://sso.akszy.com",
+            "Referer": comps.url!.absoluteString,
+        ]
+        let (data, resp) = try await request(comps.url!, method: "POST", form: form, headers: postHeaders)
 
         // 成功: 302 -> https://jwgl.akszy.com/jsxsd/?ticket=ST-xxx
         lastFailureStatus = resp.statusCode

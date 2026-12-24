@@ -888,6 +888,7 @@ struct OAChatThreadPane: View {
     @State private var replyingToMessage: OAChatMessage? = nil
     @State private var peerContactSheet: OAContactPerson? = nil
     @State private var loadingPeerContact = false
+    @State private var showTeacherTimetable = false
     @State private var pendingScrollTargetId: String? = nil
 
     private static let iMessageBlue = Color(red: 0.0, green: 0.478, blue: 1.0)
@@ -1081,6 +1082,18 @@ struct OAChatThreadPane: View {
                             Label("查看个人信息", systemImage: "person.crop.circle")
                         }
 
+                        Button {
+                            showTeacherTimetable = true
+                        } label: {
+                            Label("查看该老师课表", systemImage: "calendar")
+                        }
+
+                        Button {
+                            PlatformPasteboard.copy(liveConversation.title)
+                        } label: {
+                            Label("复制姓名", systemImage: "doc.on.doc")
+                        }
+
                         if chat.secretRecallUnlocked {
                             let isAutoWithdrawOn = chat.isAutoWithdrawEnabled(for: conversation.id)
                             Button {
@@ -1120,6 +1133,17 @@ struct OAChatThreadPane: View {
         }
         #endif
         .oaContactSheet($peerContactSheet, store: store)
+        .sheet(isPresented: $showTeacherTimetable) {
+            LookupView(
+                initialKind: .teacher,
+                initialName: liveConversation.title,
+                autoQuery: true,
+                onDismiss: { showTeacherTimetable = false }
+            )
+            #if os(macOS)
+            .frame(minWidth: 780, idealWidth: 940, minHeight: 560, idealHeight: 680)
+            #endif
+        }
         .overlay(alignment: .top) {
             VStack(spacing: 6) {
                 #if os(iOS)
@@ -1385,6 +1409,18 @@ struct OAChatThreadPane: View {
                         Label("查看个人信息", systemImage: "person.crop.circle")
                     }
 
+                    Button {
+                        showTeacherTimetable = true
+                    } label: {
+                        Label("查看该老师课表", systemImage: "calendar")
+                    }
+
+                    Button {
+                        PlatformPasteboard.copy(liveConversation.title)
+                    } label: {
+                        Label("复制姓名", systemImage: "doc.on.doc")
+                    }
+
                     if chat.secretRecallUnlocked {
                         Button {
                             chat.toggleAutoWithdraw(for: conversation.id)
@@ -1417,13 +1453,20 @@ struct OAChatThreadPane: View {
                     .font(.system(size: 15, weight: .medium))
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
             .help("聊天菜单")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) { Divider() }
+        // 用 Rectangle 画底部横线：HStack 上直接 overlay(Divider()) 会继承水平轴，变成居中竖线
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.12))
+                .frame(height: 0.5)
+        }
     }
     #endif
 
@@ -3832,8 +3875,22 @@ struct OAProfileSummaryCard: View {
     @State private var avatarImage: PlatformImage? = nil
     @State private var showEditor = false
     @State private var loading = false
+    @State private var loadError = ""
 
     private var profile: OAEmpUserDetail? { chat.myEmpProfile }
+
+    private var displayWorkStatus: String {
+        let txt = (profile?.workCondText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawIcon = (profile?.workCondIcon ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let icon = (rawIcon.contains("/") || rawIcon.contains(".")) ? "" : rawIcon
+        if !txt.isEmpty {
+            return icon.isEmpty ? txt : "\(icon) \(txt)"
+        }
+        if let selfConv = chat.conversations.first(where: { $0.targetId == chat.currentUserId && !$0.workStatus.isEmpty }) {
+            return selfConv.workStatus
+        }
+        return ""
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -3884,14 +3941,37 @@ struct OAProfileSummaryCard: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    let wc = profile?.workCondText ?? ""
-                    if !wc.isEmpty {
-                        Text("状态：\(wc)")
-                            .font(AppFont.f(11, .medium))
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    let ws = displayWorkStatus
+                    if !ws.isEmpty {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.green).frame(width: 6, height: 6)
+                            Text(ws)
+                                .font(AppFont.f(11, .medium))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    } else if profile != nil {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.green).frame(width: 6, height: 6)
+                            Text("在线（无自定义状态）")
+                                .font(AppFont.f(11))
+                        }
+                        .foregroundStyle(.secondary)
+                    } else if !loadError.isEmpty {
+                        Button {
+                            Task { await loadProfileAndAvatar() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(AppFont.f(10))
+                                Text("状态读取失败，点此重试")
+                                    .font(AppFont.f(10.5))
+                            }
+                            .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
 
@@ -3932,15 +4012,22 @@ struct OAProfileSummaryCard: View {
         .onChange(of: profile?.avatarMediaId ?? "") { _, _ in
             Task { await refreshAvatar() }
         }
-        .sheet(isPresented: $showEditor) {
+        .sheet(isPresented: $showEditor, onDismiss: {
+            Task { await loadProfileAndAvatar() }
+        }) {
             OAProfileEditorSheet(store: store, chat: chat)
         }
     }
 
     private func loadProfileAndAvatar() async {
         loading = true
+        loadError = ""
         defer { loading = false }
-        _ = try? await chat.fetchMyProfileDetail()
+        do {
+            _ = try await chat.fetchMyProfileDetail()
+        } catch {
+            loadError = error.localizedDescription
+        }
         await refreshAvatar()
     }
 
@@ -4199,6 +4286,24 @@ struct OAProfileEditorSheet: View {
             }
 
             Section("在线状态（E-Mobile）") {
+                let cleanCurIcon = (workStatusIcon.contains("/") || workStatusIcon.contains(".")) ? "" : workStatusIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+                let curTextTrimmed = workStatusText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                LabeledContent("状态预览") {
+                    if curTextTrimmed.isEmpty {
+                        Text("在线（无状态）")
+                            .font(AppFont.f(12))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(cleanCurIcon.isEmpty ? curTextTrimmed : "\(cleanCurIcon) \(curTextTrimmed)")
+                            .font(AppFont.f(12, .medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                    }
+                }
+
                 LabeledContent("当前状态") {
                     HStack(spacing: 8) {
                         TextField("", text: $workStatusText, prompt: Text("留空即取消在线状态"))
@@ -4224,6 +4329,50 @@ struct OAProfileEditorSheet: View {
                     }
                 }
 
+                LabeledContent("状态图标") {
+                    HStack(spacing: 8) {
+                        TextField("", text: $workStatusIcon, prompt: Text("自定义 emoji（可留空）"))
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            #if os(macOS)
+                            .textFieldStyle(.plain)
+                            .frame(width: 140)
+                            #endif
+                        if !cleanCurIcon.isEmpty {
+                            Button("无图标") {
+                                workStatusIcon = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                let iconChoices: [String] = ["", "💼", "💻", "📚", "🎓", "☕", "🏫", "📝", "🔧", "🏃", "🔕", "🌿", "✨", "😄", "🎯", "📅"]
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(iconChoices, id: \.self) { ic in
+                            let selected = cleanCurIcon == ic
+                            Button {
+                                workStatusIcon = ic
+                                if !curTextTrimmed.isEmpty { statusClearRequested = false }
+                            } label: {
+                                Text(ic.isEmpty ? "无" : ic)
+                                    .font(AppFont.f(ic.isEmpty ? 11 : 14))
+                                    .padding(.horizontal, ic.isEmpty ? 8 : 6)
+                                    .padding(.vertical, 3)
+                                    .background(selected ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
                 #if os(macOS)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84, maximum: 130), spacing: 6)], alignment: .leading, spacing: 6) {
                     Button("默认在线") {
@@ -4239,7 +4388,8 @@ struct OAProfileEditorSheet: View {
                     ForEach(chat.workCondPresets) { preset in
                         Button {
                             workStatusText = preset.text
-                            workStatusIcon = preset.icon
+                            let pIcon = preset.icon.trimmingCharacters(in: .whitespacesAndNewlines)
+                            workStatusIcon = (pIcon.contains("/") || pIcon.contains(".")) ? "" : pIcon
                             statusClearRequested = false
                         } label: {
                             Text(presetLabel(preset))
@@ -4267,7 +4417,8 @@ struct OAProfileEditorSheet: View {
                         ForEach(chat.workCondPresets) { preset in
                             Button {
                                 workStatusText = preset.text
-                                workStatusIcon = preset.icon
+                                let pIcon = preset.icon.trimmingCharacters(in: .whitespacesAndNewlines)
+                                workStatusIcon = (pIcon.contains("/") || pIcon.contains(".")) ? "" : pIcon
                                 statusClearRequested = false
                             } label: {
                                 Text(presetLabel(preset))
@@ -4403,12 +4554,14 @@ struct OAProfileEditorSheet: View {
             let p = try await chat.fetchMyProfileDetail()
             empProfile = p
             workStatusText = p.workCondText
-            workStatusIcon = p.workCondIcon
+            let cleanIc = p.workCondIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+            workStatusIcon = (cleanIc.contains("/") || cleanIc.contains(".")) ? "" : cleanIc
         } catch {
             if let cached = chat.myEmpProfile {
                 empProfile = cached
                 workStatusText = cached.workCondText
-                workStatusIcon = cached.workCondIcon
+                let cleanIc = cached.workCondIcon.trimmingCharacters(in: .whitespacesAndNewlines)
+                workStatusIcon = (cleanIc.contains("/") || cleanIc.contains(".")) ? "" : cleanIc
             }
             errs.append("读取在线状态失败：\(error.localizedDescription)")
         }

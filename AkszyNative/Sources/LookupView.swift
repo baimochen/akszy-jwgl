@@ -10,6 +10,9 @@ struct LookupView: View {
     }
 
     var initialKind: Kind = .teacher
+    var initialName: String = ""
+    var autoQuery: Bool = false
+    var onDismiss: (() -> Void)? = nil
 
     @EnvironmentObject var auth: Auth
     @State private var kind: Kind = .teacher
@@ -53,6 +56,11 @@ struct LookupView: View {
                         toast = msg
                         showToast = true
                     }
+                    if let onDismiss {
+                        Button("完成", action: onDismiss)
+                            .buttonStyle(.bordered)
+                            .keyboardShortcut(.cancelAction)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -61,6 +69,11 @@ struct LookupView: View {
                         ExportMenu(table: table, week1: week1) { msg in
                             toast = msg
                             showToast = true
+                        }
+                        if let onDismiss {
+                            Button("完成", action: onDismiss)
+                                .buttonStyle(.bordered)
+                                .keyboardShortcut(.cancelAction)
                         }
                     }
                     kindPicker
@@ -143,7 +156,21 @@ struct LookupView: View {
         }
         .task {
             kind = initialKind
+            let prefill = initialName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefill.isEmpty && name.isEmpty {
+                suppressAutocomplete = true
+                name = prefill
+            }
             await loadInitialMeta()
+            if autoQuery && !prefill.isEmpty {
+                let matched = await fetchSuggestions(prefill, kind: kind)
+                if let exact = matched.first(where: { $0.label == prefill }) ?? matched.first {
+                    selectedID = exact.id
+                    suppressAutocomplete = true
+                    name = exact.label
+                }
+                await query()
+            }
         }
         .onChange(of: initialKind) { _, newKind in
             kind = newKind

@@ -516,9 +516,20 @@ fun SettingsScreen(
                                         OAProfileInfoRow(label = "工号", value = resolvedWorkCode)
                                     }
                                     if (profile != null) {
+                                        val cleanIcon = profile.workCondIcon.trim().let {
+                                            if (it.contains("/") || it.contains(".")) "" else it
+                                        }
+                                        val statusText = profile.workCondText.trim().let { txt ->
+                                            when {
+                                                txt.isNotEmpty() -> if (cleanIcon.isEmpty()) txt else "$cleanIcon $txt"
+                                                else -> chatState.conversations.firstOrNull {
+                                                    it.targetId == chatState.currentUserId && it.workStatus.isNotEmpty()
+                                                }?.workStatus ?: "在线（未设置自定义状态）"
+                                            }
+                                        }
                                         OAProfileInfoRow(
                                             label = "工作状态",
-                                            value = profile.workCondText.ifEmpty { "在线（未设置自定义状态）" }
+                                            value = statusText
                                         )
                                         if (profile.mobile.isNotEmpty()) {
                                             OAProfileInfoRow(label = "手机号码", value = profile.mobile)
@@ -1179,6 +1190,10 @@ private fun AndroidOAProfileEditorDialog(
                 }
 
                 // 在线工作状态（E-Mobile）
+                val cleanCurIcon = workStatusIcon.trim().let {
+                    if (it.contains("/") || it.contains(".")) "" else it
+                }
+                val iconChoices = listOf("", "💼", "💻", "📚", "🎓", "☕", "🏫", "📝", "🔧", "🏃", "🔕", "🌿", "✨", "😄", "🎯", "📅")
                 Text("在线状态（E-Mobile）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1196,18 +1211,49 @@ private fun AndroidOAProfileEditorDialog(
                     presets.forEach { preset ->
                         val selected = workStatusText == preset.text
                         val ic = preset.icon.trim()
-                        val labelTxt = if (ic.isEmpty() || ic.contains("/") || ic.contains(".")) preset.text else "$ic ${preset.text}"
+                        val cleanIc = if (ic.isEmpty() || ic.contains("/") || ic.contains(".")) "" else ic
+                        val labelTxt = if (cleanIc.isEmpty()) preset.text else "$cleanIc ${preset.text}"
                         FilterChip(
                             selected = selected,
                             onClick = {
                                 workStatusText = preset.text
-                                workStatusIcon = preset.icon
+                                workStatusIcon = cleanIc
                                 statusClearRequested = false
                             },
                             label = { Text(labelTxt) }
                         )
                     }
                 }
+                Text("状态图标（可自定义 emoji 或留空）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    iconChoices.forEach { ic ->
+                        FilterChip(
+                            selected = cleanCurIcon == ic,
+                            onClick = {
+                                workStatusIcon = ic
+                                if (workStatusText.trim().isNotEmpty()) statusClearRequested = false
+                            },
+                            label = { Text(if (ic.isEmpty()) "无" else ic) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = workStatusIcon,
+                    onValueChange = { workStatusIcon = it },
+                    label = { Text("自定义图标（emoji，可留空）") },
+                    trailingIcon = {
+                        if (workStatusIcon.isNotEmpty()) {
+                            IconButton(onClick = { workStatusIcon = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "无图标")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(
                     value = workStatusText,
                     onValueChange = { newVal ->

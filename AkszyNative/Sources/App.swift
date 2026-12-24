@@ -17,8 +17,16 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate {
 @main
 enum AppLauncher {
     static func main() {
-        if CommandLine.arguments.contains("--mcp") {
+        let args = CommandLine.arguments
+        if args.contains("--mcp") {
             MCPServer.runBlocking()
+        } else if let aiIdx = args.firstIndex(of: "--ai") {
+            let prompt = args.dropFirst(aiIdx + 1).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            if prompt.isEmpty {
+                FileHandle.standardError.write(Data("用法: AkszyJW --ai \"你的问题\"\n".utf8))
+                exit(2)
+            }
+            AIAssistantClient.runCLIBlocking(prompt: prompt)
         } else {
             AkszyApp.main()
         }
