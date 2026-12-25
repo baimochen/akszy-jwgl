@@ -94,11 +94,17 @@ struct WeeksView: View {
                         summaryKPIStrip(proxy: proxy)
                             .padding(.horizontal, 20)
 
+                        #if os(iOS)
+                        mobileWeeksList
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 22)
+                        #else
                         ScrollView {
                             calendarCard
                                 .padding(.horizontal, 20)
                                 .padding(.bottom, 22)
                         }
+                        #endif
                     }
                 }
             }
@@ -175,6 +181,48 @@ struct WeeksView: View {
 
     private func summaryKPIStrip(proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            #if os(iOS)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                kpiTile(
+                    icon: "sparkles",
+                    title: "当前周次",
+                    value: currentWeek.map { "第 \($0) 周" } ?? "不在学期内",
+                    tint: .accentColor
+                )
+                kpiTile(
+                    icon: "calendar",
+                    title: "今天",
+                    value: Self.todayHeroFmt.string(from: today),
+                    tint: .teal
+                )
+                kpiTile(
+                    icon: "list.number",
+                    title: "学期总周数",
+                    value: "\(weeks.count) 周",
+                    tint: .indigo
+                )
+                if let rem = remainingDays, currentWeek != nil {
+                    kpiTile(
+                        icon: "hourglass.bottomhalf.filled",
+                        title: "距本学期结束",
+                        value: rem == 0 ? "最后一天" : "\(rem) 天",
+                        tint: rem <= 14 ? .orange : .green
+                    )
+                }
+            }
+            if let cw = currentWeek {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(cw, anchor: .center)
+                    }
+                } label: {
+                    Label("回到本周（第 \(cw) 周）", systemImage: "scope")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            #else
             HStack(spacing: 12) {
                 kpiTile(
                     icon: "sparkles",
@@ -214,6 +262,7 @@ struct WeeksView: View {
                     .controlSize(.small)
                 }
             }
+            #endif
 
             if currentWeek != nil, let start = semesterStartDate, let end = semesterEndDate {
                 VStack(alignment: .leading, spacing: 5) {
@@ -267,6 +316,87 @@ struct WeeksView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    #if os(iOS)
+    private var mobileWeeksList: some View {
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                ForEach(Array(weeks.enumerated()), id: \.element.0) { idx, w in
+                    let isCurrent = (w.0 == currentWeek)
+                    let prevMonth = idx > 0 ? primaryMonth(of: weeks[idx - 1].1) : nil
+                    let thisMonth = primaryMonth(of: w.1)
+                    let showMonthHeader = (thisMonth != nil && thisMonth != prevMonth)
+                    let validDates = w.1.compactMap { $0 }
+                    let rangeText: String = {
+                        guard let first = validDates.first, let last = validDates.last else { return "" }
+                        return "\(Self.rangeFmt.string(from: first)) – \(Self.rangeFmt.string(from: last))"
+                    }()
+
+                    if showMonthHeader, let m = thisMonth {
+                        HStack {
+                            Text("\(m) 月")
+                                .font(AppFont.f(12, .bold))
+                                .foregroundStyle(monthColor(m))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(monthColor(m).opacity(0.14), in: Capsule())
+                            Spacer()
+                        }
+                        .padding(.top, idx == 0 ? 0 : 4)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Text("第 \(w.0) 周")
+                                .font(AppFont.f(13, isCurrent ? .bold : .semibold))
+                                .foregroundStyle(isCurrent ? Color.accentColor : .primary)
+                            if isCurrent {
+                                Text("本周")
+                                    .font(AppFont.f(9.5, .bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(Color.accentColor, in: Capsule())
+                            }
+                            Spacer()
+                            Text(rangeText)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
+                        }
+
+                        HStack(spacing: 4) {
+                            ForEach(Array(w.1.enumerated()), id: \.offset) { dayIdx, date in
+                                VStack(spacing: 3) {
+                                    Text(["一", "二", "三", "四", "五", "六", "日"][dayIdx])
+                                        .font(AppFont.f(9.5, .medium))
+                                        .foregroundStyle(dayIdx >= 5 ? Color.orange.opacity(0.85) : .secondary)
+                                    dayCell(date, isWeekend: dayIdx >= 5, inCurrentWeek: isCurrent)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+
+                        if !w.2.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(w.2)
+                                .font(AppFont.f(11))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(12)
+                    .background(
+                        isCurrent ? Color.accentColor.opacity(0.10) : PlatformColor.cardBg.opacity(0.75),
+                        in: RoundedRectangle(cornerRadius: 12)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(isCurrent ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: isCurrent ? 1.2 : 0.7)
+                    )
+                    .id(w.0)
+                }
+            }
+        }
+    }
+    #endif
 
     private var calendarCard: some View {
         VStack(spacing: 0) {

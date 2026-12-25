@@ -1,6 +1,6 @@
 # 阿克苏职业技术学院 · 教务助手（Akszy JWGL Native）
 
-面向阿克苏职业技术学院统一身份认证（`sso.akszy.com/cas`）、正方教务系统（`jwgl.akszy.com/jsxsd/`）、泛微 **办公 OA（e-cology）** 与联奕 **移动学工** 的 **macOS + iOS + Android 三端原生客户端** 与 **Python 工具集**，macOS 端同时内置只读 **MCP（Model Context Protocol）服务端**。
+面向阿克苏职业技术学院统一身份认证（`sso.akszy.com/cas`）、正方教务系统（`jwgl.akszy.com/jsxsd/`）、泛微 **办公 OA（e-cology）** 与联奕 **移动学工** 的 **macOS + iOS + Android 三端原生客户端** 与 **Python 工具集**，macOS 端同时内置完整 **MCP（Model Context Protocol）服务端（55 个工具 + 5 个资源）**。
 
 - **三端原生体验**：
   - **macOS 桌面端（`AkszyNative/`）**：`macOS 13.0+`，全分组默认折叠紧凑侧栏 + 模糊搜索 + 响应式工作台首页（聚合教务/OA/学工消息）+ 内置 `--mcp` 服务端。
@@ -81,7 +81,7 @@ akszy-jwgl/
 | **毕业设计全流程** | 专属原生套件（11 项） | 11 阶段进度流：课题申报及选题处理、任务书、开题报告、过程指导、中期报告、明评/盲评审核与评阅、毕业设计成绩录入 |
 | **消息、问答与修改密码** | 专属原生套件（5 项） | 已收公告、已收留言、消息通知、在线问答、修改密码（本地复杂度实时校验，解锁隐藏口令后可二次确认提交） |
 | **多账号与会话续期** | 沙盒分账号缓存 + `TGC` | 切换账号刷新全部界面与缓存；`JSESSIONID` 过期时用 `TGC` 静默换票续期 |
-| **MCP 服务端** | `AkszyJW --mcp`（macOS） | 标准 JSON-RPC 2.0 over stdio：默认 **47 个只读工具 + 5 个资源**（覆盖教务 63 路由 / OA 18 项与组织架构 / 学工 / 钉钉 `dws`）；设 `AKSZY_MCP_ALLOW_WRITE=1` 或解锁口令后额外开放 **8 个需 `confirm: true` 的写操作工具**（合计 **55 个工具**） |
+| **MCP 服务端** | `AkszyJW --mcp`（macOS） | 标准 JSON-RPC 2.0 over stdio：开放全部 **55 个工具 + 5 个资源**（覆盖教务 63 路由 / OA 18 项与组织架构 / 学工 / 钉钉 `dws` 全部读写能力，无额外门控拦截） |
 
 ---
 
@@ -94,7 +94,7 @@ cd AkszyNative
 open "阿克苏教务.app"
 ```
 
-### 2. 启动 macOS 内置只读 MCP 服务
+### 2. 启动 macOS 内置 MCP 服务
 详见 [MCP 接口文档](./AkszyNative/MCP-接口文档.md) 与 [mcp-config.example.json](./AkszyNative/mcp-config.example.json)：
 ```bash
 /Applications/阿克苏教务.app/Contents/MacOS/AkszyJW --mcp
@@ -113,4 +113,4 @@ python3 akszy_kb.py --load ~/Library/Application\ Support/AkszyJW/cookies.json
 
 1. **写入操作门控**：个人调课申请、教室借用申请、成绩录入、随堂考试申请、修改密码等非查询类写操作默认展示参数预览；通过隐藏口令（`AppSafetyUnlock` / `SafetyLock`）解锁并二次确认后，可直接提交至服务端。
 2. **凭据与会话安全**：密码保存于系统 Keychain（`com.akszy.jwgl`），macOS 应用级密钥（DeepSeek API Key / EMP 会话）与会话 Cookie 存放在 `Application Support/AkszyJW/`（`0700`/`0600` 权限），切勿外传或提交至仓库。
-3. **MCP 能力边界**：`--mcp` 服务模式默认暴露 **47 个只读查询工具 + 5 个资源**；设环境变量 `AKSZY_MCP_ALLOW_WRITE=1`（或在 App 内解锁隐藏口令）后额外启用 **8 个写操作工具**（每次调用必须显式传入 `confirm: true`）。`dws_run_readonly` 硬性拦截写操作动词。
+3. **MCP 工具范围**：`--mcp` 服务模式开放全部 **55 个工具（47 查询 + 8 操作）与 5 个资源**，直接调用、无额外环境变量或确认门控限制。

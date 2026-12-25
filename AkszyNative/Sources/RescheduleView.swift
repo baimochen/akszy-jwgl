@@ -965,14 +965,15 @@ private struct RescheduleApplySheet: View {
                         Picker("", selection: $kbjcmsid) {
                             ForEach(ctx.timeModes, id: \.0) { Text($0.1).tag($0.0) }
                         }
-                        .labelsHidden().frame(width: 240)
+                        .labelsHidden()
+                        .frame(maxWidth: 240, alignment: .leading)
                     }
                 }
 
                 formRow("待调整周次") {
                     TextField("如 14 或 14-16", text: $zc)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 180)
+                        .frame(maxWidth: 220)
                         .disabled(tklx == "0")
                 }
 
@@ -980,7 +981,7 @@ private struct RescheduleApplySheet: View {
                     formRow("调整至新周次") {
                         TextField("如 15", text: $xzc)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 180)
+                            .frame(maxWidth: 220)
                     }
                 }
 
@@ -988,7 +989,7 @@ private struct RescheduleApplySheet: View {
                     HStack(spacing: 8) {
                         TextField("点击右侧选可用教室", text: $dd)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 220)
+                            .frame(maxWidth: 220)
                             .disabled(true)
                         Button("可用教室…") { showRoomPicker = true }
                             .buttonStyle(.bordered)
@@ -1000,7 +1001,7 @@ private struct RescheduleApplySheet: View {
                     HStack(spacing: 8) {
                         TextField("点击右侧选可用时间", text: $sj)
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 220)
+                            .frame(maxWidth: 220)
                             .disabled(tklx == "2")
                         Button("可用时间…") { showTimePicker = true }
                             .buttonStyle(.bordered)

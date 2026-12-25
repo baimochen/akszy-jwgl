@@ -133,22 +133,42 @@ struct ClassroomBorrowView: View {
     }
 
     private var tabAndSemPickers: some View {
-        HStack(spacing: 8) {
-            Picker("", selection: $tab) {
-                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 220)
-            .onChange(of: tab) { _, _ in Task { await loadCurrentTab() } }
-
-            if !semesters.isEmpty {
-                Picker("学期", selection: $selectedSemester) {
-                    ForEach(semesters, id: \.0) { Text($0.1).tag($0.0) }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Picker("", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
+                .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 125)
-                .onChange(of: selectedSemester) { _, _ in Task { await loadCurrentTab() } }
+                .frame(width: 220)
+                .onChange(of: tab) { _, _ in Task { await loadCurrentTab() } }
+
+                if !semesters.isEmpty {
+                    Picker("学期", selection: $selectedSemester) {
+                        ForEach(semesters, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .labelsHidden()
+                    .frame(width: 125)
+                    .onChange(of: selectedSemester) { _, _ in Task { await loadCurrentTab() } }
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+                .onChange(of: tab) { _, _ in Task { await loadCurrentTab() } }
+
+                if !semesters.isEmpty {
+                    Picker("学期", selection: $selectedSemester) {
+                        ForEach(semesters, id: \.0) { Text($0.1).tag($0.0) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: selectedSemester) { _, _ in Task { await loadCurrentTab() } }
+                }
             }
         }
     }

@@ -7,7 +7,7 @@
 
 ## 0. 一句话定位
 
-给阿克苏职业技术学院（`sso.akszy.com` + `jwgl.akszy.com/jsxsd`，Apereo CAS + 正方教务）打造的 **跨 Apple 平台原生客户端（macOS + iOS 26 液态玻璃）** 与 **只读 MCP 服务**：
+给阿克苏职业技术学院（`sso.akszy.com` + `jwgl.akszy.com/jsxsd`，Apereo CAS + 正方教务）打造的 **跨 Apple 平台原生客户端（macOS + iOS 26 液态玻璃）** 与 **全功能 MCP 服务（55 个工具 + 5 个资源）**：
 涵盖原生 CAS RSA 登录、响应式/移动端工作台主页、个人课表（iOS 支持单手日课表时间轴 + 周课表网格）、四合一查课表（含班级/教师/教室/课程防抖联想）、个人调课（支持口令解锁后提交与时段冲突检测）、系统日历/`ics`/JSON/CSV 导出（含授课班级信息），以及覆盖 **63 项**服务端菜单的各业务专属原生套件。
 
 **三套目录协同并存**：
@@ -51,7 +51,7 @@ akszy-jwgl/
 │   ├── AppIcon.icns             ← 学院校徽图标
 │   ├── build.sh                 ← macOS 构建脚本（无 Xcode 时自动匹配 MacOSX26*.sdk / MacOSX15*.sdk）
 │   ├── README.md
-│   ├── MCP-接口文档.md           ← MCP JSON-RPC 2.0 只读协议与工具文档
+│   ├── MCP-接口文档.md           ← MCP JSON-RPC 2.0 全功能协议与 55 工具文档
 │   └── mcp-config.example.json
 ├── AkszyIOS/                    ← iOS 专属界面与工程（严格隔离，不与 macOS 源码混杂）
 │   ├── Sources/                 ← 8 个 iOS 专属 .swift（HIG + iOS 26 Liquid Glass）

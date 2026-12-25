@@ -104,8 +104,26 @@ struct ScoreBookView: View {
     private func courseRow(_ c: CourseItem) -> some View {
         let isCopied = copiedID == c.classID
         let copyColor: Color = isCopied ? .green : .secondary
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                courseInfoBlock(c, isCopied: isCopied, copyColor: copyColor)
+                Spacer()
+                rosterButton(c)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                courseInfoBlock(c, isCopied: isCopied, copyColor: copyColor)
+                rosterButton(c)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(14)
+        .background(PlatformColor.cardBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
+    }
+
+    private func courseInfoBlock(_ c: CourseItem, isCopied: Bool, copyColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     Text(c.name).font(AppFont.f(14, .semibold))
                     if !c.code.isEmpty {
@@ -115,35 +133,45 @@ struct ScoreBookView: View {
                         badgePill(c.examType, fg: .blue, bg: Color.blue.opacity(0.10))
                     }
                 }
-                Text("\(c.klass) · 人数 \(c.studentCount) · \(c.attr)/\(c.nature) · \(c.hours) 学时")
-                    .font(AppFont.f(11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !c.classID.isEmpty {
-                    Button {
-                        PlatformPasteboard.copy(c.classID)
-                        copiedID = c.classID
-                    } label: {
-                        Label(
-                            isCopied ? "已复制开课号 \(c.classID)" : "开课号 \(c.classID)",
-                            systemImage: isCopied ? "checkmark" : "doc.on.doc"
-                        )
-                        .font(AppFont.f(10))
-                        .foregroundStyle(copyColor)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(c.name).font(AppFont.f(14, .semibold))
+                    HStack(spacing: 6) {
+                        if !c.code.isEmpty {
+                            badgePill(c.code, fg: .secondary, bg: Color.primary.opacity(0.06))
+                        }
+                        if !c.examType.isEmpty {
+                            badgePill(c.examType, fg: .blue, bg: Color.blue.opacity(0.10))
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            Spacer()
-            Button("查看学生名单") {
-                activeRoster = RosterSelection(course: c, semester: selectedSemester)
+            Text("\(c.klass) · 人数 \(c.studentCount) · \(c.attr)/\(c.nature) · \(c.hours) 学时")
+                .font(AppFont.f(11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !c.classID.isEmpty {
+                Button {
+                    PlatformPasteboard.copy(c.classID)
+                    copiedID = c.classID
+                } label: {
+                    Label(
+                        isCopied ? "已复制开课号 \(c.classID)" : "开课号 \(c.classID)",
+                        systemImage: isCopied ? "checkmark" : "doc.on.doc"
+                    )
+                    .font(AppFont.f(10))
+                    .foregroundStyle(copyColor)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(c.classID.isEmpty)
         }
-        .padding(14)
-        .background(PlatformColor.cardBg.opacity(0.65), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08)))
+    }
+
+    private func rosterButton(_ c: CourseItem) -> some View {
+        Button("查看学生名单") {
+            activeRoster = RosterSelection(course: c, semester: selectedSemester)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(c.classID.isEmpty)
     }
 
     private func badgePill(_ text: String, fg: Color, bg: Color) -> some View {
@@ -295,23 +323,42 @@ private struct StudentRosterSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(course.name) · 学生名单").font(AppFont.f(17, .bold))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(course.name) · 学生名单").font(AppFont.f(17, .bold))
+                        Text("\(semester) · \(course.klass) · 共 \(table.rows.count) 名学生")
+                            .font(AppFont.f(11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Picker("", selection: $mode) {
+                        Text("按教学班").tag("1")
+                        Text("按行政班").tag("2")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 170)
+                    .onChange(of: mode) { _, _ in Task { await load() } }
+
+                    Button("关闭") { dismiss() }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("\(course.name) · 学生名单").font(AppFont.f(16, .bold)).lineLimit(2)
+                        Spacer()
+                        Button("关闭") { dismiss() }
+                    }
                     Text("\(semester) · \(course.klass) · 共 \(table.rows.count) 名学生")
                         .font(AppFont.f(11)).foregroundStyle(.secondary)
+                    Picker("", selection: $mode) {
+                        Text("按教学班").tag("1")
+                        Text("按行政班").tag("2")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity)
+                    .onChange(of: mode) { _, _ in Task { await load() } }
                 }
-                Spacer()
-                Picker("", selection: $mode) {
-                    Text("按教学班").tag("1")
-                    Text("按行政班").tag("2")
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 170)
-                .onChange(of: mode) { _, _ in Task { await load() } }
-
-                Button("关闭") { dismiss() }
             }
 
             if loading {

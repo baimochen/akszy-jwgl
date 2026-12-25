@@ -704,6 +704,7 @@ struct DomainQueryView: View {
     private var filterCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             if visibleFields.count <= 2 {
+                #if os(macOS)
                 HStack(alignment: .bottom, spacing: 12) {
                     ForEach(visibleFields) { f in
                         VStack(alignment: .leading, spacing: 4) {
@@ -728,6 +729,31 @@ struct DomainQueryView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                #else
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(visibleFields) { f in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 4) {
+                                Text(f.displayLabel)
+                                    .font(AppFont.f(11.5, .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if spec.requiredFields[f.name] != nil {
+                                    Text("*").font(AppFont.f(11, .bold)).foregroundStyle(.red)
+                                }
+                            }
+                            filterControl(for: f)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    queryButtons
+                    if spec.hasFineReportNote {
+                        Label("支持在网页模式中触发帆软打印", systemImage: "printer")
+                            .font(AppFont.f(10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                #endif
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 320), spacing: 12)], alignment: .leading, spacing: 10) {
                     ForEach(visibleFields) { f in

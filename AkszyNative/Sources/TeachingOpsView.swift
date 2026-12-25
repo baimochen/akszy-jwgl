@@ -942,6 +942,7 @@ private struct TeachingOpsQueryView: View {
     private var filterPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             if visibleFields.count <= 2 {
+                #if os(macOS)
                 HStack(alignment: .bottom, spacing: 10) {
                     ForEach(visibleFields) { f in
                         filterFieldView(f)
@@ -950,6 +951,14 @@ private struct TeachingOpsQueryView: View {
                     filterActionButtons
                     Spacer()
                 }
+                #else
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(visibleFields) { f in
+                        filterFieldView(f)
+                    }
+                    filterActionButtons
+                }
+                #endif
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 300), spacing: 10)], alignment: .leading, spacing: 8) {
                     ForEach(visibleFields) { f in

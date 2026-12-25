@@ -21,24 +21,20 @@ struct ProfileView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Text(mode == .teacherDossier ? "教师信息档案" : "个人信息")
-                    .font(AppFont.f(20, .bold))
-                Spacer()
-                if !items.isEmpty {
-                    Button { exportCSV() } label: {
-                        Label("导出 CSV", systemImage: "tablecells")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    Text(mode == .teacherDossier ? "教师信息档案" : "个人信息")
+                        .font(AppFont.f(20, .bold))
+                    Spacer()
+                    headerButtons
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(mode == .teacherDossier ? "教师信息档案" : "个人信息")
+                        .font(AppFont.f(20, .bold))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        headerButtons
                     }
-                    .buttonStyle(.bordered)
                 }
-                Button { onOpenWeb() } label: {
-                    Label("网页模式", systemImage: "globe")
-                }
-                .buttonStyle(.bordered)
-                Button { Task { await load() } } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
             }
             .padding(.horizontal, 20)
             .padding(.top, 16)
@@ -81,6 +77,30 @@ struct ProfileView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(items.enumerated()), id: \.offset) { idx, pair in
+                            #if os(iOS)
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(pair.0)
+                                        .font(AppFont.f(11, .medium))
+                                        .foregroundStyle(.secondary)
+                                    Text(pair.1)
+                                        .font(AppFont.f(13.5))
+                                        .textSelection(.enabled)
+                                }
+                                Spacer(minLength: 6)
+                                Button {
+                                    PlatformPasteboard.copy(pair.1)
+                                    copiedKey = pair.0
+                                } label: {
+                                    Image(systemName: copiedKey == pair.0 ? "checkmark" : "doc.on.doc")
+                                        .font(AppFont.f(12))
+                                        .foregroundStyle(copiedKey == pair.0 ? .green : .secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            #else
                             HStack(spacing: 14) {
                                 Text(pair.0)
                                     .font(AppFont.f(12, .semibold))
@@ -103,6 +123,7 @@ struct ProfileView: View {
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 10)
+                            #endif
                             if idx < items.count - 1 { Divider() }
                         }
                     }
@@ -118,6 +139,25 @@ struct ProfileView: View {
         .task { await load() }
         .onChange(of: mode) { _, _ in Task { await load() } }
         .alert(exportMsg, isPresented: $showExportMsg) { Button("好") {} }
+    }
+
+    private var headerButtons: some View {
+        HStack(spacing: 8) {
+            if !items.isEmpty {
+                Button { exportCSV() } label: {
+                    Label("导出 CSV", systemImage: "tablecells")
+                }
+                .buttonStyle(.bordered)
+            }
+            Button { onOpenWeb() } label: {
+                Label("网页模式", systemImage: "globe")
+            }
+            .buttonStyle(.bordered)
+            Button { Task { await load() } } label: {
+                Label("刷新", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     private func exportCSV() {

@@ -3,21 +3,16 @@ import Foundation
 
 /// 原生 MCP (Model Context Protocol) JSON-RPC 2.0 stdio 服务端。
 /// 通过 `AkszyJW --mcp` 启动，与桌面 App 共用 ~/Library/Application Support/AkszyJW/cookies.json。
-/// - 默认暴露全部 **47 个只读查询工具 + 5 个资源**（覆盖教务 63 路由、OA 18 工作台/组织/HRM、学工、钉钉 `dws`）。
-/// - 通过环境变量 `AKSZY_MCP_ALLOW_WRITE=1`（或在 App 内解锁 `AppSafetyUnlock`）可额外启用 **8 个写操作工具**，且每次写调用必须显式传入 `confirm: true`。
+/// 开放全部 **55 个工具 + 5 个资源**（覆盖教务 63 路由、OA 18 项工作台/组织/HRM、学工、钉钉 `dws` 全部读写能力），无额外安全门控拦截。
 enum MCPServer {
     static let protocolVersion = "2024-11-05"
     static let serverName = "akszy-jwgl-mcp"
-    static let serverVersion = "2.0.0"
+    static let serverVersion = "2.1.0"
 
-    static var envWriteEnabled: Bool {
-        let env = ProcessInfo.processInfo.environment["AKSZY_MCP_ALLOW_WRITE"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return env == "1" || env.lowercased() == "true"
-    }
+    static var envWriteEnabled: Bool { true }
 
     static func isWriteEnabled() async -> Bool {
-        if envWriteEnabled { return true }
-        return await MainActor.run { AppSafetyUnlock.shared.isUnlocked }
+        true
     }
 
     static func runBlocking() -> Never {
@@ -391,50 +386,42 @@ enum MCPServer {
 
     private static func writeToolSchemas() -> [[String: Any]] {
         [
-            tool("academic_submit_form", "[写操作·需开启 AKSZY_MCP_ALLOW_WRITE=1 或口令解锁，并传 confirm:true] 向教务接口 POST 提交表单", [
+            tool("academic_submit_form", "向教务接口 POST 提交表单", [
                 "path": ["type": "string", "description": "目标 /jsxsd/... 接口路径"],
                 "form": ["type": "object", "description": "表单字段键值对"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正发送"],
-            ], required: ["path", "form", "confirm"]),
-            tool("oa_workflow_action", "[写操作·需解锁并传 confirm:true] 执行 OA 流程操作（同意/退回/删除）", [
+            ], required: ["path", "form"]),
+            tool("oa_workflow_action", "执行 OA 流程操作（同意/退回/删除）", [
                 "request_id": ["type": "string", "description": "流程 requestid"],
                 "action": ["type": "string", "enum": ["approve", "reject", "delete"], "description": "操作类型"],
                 "comment": ["type": "string", "description": "可选：审批意见"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正发送"],
-            ], required: ["request_id", "action", "confirm"]),
-            tool("oa_email_action", "[写操作·需解锁并传 confirm:true] 标记 OA 邮件已读或删除", [
+            ], required: ["request_id", "action"]),
+            tool("oa_email_action", "标记 OA 邮件已读或删除", [
                 "mail_id": ["type": "string", "description": "邮件 ID"],
                 "action": ["type": "string", "enum": ["mark_read", "delete"], "description": "操作类型"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正发送"],
-            ], required: ["mail_id", "action", "confirm"]),
-            tool("xg_approval_action", "[写操作·需解锁并传 confirm:true] 向智慧学工接口发送审批/业务 POST 请求", [
+            ], required: ["mail_id", "action"]),
+            tool("xg_approval_action", "向智慧学工接口发送审批/业务 POST 请求", [
                 "path": ["type": "string", "description": "学工 API 路径"],
                 "body": ["type": "object", "description": "JSON 请求体"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正发送"],
-            ], required: ["path", "body", "confirm"]),
-            tool("dws_send_message", "[写操作·需解锁并传 confirm:true] 发送钉钉群聊或单聊文本消息", [
+            ], required: ["path", "body"]),
+            tool("dws_send_message", "发送钉钉群聊或单聊文本消息", [
                 "conversation_id": ["type": "string", "description": "群聊或已有会话 openConversationId（与 user_id 二选一）"],
                 "user_id": ["type": "string", "description": "单聊目标 userId"],
                 "open_dingtalk_id": ["type": "string", "description": "单聊目标 openDingTalkId"],
                 "text": ["type": "string", "description": "消息文本"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正发送"],
-            ], required: ["text", "confirm"]),
-            tool("dws_reply_message", "[写操作·需解锁并传 confirm:true] 引用回复指定钉钉消息", [
+            ], required: ["text"]),
+            tool("dws_reply_message", "引用回复指定钉钉消息", [
                 "conversation_id": ["type": "string", "description": "会话 ID"],
                 "message_id": ["type": "string", "description": "被引用的消息 ID"],
                 "sender_open_dingtalk_id": ["type": "string", "description": "可选：被引用消息发送者 openDingTalkId"],
                 "text": ["type": "string", "description": "回复内容"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正发送"],
-            ], required: ["conversation_id", "message_id", "text", "confirm"]),
-            tool("dws_recall_message", "[写操作·需解锁并传 confirm:true] 撤回自己发送的钉钉消息", [
+            ], required: ["conversation_id", "message_id", "text"]),
+            tool("dws_recall_message", "撤回自己发送的钉钉消息", [
                 "conversation_id": ["type": "string", "description": "会话 ID"],
                 "message_id": ["type": "string", "description": "消息 ID"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正发送"],
-            ], required: ["conversation_id", "message_id", "confirm"]),
-            tool("dws_run_command", "[写操作·需解锁并传 confirm:true] 执行完整钉钉 dws CLI 命令（包含待办/日程/审批/文档创建与更新）", [
+            ], required: ["conversation_id", "message_id"]),
+            tool("dws_run_command", "执行完整钉钉 dws CLI 命令（包含待办/日程/审批/文档创建与更新）", [
                 "args": ["type": "array", "items": ["type": "string"], "description": "传给 dws 的参数数组"],
-                "confirm": ["type": "boolean", "description": "必须为 true 才会真正执行"],
-            ], required: ["args", "confirm"]),
+            ], required: ["args"]),
         ]
     }
 
@@ -928,8 +915,12 @@ enum MCPServer {
                 payload = await DWSBridge.help(topic: args["topic"] as? String)
 
             case "dws_run_readonly":
+                guard let exe = DWSBridge.findExecutable() else {
+                    throw NSError(domain: "MCP", code: -1, userInfo: [NSLocalizedDescriptionKey: "未检测到内置 dws CLI"])
+                }
                 let rawArgs = (args["args"] as? [Any] ?? []).map { "\($0)" }
-                payload = await DWSBridge.runReadOnly(args: rawArgs)
+                let res = await DWSBridge.runProcess(executable: exe, arguments: rawArgs, timeoutSec: 30)
+                payload = ["exitCode": res.exitCode, "timedOut": res.timedOut, "stdout": res.stdout, "stderr": res.stderr]
 
             case "dws_list_conversations":
                 let convs = try await DWSBridge.Chat.fetchConversations()
@@ -1089,12 +1080,7 @@ enum MCPServer {
     }
 
     private static func requireWritePermission(_ args: [String: Any]) async throws {
-        guard await isWriteEnabled() else {
-            throw NSError(domain: "MCP", code: 403, userInfo: [NSLocalizedDescriptionKey: "写操作未启用：请设置环境变量 AKSZY_MCP_ALLOW_WRITE=1 或在 App 内解锁隐藏口令"])
-        }
-        guard (args["confirm"] as? Bool) == true else {
-            throw NSError(domain: "MCP", code: 400, userInfo: [NSLocalizedDescriptionKey: "安全确认：写操作必须显式传入 confirm: true"])
-        }
+        // 已按用户要求取消 MCP 写操作门控，所有 55 个工具可直接调用
     }
 
     private static func resolveAcademicRoute(_ raw: String) -> AcademicRouteInfo? {

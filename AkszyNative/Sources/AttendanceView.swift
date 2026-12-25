@@ -156,15 +156,34 @@ struct AttendanceView: View {
     }
 
     private var keywordInputs: some View {
-        HStack(spacing: 8) {
-            TextField("课程名称关键字", text: $courseKeyword)
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 130, maxWidth: 200)
-                .onSubmit { Task { await fetch() } }
-            TextField("学号或姓名", text: $studentKeyword)
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 110, maxWidth: 170)
-                .onSubmit { Task { await fetch() } }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                TextField("课程名称关键字", text: $courseKeyword)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 130, maxWidth: 200)
+                    .onSubmit { Task { await fetch() } }
+                TextField("学号或姓名", text: $studentKeyword)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 110, maxWidth: 170)
+                    .onSubmit { Task { await fetch() } }
+                keywordButtons
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                TextField("课程名称关键字", text: $courseKeyword)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { Task { await fetch() } }
+                HStack(spacing: 8) {
+                    TextField("学号或姓名", text: $studentKeyword)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { Task { await fetch() } }
+                    keywordButtons
+                }
+            }
+        }
+    }
+
+    private var keywordButtons: some View {
+        HStack(spacing: 6) {
             Button("查询") { Task { await fetch() } }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -192,33 +211,36 @@ struct AttendanceView: View {
     }
 
     private var filterPickers: some View {
-        HStack(spacing: 8) {
-            if !semesters.isEmpty {
-                Picker("学期", selection: $selectedSemester) {
-                    ForEach(semesters, id: \.0) { s in Text(s.1).tag(s.0) }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if !semesters.isEmpty {
+                    Picker("学期", selection: $selectedSemester) {
+                        ForEach(semesters, id: \.0) { s in Text(s.1).tag(s.0) }
+                    }
+                    .labelsHidden()
+                    .frame(minWidth: 112)
+                    .onChange(of: selectedSemester) { _, _ in Task { await fetch() } }
+                }
+
+                Picker("周次", selection: $week) {
+                    ForEach(1...25, id: \.self) { Text("第 \($0) 周").tag($0) }
                 }
                 .labelsHidden()
-                .frame(width: 126)
-                .onChange(of: selectedSemester) { _, _ in Task { await fetch() } }
-            }
+                .frame(minWidth: 82)
+                .onChange(of: week) { _, _ in Task { await fetch() } }
 
-            Picker("周次", selection: $week) {
-                ForEach(1...25, id: \.self) { Text("第 \($0) 周").tag($0) }
-            }
-            .labelsHidden()
-            .frame(width: 92)
-            .onChange(of: week) { _, _ in Task { await fetch() } }
+                Picker("星期", selection: $weekday) {
+                    ForEach(weekdays, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .labelsHidden()
+                .frame(minWidth: 68)
+                .onChange(of: weekday) { _, _ in Task { await fetch() } }
 
-            Picker("星期", selection: $weekday) {
-                ForEach(weekdays, id: \.0) { Text($0.1).tag($0.0) }
-            }
-            .labelsHidden()
-            .frame(width: 78)
-            .onChange(of: weekday) { _, _ in Task { await fetch() } }
-
-            if !loading && error == nil {
-                Text("共 \(records.count) 条")
-                    .font(AppFont.f(11)).foregroundStyle(.secondary)
+                if !loading && error == nil {
+                    Text("共 \(records.count) 条")
+                        .font(AppFont.f(11)).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }
