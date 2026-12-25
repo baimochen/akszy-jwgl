@@ -1,14 +1,14 @@
 # 阿克苏职业技术学院 教务助手 · 交接与项目总档
 
 > 写给下一个新窗口 / 接手开发的 AI 与开发者。读完这份即可无缝衔接当前代码、架构、构建环境与已知坑位。  
-> 最近更新：2026-12-22（当前已发布：`v1.5.21` / Build `30`，含 iOS `.ipa`、macOS `.zip`、Android `.apk`）
+> 最近更新：2026-12-25（当前已发布：`v1.5.23` / Build `32`，含 iOS `.ipa`、macOS `.zip`、Android `.apk`）
 
 ---
 
 ## 0. 一句话定位
 
 给阿克苏职业技术学院（`sso.akszy.com` + `jwgl.akszy.com/jsxsd`，Apereo CAS + 正方教务）打造的 **跨 Apple 平台原生客户端（macOS + iOS 26 液态玻璃）** 与 **只读 MCP 服务**：
-涵盖原生 CAS RSA 登录、响应式/移动端工作台主页、个人课表（iOS 支持单手日课表时间轴 + 周课表网格）、四合一查课表（含班级/教师/教室/课程防抖联想）、个人调课（只读安全预览）、系统日历/`ics`/JSON/CSV 导出（含授课班级信息），以及覆盖 **59 / 63 项**服务端菜单的各业务专属原生套件（其余 4 项用同会话 `WKWebView` 兜底）。
+涵盖原生 CAS RSA 登录、响应式/移动端工作台主页、个人课表（iOS 支持单手日课表时间轴 + 周课表网格）、四合一查课表（含班级/教师/教室/课程防抖联想）、个人调课（支持口令解锁后提交与时段冲突检测）、系统日历/`ics`/JSON/CSV 导出（含授课班级信息），以及覆盖 **63 项**服务端菜单的各业务专属原生套件。
 
 **三套目录协同并存**：
 
@@ -115,7 +115,7 @@ gh run download "$RUN_ID" -R baimochen/akszy-jwgl -n AkszyJW-iOS-unsigned -D Aks
 ### A. 认证、会话与写保护安全锁
 1. **CAS + RSA**：验证码区分大小写且强绑定 `SESSION`；`getKey` 每次请求换新模数；密码 RSA 加密采用无 PKCS#1 v1.5 填充（`pow(m, 65537, n)` 小写无前导零 hex）。
 2. **Cookie 静默续期**：`Net.get` / `Net.post` / `Net.postMultipart` 检测到响应跳回 `sso.akszy.com/cas/login` 时，`SessionRenewer` 使用 `TGC` Cookie 单飞静默换取新 `ST` 与 `JSESSIONID` 并重放请求；账号切换时递增 `Auth.sessionEpoch` 整包刷新根视图并清理旧域 `WKWebsiteDataStore`。
-3. **写操作安全锁**：个人调课申请、教室借用申请、成绩修改/录入、随堂考试申请、修改密码等非查询类写提交均在原生层强制拦截或转为只读参数预览，**绝不静默向学校服务器发送真实写入**。
+3. **写操作门控（`AppSafetyUnlock` / `SafetyLock`）**：个人调课申请、教室借用申请、成绩修改/录入、随堂考试申请、修改密码等非查询类写提交默认展示参数预览；通过隐藏口令解锁并二次确认后可向服务端发送真实写请求。
 
 ### B. 课程解析与日历导出
 1. **授课班级提取 (`Timetable.swift` / `ICS.swift` / `Calendar.swift`)**：`KBCourse.classes` 保留完整班级字符串，`shortClasses` 去除末尾 `:人数`；系统日历事件与 `.ics` 导出均将班级写入日程标题（如 `课程名（网络26301班）`）并在备注中列出完整班级、周次与备注。
@@ -141,5 +141,5 @@ gh run download "$RUN_ID" -R baimochen/akszy-jwgl -n AkszyJW-iOS-unsigned -D Aks
 如果接下来继续迭代，可以在新窗口按以下方向推进：
 1. **真机自签实测与界面微调**：将本仓库 `v1.5.21`（`AkszyJW-iOS-unsigned.ipa`）通过 AltStore / SideStore / Sideloadly 安装到真机，检查除登录页外其余 4 个 Tab（工作台、消息、课表、教务大厅 59 项子页面、我的）在真机刘海/灵动岛及 iOS 深浅色模式下的实际渲染与交互体验。
 2. **领域视图的 iOS 专项手感打磨**：共享的 7 个领域模块（`RescheduleView`、`GradesSuiteView`、`ExamSuiteView`、`TrainingPlanView`、`QualityAndResourcesView`、`GraduationView`、`ClassroomBorrowView`）目前虽已通过 `#if os(iOS)` 做窄屏堆叠兼容，但尚未像 8 个 `IOS*.swift` 视图一样全部重做为移动端专属手势/卡片交互，可根据真机常用度逐个优化。
-3. **教学周历 / 个人调课 iOS 专属体验**：为 iOS 版「个人调课」与「教学周历」添加更贴近手机单手操作的筛选卡片与预览流程（仍保持安全只读锁）。
+3. **教学周历 / 个人调课 iOS 专属体验**：为 iOS 版「个人调课」与「教学周历」添加更贴近手机单手操作的筛选卡片与预览流程。
 4. **同步发布 macOS / Android 增量版（如有改动）**：`v1.5.21` 已包含三端完整构建产物；未来若修改共享解析/领域模块影响到 macOS 或 Android，记得重新运行 `./AkszyNative/build.sh`、`./AkszyAndroid/build.sh` 并同步上传新版 Release 资产。

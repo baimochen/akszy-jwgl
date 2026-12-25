@@ -67,6 +67,72 @@ extension DWSBridge.Chat {
         return dl.appendingPathComponent("AkszyDingTalk", isDirectory: true)
     }
 
+    private static let mediaIndexLock = NSLock()
+    private static var mediaIndexCache: [String: String]? = nil
+
+    static var mediaIndexFileURL: URL {
+        let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        let dir = appSup.appendingPathComponent("AkszyJW/dws", isDirectory: true)
+        return dir.appendingPathComponent("media_index.json")
+    }
+
+    private static func loadMediaIndexLocked() -> [String: String] {
+        if let cached = mediaIndexCache { return cached }
+        let url = mediaIndexFileURL
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+            mediaIndexCache = [:]
+            return [:]
+        }
+        mediaIndexCache = dict
+        return dict
+    }
+
+    static func recordCachedResource(resourceId: String, url: URL) {
+        let rid = resourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rid.isEmpty else { return }
+        mediaIndexLock.lock()
+        var idx = loadMediaIndexLocked()
+        idx[rid] = url.path
+        mediaIndexCache = idx
+        let snapshot = idx
+        mediaIndexLock.unlock()
+
+        let fileURL = mediaIndexFileURL
+        try? FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        if let data = try? JSONSerialization.data(withJSONObject: snapshot, options: []) {
+            try? data.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        }
+    }
+
+    /// 检查资源是否已缓存（优先查 `resourceId -> localPath` 索引，其次按文件名匹配 `~/Downloads/AkszyDingTalk/`）
+    static func cachedResourceURL(for resource: ResourceRef) -> URL? {
+        let fm = FileManager.default
+        let rid = resource.resourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rid.isEmpty {
+            mediaIndexLock.lock()
+            let mappedPath = loadMediaIndexLocked()[rid]
+            mediaIndexLock.unlock()
+            if let mappedPath, !mappedPath.isEmpty, fm.fileExists(atPath: mappedPath) {
+                return URL(fileURLWithPath: mappedPath)
+            }
+        }
+        if let byName = cachedResourceURL(named: resource.name) {
+            return byName
+        }
+        let cleaned = cleanAttachmentName(resource.name)
+        if !cleaned.isEmpty, cleaned != resource.name, let byClean = cachedResourceURL(named: cleaned) {
+            return byClean
+        }
+        return nil
+    }
+
     /// 检查附件是否已下载至 `~/Downloads/AkszyDingTalk/`（防路径穿越）
     static func cachedResourceURL(named rawName: String) -> URL? {
         let clean = URL(fileURLWithPath: rawName).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,6 +144,78 @@ extension DWSBridge.Chat {
             return nil
         }
         return candidate
+    }
+
+    /// 清理钉钉附件文件名中的奇怪后缀（如 `?x-oss-process=...`、`_720x720q90.jpg`、`url: url`、`[文件]` 前缀）
+    static func cleanAttachmentName(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        s = s.replacingOccurrences(of: #"^\[(文件|图片|视频|语音|附件)\]\s*"#, with: "", options: .regularExpression)
+        if let qIdx = s.firstIndex(of: "?") {
+            s = String(s[..<qIdx])
+        }
+        s = s.replacingOccurrences(of: #"\s+fileId\s*[:=]\s*\S+.*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: #"\s+url\s*[:=]\s*\S+.*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: #"(?i)(\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?))_\d+x\d+[^/\s]*$"#, with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?i)(\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?))_(?:thumb|small|middle|large|origin|q\d+)[^/\s]*$"#, with: "$1", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 判断 `ResourceRef` 是否本质为图片（修正 `dws` 将 `@lQLP`/`@lQDP` 图片错标为 `contentType: "file", name: "附件"` 的情况）
+    static func isLikelyImageResource(_ ref: ResourceRef, messageType: String = "") -> Bool {
+        let ct = ref.contentType.lowercased()
+        if ct.contains("image") || ct.contains("photo") || ct == "pic" { return true }
+        let cleaned = cleanAttachmentName(ref.name)
+        let ext = URL(fileURLWithPath: cleaned).pathExtension.lowercased()
+        let imgExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tiff", "tif"]
+        if imgExts.contains(ext) { return true }
+        let rid = ref.resourceId
+        if ref.resourceIdType.lowercased() == "mediaid" {
+            let genericNames: Set<String> = ["", "附件", "image", "图片", "photo", "pic"]
+            if genericNames.contains(cleaned.lowercased()) || messageType.lowercased() == "image" {
+                if rid.hasPrefix("@lQLP") || rid.hasPrefix("@lQDP") || rid.hasPrefix("@lALP") || rid.hasPrefix("@lADP") || rid.hasPrefix("$iwE") {
+                    return true
+                }
+                if messageType.lowercased() == "image" || messageType.lowercased() == "richtext" {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// 对 `image` / `richText` 消息中重复的 `$iwEc...(附件)` 与 `@lQLP...(image)` 引用去重，优先保留 `@lQLP`/`@lQDP` 图片引用
+    static func normalizedResources(_ refs: [ResourceRef], messageType: String) -> [ResourceRef] {
+        guard !refs.isEmpty else { return [] }
+        let hasProperImageMedia = refs.contains {
+            ($0.contentType.lowercased().contains("image") || $0.resourceId.hasPrefix("@lQLP") || $0.resourceId.hasPrefix("@lQDP"))
+        }
+        var out: [ResourceRef] = []
+        var seen = Set<String>()
+        for r in refs {
+            let isShadowDollarRef = hasProperImageMedia
+                && r.resourceId.hasPrefix("$iwE")
+                && (r.name == "附件" || r.name.isEmpty)
+                && r.contentType.lowercased() == "file"
+            if isShadowDollarRef { continue }
+            guard seen.insert(r.resourceId.isEmpty ? r.name : r.resourceId).inserted else { continue }
+            let cleanName = cleanAttachmentName(r.name)
+            let isImg = isLikelyImageResource(r, messageType: messageType)
+            let normalizedName: String = {
+                if isImg && (cleanName.isEmpty || cleanName == "附件" || cleanName.lowercased() == "image") {
+                    return "图片"
+                }
+                return cleanName.isEmpty ? (isImg ? "图片" : "附件") : cleanName
+            }()
+            let normalizedType = isImg ? "image" : r.contentType
+            out.append(ResourceRef(
+                name: normalizedName,
+                contentType: normalizedType,
+                resourceId: r.resourceId,
+                resourceIdType: r.resourceIdType
+            ))
+        }
+        return out
     }
 
     /// 精确调用 `dws chat message list`（支持 older/newer 增量与游标分页）
@@ -382,15 +520,52 @@ extension DWSBridge.Chat {
             args.append(contentsOf: ["--message-id", messageId, "--open-conversation-id", conversationId])
         }
 
+        // 记录下载前目录快照（文件名 -> 修改时间），以定位 dws 写入的实际文件（兼容随机命名或无后缀文件）
+        let beforeMap: [String: Date] = {
+            var map: [String: Date] = [:]
+            if let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) {
+                for u in urls {
+                    let mod = (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    map[u.lastPathComponent] = mod
+                }
+            }
+            return map
+        }()
+
         let obj = try await runJSONCompat(args, timeoutSec: 90, workingDirectory: dir)
         let data = (obj["data"] as? [String: Any]) ?? obj
         if let saved = (data["path"] as? String) ?? (data["filePath"] as? String) ?? (data["output"] as? String),
            !saved.isEmpty {
             let candidate = saved.hasPrefix("/") ? URL(fileURLWithPath: saved) : dir.appendingPathComponent(saved)
-            if fm.fileExists(atPath: candidate.path) { return candidate }
+            if fm.fileExists(atPath: candidate.path) {
+                recordCachedResource(resourceId: resource.resourceId, url: candidate)
+                return candidate
+            }
         }
-        let fallback = dir.appendingPathComponent(resource.name)
-        if !resource.name.isEmpty && fm.fileExists(atPath: fallback.path) { return fallback }
+        let cleanedName = cleanAttachmentName(resource.name)
+        for nameCandidate in [resource.name, cleanedName] where !nameCandidate.isEmpty && nameCandidate != "附件" && nameCandidate != "图片" {
+            let candidate = dir.appendingPathComponent(nameCandidate)
+            if fm.fileExists(atPath: candidate.path) {
+                recordCachedResource(resourceId: resource.resourceId, url: candidate)
+                return candidate
+            }
+        }
+        // 查找新写入或刚更新的文件
+        if let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey], options: [.skipsHiddenFiles]) {
+            let changed = urls.compactMap { u -> (URL, Date)? in
+                let vals = try? u.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+                guard vals?.isRegularFile == true else { return nil }
+                let mod = vals?.contentModificationDate ?? .distantPast
+                if let prevMod = beforeMap[u.lastPathComponent], mod <= prevMod {
+                    return nil
+                }
+                return (u, mod)
+            }.sorted { $0.1 > $1.1 }
+            if let newest = changed.first?.0 {
+                recordCachedResource(resourceId: resource.resourceId, url: newest)
+                return newest
+            }
+        }
         throw NSError(domain: "DWSChat", code: -4, userInfo: [NSLocalizedDescriptionKey: "下载完成但未找到本地文件（请检查 dws 资源权限）"])
     }
 

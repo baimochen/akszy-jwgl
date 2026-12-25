@@ -15,17 +15,17 @@
 | `Sources/IOSTimetableView.swift` | 默认手机单手友好「日课表」时间轴（`IOSDayScheduleList` + 星期切换条 + 课程详情 Sheet），可一键切换「周课表」网格与日历导出 |
 | `Sources/IOSLookupView.swift` | 原生 `.searchable` 查课表，支持教师/班级/教室/课程实时联想建议与日/周双视图切换 |
 | `Sources/IOSModulesHubView.swift` | 原生 `.insetGrouped` 列表形式展示 8 大教务分组、支持 `.searchable` 搜索，Push 下钻 59 项专属原生模块或 `NativePageView` / `WebView` 兜底 |
-| `Sources/IOSSettingsView.swift` | 原生 `.insetGrouped` 设置页（账号热切、字号缩放滑块、只读写操作安全护栏说明、WebCache 清理） |
+| `Sources/IOSSettingsView.swift` | 原生 `.insetGrouped` 设置页（账号热切、字号缩放滑块、隐藏口令门控说明、WebCache 清理） |
 | `Assets.xcassets/` | `AppIcon.appiconset` 应用桌面图标与 `SchoolCrest.imageset`（512×512 纯圆形无多余白边校徽图集） |
 | `project.yml` | XcodeGen 工程配置（部署目标 `iOS 17.0+`；当前排除 `MCPServer.swift` 及 6 个 macOS 专属界面文件） |
-| `Info.plist` | 当前版本 `1.5.22 (31)`（由 `project.yml` 注入）、日历与 Face ID 权限声明、支持 iPhone 横竖屏及 iPad |
+| `Info.plist` | 当前版本 `1.5.23 (32)`（由 `project.yml` 注入）、日历与 Face ID 权限声明、支持 iPhone 横竖屏及 iPad |
 
 ---
 
 ## 云端自动构建与安装说明
 
 1. **云端产物（推荐）**：推送修改至 GitHub 触发 `.github/workflows/ios.yml`（`Build iOS IPA`），在 `macos-latest`（`Xcode 26.6` + `iphoneos26.5` SDK）自动编译并产出未签名包 **`AkszyJW-iOS-unsigned.ipa`**。
-   - **最新直连（`v1.5.22`）**：[`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.5.22/AkszyJW-iOS-unsigned.ipa)
+   - **最新直连（`v1.5.23`）**：[`AkszyJW-iOS-unsigned.ipa`](../../releases/download/v1.5.23/AkszyJW-iOS-unsigned.ipa)
 2. **安装到 iPhone / iPad**：
    - **AltStore / SideStore / Sideloadly / 爱思助手**（免越狱、个人 Apple ID 自签）：导入 `AkszyJW-iOS-unsigned.ipa` 签名安装（免费账号需每 7 天续签一次）。
    - **TrollStore（巨魔商店，适用对应系统版本）**：直接永久免签安装 `AkszyJW-iOS-unsigned.ipa`。

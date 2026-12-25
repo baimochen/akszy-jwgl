@@ -684,12 +684,16 @@ struct DingTalkChatView: View {
                         )
                     }
 
-                    let parsed = DingTalkMessageFormatter.format(msg.text.isEmpty ? "[\(msg.messageType)]" : msg.text)
+                    let parsed = DingTalkMessageFormatter.format(msg.text.isEmpty ? "" : msg.text, hasResources: !msg.resources.isEmpty)
                     if !parsed.body.isEmpty {
                         Text(parsed.body)
                             .font(AppFont.f(13))
                             .foregroundStyle(isMine ? Color.white : Color.primary)
                             .textSelection(.enabled)
+                    } else if msg.resources.isEmpty && msg.attachments.isEmpty && parsed.links.isEmpty {
+                        Text("[\(DingTalkMessageFormatter.friendlyMessageType(msg.messageType))]")
+                            .font(AppFont.f(12))
+                            .foregroundStyle(isMine ? Color.white.opacity(0.85) : .secondary)
                     }
 
                     if !parsed.links.isEmpty {
@@ -779,15 +783,18 @@ struct DingTalkChatView: View {
     @ViewBuilder
     private func resourcesSection(msg: DWSBridge.Chat.Message, isMine: Bool) -> some View {
         let _ = localCacheRevision
-        ForEach(msg.resources) { res in
+        let _ = store.cachedMediaRevision
+        let normalized = DWSBridge.Chat.normalizedResources(msg.resources, messageType: msg.messageType)
+        ForEach(normalized) { res in
             resourceRow(res: res, msg: msg, isMine: isMine)
         }
     }
 
     @ViewBuilder
     private func resourceRow(res: DWSBridge.Chat.ResourceRef, msg: DWSBridge.Chat.Message, isMine: Bool) -> some View {
-        let kind = DingTalkAttachmentHelper.classify(name: res.name, contentType: res.contentType)
-        let cachedURL = DWSBridge.Chat.cachedResourceURL(named: res.name)
+        let isImg = DWSBridge.Chat.isLikelyImageResource(res, messageType: msg.messageType)
+        let kind: DingTalkAttachmentKind = isImg ? .image : DingTalkAttachmentHelper.classify(name: res.name, contentType: res.contentType)
+        let cachedURL = DWSBridge.Chat.cachedResourceURL(for: res)
         if kind == .image, let localURL = cachedURL {
             LocalImageThumbnailView(
                 url: localURL,
@@ -795,10 +802,54 @@ struct DingTalkChatView: View {
                 isMine: isMine,
                 onQuickLook: { quickLookURL = $0 }
             )
+        } else if kind == .image {
+            autoLoadingImageView(res: res, msg: msg, isMine: isMine)
         } else if let localURL = cachedURL {
-            localFilePill(url: localURL, name: res.name, kind: kind, isMine: isMine)
+            localFilePill(url: localURL, name: DWSBridge.Chat.cleanAttachmentName(res.name), kind: kind, isMine: isMine)
         } else {
             resourceDownloadButton(res: res, msg: msg, kind: kind, isMine: isMine)
+        }
+    }
+
+    private func autoLoadingImageView(
+        res: DWSBridge.Chat.ResourceRef,
+        msg: DWSBridge.Chat.Message,
+        isMine: Bool
+    ) -> some View {
+        let isLoading = store.activeImageDownloads.contains(res.resourceId) || store.downloadingResourceId == res.resourceId
+        let didFail = store.failedImageDownloads.contains(res.resourceId)
+        return Group {
+            if didFail {
+                Button {
+                    Task { await store.ensureImageCached(res, message: msg, forceRetry: true) }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "photo.badge.exclamationmark")
+                        Text("图片加载失败，点击重试")
+                    }
+                    .font(AppFont.f(11))
+                    .foregroundStyle(isMine ? .white : .orange)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background((isMine ? Color.white.opacity(0.2) : Color.orange.opacity(0.10)), in: RoundedRectangle(cornerRadius: 9))
+                }
+                .buttonStyle(.plain)
+            } else {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill((isMine ? Color.white : Color.primary).opacity(0.08))
+                    .frame(width: 170, height: 112)
+                    .overlay(
+                        VStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(isLoading ? "正在加载图片…" : "准备预览图片…")
+                                .font(AppFont.f(10.5))
+                                .foregroundStyle(isMine ? .white.opacity(0.85) : .secondary)
+                        }
+                    )
+            }
+        }
+        .task(id: res.resourceId) {
+            await store.ensureImageCached(res, message: msg)
         }
     }
 
@@ -1567,7 +1618,12 @@ private struct LocalImageThumbnailView: View {
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .onTapGesture {
-                    NSWorkspace.shared.open(url)
+                    onQuickLook(url)
+                }
+                .contextMenu {
+                    Button("QuickLook 预览") { onQuickLook(url) }
+                    Button("用系统预览打开") { NSWorkspace.shared.open(url) }
+                    Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
 
                 if thumbnail != nil {
@@ -1586,11 +1642,13 @@ private struct LocalImageThumbnailView: View {
                 }
             }
 
-            Text(title)
-                .font(AppFont.f(9.5))
-                .foregroundStyle(isMine ? .white.opacity(0.85) : .secondary)
-                .lineLimit(1)
-                .frame(maxWidth: 220, alignment: .leading)
+            if !title.isEmpty && title != "图片" && title != "附件" {
+                Text(DWSBridge.Chat.cleanAttachmentName(title))
+                    .font(AppFont.f(9.5))
+                    .foregroundStyle(isMine ? .white.opacity(0.85) : .secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 220, alignment: .leading)
+            }
         }
         .task(id: url.path) {
             let targetURL = url
@@ -1644,10 +1702,27 @@ enum DingTalkMessageFormatter {
             .joined(separator: " ")
         if !flat.isEmpty { return flat }
         if let first = res.links.first { return "[\(first.title)]" }
+        let low = raw.lowercased()
+        if low.contains("图片消息") || low.contains("mediaid=") { return "[图片]" }
+        if low.contains("[文件]") || low.contains("fileid:") { return "[文件]" }
+        if low.contains("语音消息") { return "[语音]" }
+        if low.contains("视频消息") { return "[视频]" }
         return raw
     }
 
-    static func format(_ raw: String) -> Formatted {
+    static func friendlyMessageType(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "image", "pic", "photo": return "图片"
+        case "file": return "文件"
+        case "audio", "voice": return "语音"
+        case "video": return "视频"
+        case "richtext": return "富文本"
+        case "markdown": return "卡片消息"
+        default: return raw
+        }
+    }
+
+    static func format(_ raw: String, hasResources: Bool = false) -> Formatted {
         var seen = Set<String>()
         var links: [LinkItem] = []
 
@@ -1657,11 +1732,62 @@ enum DingTalkMessageFormatter {
             links.append(LinkItem(title: friendlyLabel(label: label, url: cleanURL), url: cleanURL))
         }
 
+        // 0) 去掉钉钉 dws 媒体占位符与奇怪后缀（如 [图片消息](mediaId=@lQLP...)、fileId: xxx、url: url、downloadCode=...）
+        var cleanedRaw = raw.replacingOccurrences(of: "\r\n", with: "\n")
+        cleanedRaw = cleanedRaw.replacingOccurrences(
+            of: #"\[(?:图片消息|图片|语音消息|语音|视频消息|视频|表情|动画表情|附件)\]\s*\((?:mediaId|fileId|downloadCode|openId|url)=[^)]*\)"#,
+            with: hasResources ? "" : "[图片]",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        cleanedRaw = cleanedRaw.replacingOccurrences(
+            of: #"\(\s*(?:mediaId|fileId|downloadCode|spaceId|dentryId)=[^)]*\)"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        cleanedRaw = cleanedRaw.replacingOccurrences(
+            of: #"\s*(?:fileId|mediaId|downloadCode|spaceId|dentryId)\s*[:=]\s*[^\s\]\)]+"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        cleanedRaw = cleanedRaw.replacingOccurrences(
+            of: #"\s*\burl\s*[:=]\s*(?:url|https?://[^\s\)]+)"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        // 若已有附件卡片/胶囊，清理冗余的 `[文件] xxx.pptx` 整行
+        if hasResources {
+            cleanedRaw = cleanedRaw.replacingOccurrences(
+                of: #"^\[文件\]\s*[^\n]*$"#,
+                with: "",
+                options: [.regularExpression]
+            )
+            // 同时处理单行多句里出现的 `[文件] ...`
+            if cleanedRaw.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[文件]") {
+                cleanedRaw = ""
+            }
+        } else {
+            cleanedRaw = cleanedRaw.replacingOccurrences(of: #"^\[文件\]\s*"#, with: "", options: .regularExpression)
+        }
+        // 清理冗余的 Markdown 标题/引用符号（如 `#### 我更新了...` `> ###### ...`）
+        cleanedRaw = cleanedRaw.replacingOccurrences(
+            of: #"(?m)^(?:>\s*)*#{1,6}\s*"#,
+            with: "",
+            options: .regularExpression
+        )
+        // 清理 `**加粗**` 星号
+        cleanedRaw = cleanedRaw.replacingOccurrences(of: "**", with: "")
+        // 清理文件名中残留的 Alibaba OSS 图片缩放/鉴权后缀
+        cleanedRaw = cleanedRaw.replacingOccurrences(
+            of: #"(?i)(\.(?:png|jpe?g|gif|webp|heic|bmp|tiff?))_\d+x\d+[^\s\]\)]*"#,
+            with: "$1",
+            options: .regularExpression
+        )
+
         // 1) 提取并移除 Markdown 链接 [text](url)
-        let ns1 = raw as NSString
+        let ns1 = cleanedRaw as NSString
         var out1 = ""
         var cursor = 0
-        for m in markdownLinkRegex.matches(in: raw, range: NSRange(location: 0, length: ns1.length)) {
+        for m in markdownLinkRegex.matches(in: cleanedRaw, range: NSRange(location: 0, length: ns1.length)) {
             out1 += ns1.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
             let label = ns1.substring(with: m.range(at: 1))
             let url = ns1.substring(with: m.range(at: 2))

@@ -9,6 +9,8 @@ final class DingTalkChatStore: ObservableObject {
         let selfProfile: DWSBridge.Chat.SelfProfile?
         let conversations: [DWSBridge.Chat.Conversation]
         let messagesByConv: [String: [DWSBridge.Chat.Message]]
+        let lastReadTimeByConv: [String: String]?
+        let lastReadMsgIdByConv: [String: String]?
     }
 
     @Published var selfProfile: DWSBridge.Chat.SelfProfile? = nil
@@ -23,6 +25,9 @@ final class DingTalkChatStore: ObservableObject {
     @Published var loadingOlder = false
     @Published var sending = false
     @Published var downloadingResourceId: String? = nil
+    @Published var activeImageDownloads: Set<String> = []
+    @Published var failedImageDownloads: Set<String> = []
+    @Published var cachedMediaRevision = 0
     @Published var dwsInstalled = false
     @Published var loggedIn = false
     @Published var statusChecked = false
@@ -35,6 +40,8 @@ final class DingTalkChatStore: ObservableObject {
     private var pollTask: Task<Void, Never>? = nil
     private var didInitialLoad = false
     private var didRestoreCache = false
+    private var lastReadTimeByConv: [String: String] = [:]
+    private var lastReadMsgIdByConv: [String: String] = [:]
 
     var unreadCount: Int {
         conversations.filter(\.isUnread).count
@@ -88,7 +95,7 @@ final class DingTalkChatStore: ObservableObject {
             selfProfile = try? await DWSBridge.Chat.fetchSelf()
         }
         if let list = try? await DWSBridge.Chat.fetchConversations() {
-            conversations = mergePreviews(into: list)
+            conversations = applyLocalReadState(to: mergePreviews(into: list))
             saveCache()
         }
     }
@@ -118,16 +125,12 @@ final class DingTalkChatStore: ObservableObject {
 
         do {
             let list = try await DWSBridge.Chat.fetchConversations()
-            let prevSel = selectedConversationId
-            conversations = mergePreviews(into: list).map { item in
-                var copy = item
-                if copy.id == prevSel { copy.isUnread = false }
-                return copy
-            }
+            conversations = applyLocalReadState(to: mergePreviews(into: list))
             if selectedConversationId == nil, let first = conversations.first {
                 selectedConversationId = first.id
             }
             if let cur = selectedConversationId {
+                markConversationRead(cur, persist: false)
                 await loadMessages(for: cur, showSpinner: messagesByConv[cur] == nil)
             }
             saveCache()
@@ -140,9 +143,7 @@ final class DingTalkChatStore: ObservableObject {
         selectedConversationId = id
         replyTarget = nil
         errorMessage = ""
-        if let idx = conversations.firstIndex(where: { $0.id == id }) {
-            conversations[idx].isUnread = false
-        }
+        markConversationRead(id, persist: true)
         Task {
             await loadMessages(for: id, showSpinner: messagesByConv[id] == nil)
         }
@@ -160,6 +161,9 @@ final class DingTalkChatStore: ObservableObject {
             hasMoreByConv[conversationId] = page.hasMore
             nextCursorByConv[conversationId] = page.nextCursor
             updatePreview(for: conversationId, messages: merged)
+            if selectedConversationId == conversationId {
+                markConversationRead(conversationId, persist: false)
+            }
             saveCache()
         } catch {
             errorMessage = error.localizedDescription
@@ -184,6 +188,9 @@ final class DingTalkChatStore: ObservableObject {
             let merged = mergeMessages(existing: existing, incoming: page.messages)
             messagesByConv[conversationId] = merged
             updatePreview(for: conversationId, messages: merged)
+            if selectedConversationId == conversationId {
+                markConversationRead(conversationId, persist: false)
+            }
             saveCache()
         } catch {
             // 静默增量失败时不打扰用户
@@ -351,7 +358,37 @@ final class DingTalkChatStore: ObservableObject {
         }
     }
 
-    func downloadAndOpenResource(_ resource: DWSBridge.Chat.ResourceRef, message: DWSBridge.Chat.Message) async {
+    /// 自动在后台静默下载图片资源用于气泡内直接预览（并发去重，失败记录防止死循环重试）
+    func ensureImageCached(_ resource: DWSBridge.Chat.ResourceRef, message: DWSBridge.Chat.Message, forceRetry: Bool = false) async {
+        let rid = resource.resourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rid.isEmpty else { return }
+        if DWSBridge.Chat.cachedResourceURL(for: resource) != nil { return }
+        if activeImageDownloads.contains(rid) { return }
+        if !forceRetry && failedImageDownloads.contains(rid) { return }
+        // 控制后台并发上限，防止进群瞬间同时起几十个 dws 进程
+        if !forceRetry && activeImageDownloads.count >= 2 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            if DWSBridge.Chat.cachedResourceURL(for: resource) != nil || activeImageDownloads.contains(rid) { return }
+            if activeImageDownloads.count >= 3 { return }
+        }
+        activeImageDownloads.insert(rid)
+        failedImageDownloads.remove(rid)
+        defer { activeImageDownloads.remove(rid) }
+
+        do {
+            _ = try await DWSBridge.Chat.downloadResource(
+                resource: resource,
+                messageId: message.id,
+                conversationId: message.conversationId
+            )
+            cachedMediaRevision += 1
+        } catch {
+            failedImageDownloads.insert(rid)
+        }
+    }
+
+    func downloadAndOpenResource(_ resource: DWSBridge.Chat.ResourceRef, message: DWSBridge.Chat.Message, openExternally: Bool = true) async {
         guard downloadingResourceId == nil else { return }
         downloadingResourceId = resource.resourceId
         errorMessage = ""
@@ -362,8 +399,12 @@ final class DingTalkChatStore: ObservableObject {
                 messageId: message.id,
                 conversationId: message.conversationId
             )
+            failedImageDownloads.remove(resource.resourceId)
+            cachedMediaRevision += 1
             showToast("已下载：\(localURL.lastPathComponent)")
-            NSWorkspace.shared.open(localURL)
+            if openExternally {
+                NSWorkspace.shared.open(localURL)
+            }
         } catch {
             errorMessage = "下载附件失败：\(error.localizedDescription)"
         }
@@ -402,12 +443,7 @@ final class DingTalkChatStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard !Task.isCancelled, let self, self.loggedIn else { continue }
                 if let list = try? await DWSBridge.Chat.fetchConversations() {
-                    let prevSel = self.selectedConversationId
-                    self.conversations = self.mergePreviews(into: list).map { item in
-                        var copy = item
-                        if copy.id == prevSel { copy.isUnread = false }
-                        return copy
-                    }
+                    self.conversations = self.applyLocalReadState(to: self.mergePreviews(into: list))
                     self.saveCache()
                 }
                 if let cid = self.selectedConversationId {
@@ -461,6 +497,63 @@ final class DingTalkChatStore: ObservableObject {
         }
     }
 
+    // MARK: - 持久化本地已读水位（弥补钉钉 dws CLI 无 mark-read 接口导致服务端反复推未读）
+
+    private func markConversationRead(_ id: String, persist: Bool) {
+        if let idx = conversations.firstIndex(where: { $0.id == id }) {
+            conversations[idx].isUnread = false
+            let latestConvTime = conversations[idx].latestTime
+            if !latestConvTime.isEmpty {
+                let prev = lastReadTimeByConv[id] ?? ""
+                if latestConvTime > prev {
+                    lastReadTimeByConv[id] = latestConvTime
+                }
+            }
+        }
+        if let lastMsg = messagesByConv[id]?.last(where: { !$0.isSending }) {
+            if !lastMsg.createTime.isEmpty {
+                let prev = lastReadTimeByConv[id] ?? ""
+                if lastMsg.createTime > prev {
+                    lastReadTimeByConv[id] = lastMsg.createTime
+                }
+            }
+            if !lastMsg.id.isEmpty && !lastMsg.id.hasPrefix("pending_") {
+                lastReadMsgIdByConv[id] = lastMsg.id
+            }
+        }
+        if lastReadTimeByConv[id] == nil {
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+            fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+            lastReadTimeByConv[id] = fmt.string(from: Date())
+        }
+        if persist {
+            saveCache()
+        }
+    }
+
+    private func applyLocalReadState(to list: [DWSBridge.Chat.Conversation]) -> [DWSBridge.Chat.Conversation] {
+        list.map { item in
+            var copy = item
+            if copy.id == selectedConversationId {
+                copy.isUnread = false
+                return copy
+            }
+            if copy.isUnread, let readTime = lastReadTimeByConv[copy.id] {
+                let lastMsg = messagesByConv[copy.id]?.last(where: { !$0.isSending })
+                let sameLastMsg = (lastMsg != nil && lastMsg?.id == lastReadMsgIdByConv[copy.id])
+                let convTime = copy.latestTime
+                if !convTime.isEmpty {
+                    if convTime <= readTime { copy.isUnread = false }
+                } else if sameLastMsg || lastMsg == nil {
+                    copy.isUnread = false
+                }
+            }
+            return copy
+        }
+    }
+
     private func restoreCache() {
         guard !didRestoreCache else { return }
         didRestoreCache = true
@@ -468,10 +561,12 @@ final class DingTalkChatStore: ObservableObject {
         guard let data = try? Data(contentsOf: url),
               let cached = try? JSONDecoder().decode(DiskCache.self, from: data) else { return }
         selfProfile = cached.selfProfile
-        conversations = cached.conversations
         messagesByConv = cached.messagesByConv
+        lastReadTimeByConv = cached.lastReadTimeByConv ?? [:]
+        lastReadMsgIdByConv = cached.lastReadMsgIdByConv ?? [:]
+        conversations = applyLocalReadState(to: cached.conversations)
         if selectedConversationId == nil {
-            selectedConversationId = cached.conversations.first?.id
+            selectedConversationId = conversations.first?.id
         }
     }
 
@@ -480,7 +575,9 @@ final class DingTalkChatStore: ObservableObject {
         let payload = DiskCache(
             selfProfile: selfProfile,
             conversations: conversations,
-            messagesByConv: trimmedMsgs
+            messagesByConv: trimmedMsgs,
+            lastReadTimeByConv: lastReadTimeByConv,
+            lastReadMsgIdByConv: lastReadMsgIdByConv
         )
         guard let data = try? JSONEncoder().encode(payload) else { return }
         let url = DWSBridge.Chat.cacheFileURL

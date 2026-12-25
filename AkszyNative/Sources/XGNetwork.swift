@@ -110,6 +110,18 @@ enum XGNet {
         jar.reset(loaded.cookies)
     }
 
+    /// 供快速验证码重登后清理旧的过期学工会话，确保用新 CAS TGC 重新走 shiro-cas 换票
+    static func resetForFreshCASLogin() {
+        stateLock.lock()
+        _saved = XGSavedSession()
+        stateLock.unlock()
+        jar.reset([])
+        let active = UserDefaults.standard.string(forKey: "active_username") ?? ""
+        if !active.isEmpty {
+            XGCookieFile.clear(for: active)
+        }
+    }
+
     private static func persist(for username: String? = nil) {
         let target = username ?? (UserDefaults.standard.string(forKey: "active_username") ?? "")
         guard !target.isEmpty else { return }

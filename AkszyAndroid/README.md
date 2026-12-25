@@ -25,8 +25,8 @@
 5. **办公 OA & 移动学工深度集成**
    - **办公 OA**：复用教务 `TGC` 经 `auth.akszy.com` + Portal AES-256-CBC 自动换票，提供 18 项工作台入口、待办/已办/请求/办结/抄送/新闻/文档/协作/邮件/日程/会议及单位通讯录（我的部门、组织结构树、成员详情与一键拨号）。
    - **移动学工**：基于联奕 `MD5("timestamp=<ms>,key=lianyi2019")` CSRF 签名，提供 6 项事务统计、流程中心、请假管理、学生统计、8 大二级学院通讯录与通知提醒（仅按真实未读提醒计数，空消息不误显角标）。
-6. **只读写操作安全护栏（`SafetyLock`）**
-   - 调课提交、教室借用提交、成绩修改/录入、密码修改等写接口在客户端强制拦截为只读参数预览，绝不静默向学校服务器发送真实写入请求。
+6. **写操作门控（`SafetyLock`）**
+   - 调课提交、教室借用提交、成绩修改/录入、密码修改等写接口默认展示参数预览；通过隐藏口令解锁并二次确认后可发送真实提交请求。
 
 ---
 
@@ -75,8 +75,8 @@ cd AkszyAndroid
 脚本会自动：
 1. 自动探测本机 JDK 17、`$HOME/Library/Android/sdk` 与本地代理（`127.0.0.1:7897`）；
 2. 运行单元测试 `testDebugUnitTest`；
-3. 编译输出安装包 `AkszyAndroid/AkszyJW-Android-v1.5.22.apk`；
-4. 若检测到已授权的 `adb` 在线设备，自动执行 `adb install -r AkszyJW-Android-v1.5.22.apk`。
+3. 编译输出安装包 `AkszyAndroid/AkszyJW-Android-v1.5.23.apk`；
+4. 若检测到已授权的 `adb` 在线设备，自动执行 `adb install -r AkszyJW-Android-v1.5.23.apk`。
 
 ### 3. 手动 ADB 安装 / 卸载命令
 ```bash

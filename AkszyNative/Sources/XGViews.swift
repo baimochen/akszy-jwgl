@@ -2578,6 +2578,8 @@ struct QuickCASCaptchaSheet: View {
                 Credentials.savePassword(password, for: u)
             }
             auth.applyRefreshedCookies(ok.cookies, username: u)
+            XGNet.resetForFreshCASLogin()
+            _ = try await XGNet.bootstrapFromCAS(forceRefresh: true)
             message = "续期成功，正在刷新学工…"
             await onSuccess()
             dismiss()
