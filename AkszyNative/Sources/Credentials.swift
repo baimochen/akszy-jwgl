@@ -87,6 +87,7 @@ enum Credentials {
         "\(service)::\(account)"
     }
 
+    #if os(macOS)
     private static func secretFileURL(service: String, account: String) -> URL {
         let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
@@ -96,6 +97,7 @@ enum Credentials {
             .joined()
         return dir.appendingPathComponent("\(digest).bin")
     }
+    #endif
 
     private static func secretQuery(service: String, account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
